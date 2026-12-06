@@ -48,4 +48,5 @@ describe('mise à jour de la base par une autre version de l’app', () => {
     expect(newer).not.toBe('bloquee');
     (newer as IDBDatabase).close();
   });
+
 });

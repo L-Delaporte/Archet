@@ -9,6 +9,7 @@
  * - gemini-4-hydrogen : compte rendu structuré (refuse temperature/top_p/top_k)
  */
 import {GoogleGenAI, Type} from '@google/genai';
+import {INLINE_AUDIO_MAX_BYTES} from './geminiLazy';
 import type {
   LessonMarker,
   LessonReport,
@@ -496,12 +497,7 @@ export interface AnalyzeLessonInput {
   nextStageByPillar?: Record<string, string>;
 }
 
-/**
- * Au-delà, l'audio passe par l'API Fichiers de Gemini : une requête ne peut pas dépasser
- * 20 Mo, et le base64 grossit le fichier d'un tiers (12 Mo → 16 Mo). À 32 kbit/s, cela
- * laisse environ 50 minutes de cours dans la requête elle-même.
- */
-export const INLINE_AUDIO_MAX_BYTES = 12 * 1024 * 1024;
+export {INLINE_AUDIO_MAX_BYTES};
 const FILE_READY_TIMEOUT_MS = 2 * 60_000;
 
 async function blobToBase64(blob: Blob): Promise<string> {
@@ -537,9 +533,14 @@ async function prepareAudioPart(
     };
     // Google prépare le fichier avant qu'on puisse s'en servir.
     const deadline = Date.now() + FILE_READY_TIMEOUT_MS;
-    while (uploaded.state === 'PROCESSING' && name && Date.now() < deadline) {
-      await sleep(2000);
-      uploaded = await files.get({name});
+    try {
+      while (uploaded.state === 'PROCESSING' && name && Date.now() < deadline) {
+        await sleep(2000);
+        uploaded = await files.get({name});
+      }
+    } catch (err) {
+      await cleanup();
+      throw err;
     }
     if (uploaded.state === 'FAILED' || uploaded.state === 'PROCESSING' || !uploaded.uri) {
       await cleanup();

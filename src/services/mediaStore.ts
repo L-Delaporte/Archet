@@ -33,8 +33,24 @@ function openMediaDb(): Promise<IDBDatabase> {
       mediaDb = null;
       throw err;
     });
+    return mediaDb;
   }
-  return mediaDb;
+  // Le navigateur peut fermer la connexion sans prévenir (iPhone après l'arrière-plan) :
+  // une transaction sur une connexion fermée échoue tout de suite, on rouvre alors la base.
+  return mediaDb.then((db) => {
+    try {
+      db.transaction(STORE_PREVIEWS, 'readonly');
+      return db;
+    } catch {
+      mediaDb = null;
+      return openMediaDb();
+    }
+  });
+}
+
+/** Réservé aux tests : ferme la connexion comme le ferait le navigateur, sans prévenir. */
+export async function closeMediaDbSilentlyForTests(): Promise<void> {
+  if (mediaDb) (await mediaDb).close();
 }
 
 function openMediaDbOnce(): Promise<IDBDatabase> {

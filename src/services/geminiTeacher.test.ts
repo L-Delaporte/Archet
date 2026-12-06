@@ -302,4 +302,18 @@ describe('analyzeLessonWithGemini', () => {
     expect(generateContent).not.toHaveBeenCalled();
     expect(del).toHaveBeenCalled();
   });
+  it('une coupure réseau pendant la préparation efface quand même le fichier', async () => {
+    const {clients} = fakeClients({});
+    const del = vi.fn(async () => ({}));
+    (clients.ai as any).files = {
+      upload: vi.fn(async () => ({name: 'files/y', state: 'PROCESSING'})),
+      get: vi.fn(async () => {
+        throw new Error('Failed to fetch');
+      }),
+      delete: del,
+    };
+    const blob = new Blob([new Uint8Array(INLINE_AUDIO_MAX_BYTES + 1)], {type: 'audio/webm'});
+    await expect(analyzeLessonWithGemini(clients, {audioBlob: blob}, async () => {})).rejects.toThrow(/fetch/);
+    expect(del).toHaveBeenCalledWith({name: 'files/y'});
+  });
 });

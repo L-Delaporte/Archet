@@ -40,7 +40,7 @@ import {setAppBusy} from '../services/appUpdate';
 import {describeMicError} from '../services/micErrors';
 import {useActiveGeminiApiKey} from '../services/geminiKey';
 import {AiInfoButton} from './AiInfoButton';
-import {describeAiFailure, loadGemini, withTimeout} from '../services/geminiLazy';
+import {describeAiFailure, INLINE_AUDIO_MAX_BYTES, loadGemini, withTimeout} from '../services/geminiLazy';
 import type {
   LessonMarker,
   LessonReport,
@@ -311,6 +311,8 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     try {
       const {analyzeLessonWithGemini, createGeminiClients} = await loadGemini();
       // Un cours long peut demander plusieurs minutes d'écoute ; au-delà, on rend la main.
+      // Un très long cours est d'abord téléversé puis préparé par Google : on attend plus.
+      const viaUpload = (recordedBlob?.size ?? 0) > INLINE_AUDIO_MAX_BYTES;
       const report = await withTimeout(analyzeLessonWithGemini(createGeminiClients(geminiApiKey), {
         title: title.trim() || 'Cours de violon',
         teacherName: teacherName.trim() || 'Professeur',
@@ -321,7 +323,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         markers,
         repertoireSummary: repertoire.map((r) => ({id: r.id, title: r.title})),
         nextStageByPillar,
-      }), 5 * 60_000);
+      }), (viaUpload ? 15 : 5) * 60_000);
       await storeLesson(report);
     } catch (err) {
       setErrorMsg(

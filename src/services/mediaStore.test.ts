@@ -1,6 +1,9 @@
 import 'fake-indexeddb/auto';
 import {beforeEach, describe, expect, it} from 'vitest';
 import {
+  closeMediaDbSilentlyForTests,
+  loadScorePreviewFromIdb,
+  saveScorePreviewToIdb,
   clearAllMediaFromIdb,
   clearLessonDraftFromIdb,
   loadLessonAudioFromIdb,
@@ -41,5 +44,14 @@ describe('brouillon de cours', () => {
     expect(await loadLessonAudioFromIdb('l1')).not.toBeNull();
     await clearAllMediaFromIdb();
     expect(await loadLessonAudioFromIdb('l1')).toBeNull();
+  });
+});
+
+describe('connexion à la base des médias', () => {
+  it('la base des médias se rouvre si le navigateur a fermé la connexion', async () => {
+    await saveScorePreviewToIdb('p2', 'data:image/png;base64,BBBB');
+    await closeMediaDbSilentlyForTests();
+    await saveScorePreviewToIdb('p3', 'data:image/png;base64,CCCC');
+    expect(await loadScorePreviewFromIdb('p3')).toBe('data:image/png;base64,CCCC');
   });
 });

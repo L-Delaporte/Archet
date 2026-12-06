@@ -6,6 +6,14 @@ export function loadGemini() {
   return import('./geminiTeacher');
 }
 
+/**
+ * Au-delà, l'audio d'un cours passe par l'API Fichiers de Gemini : une requête ne peut pas
+ * dépasser 20 Mo, et le base64 grossit le fichier d'un tiers (12 Mo → 16 Mo). Le cours est
+ * enregistré à 48 kbit/s : environ 35 minutes tiennent dans la requête elle-même.
+ * (Ici et pas dans geminiTeacher.ts, pour être lu sans charger la bibliothèque Google.)
+ */
+export const INLINE_AUDIO_MAX_BYTES = 12 * 1024 * 1024;
+
 /** Erreur levée quand l'IA met trop longtemps à répondre. */
 export class AiTimeoutError extends Error {
   constructor(message = 'L’IA met trop longtemps à répondre. Réessayez dans un instant.') {
