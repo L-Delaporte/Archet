@@ -11,27 +11,21 @@ import {
   Sliders,
   Tablet,
 } from 'lucide-react';
-import {onAuthStateChanged, type User} from 'firebase/auth';
 import {
   PEDAGOGICAL_PROFILES,
   PILLAR_META,
   TECHNICAL_EXERCISES,
 } from './data/curriculum';
-import {auth} from './firebase';
 import {
-  deleteLessonFromCloud,
-  deleteScoreFromCloud,
-  ensureUserProfileDoc,
-  saveLessonToCloud,
-  saveScoreToCloud,
-  saveSessionToCloud,
-  signInWithGoogle,
-  signOutFromCloud,
-  subscribeToCloudData,
-  syncUserProfileToCloud,
-  updateLessonWorkPointsInCloud,
-  uploadLocalDataToCloud,
-} from './services/cloudSync';
+  DriveAuthError,
+  disconnectDrive,
+  hasValidDriveToken,
+  isDriveConfigured,
+  loadDriveMeta,
+  requestDriveToken,
+  syncWithDrive,
+  type DriveMeta,
+} from './services/driveSync';
 import {
   loadCompletedExercises,
   loadLessonReports,
@@ -44,6 +38,7 @@ import {
   savePracticeHistory,
   saveRepertoire,
   saveSettings,
+  type RestoredData,
 } from './services/storage';
 import type {
   AppSettings,
@@ -61,6 +56,8 @@ import {RepertoireView} from './components/RepertoireView';
 import {SettingsView} from './components/SettingsView';
 import {TabletPupitreView} from './components/TabletPupitreView';
 import {TechniqueView} from './components/TechniqueView';
+
+export type DriveSyncStatus = 'idle' | 'needs_auth' | 'syncing' | 'synced' | 'offline' | 'error';
 
 type AppTab = 'pupitre' | 'technique' | 'repertoire' | 'cours' | 'reglages';
 
@@ -95,174 +92,108 @@ export default function App() {
     loadCompletedExercises(),
   );
 
-  // Firebase Auth & Cloud Sync state
-  const [cloudUser, setCloudUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>(
-    'idle',
+  // Synchro Google Drive (optionnelle). Les données vivent d'abord sur l'appareil.
+  const [driveMeta, setDriveMeta] = useState<DriveMeta>(() => loadDriveMeta());
+  const [driveStatus, setDriveStatus] = useState<DriveSyncStatus>(() =>
+    loadDriveMeta().connected ? 'needs_auth' : 'idle',
   );
-  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const driveSyncTimerRef = useRef<number | null>(null);
+  const driveSyncingRef = useRef(false);
+  const driveDirtyRef = useRef(false);
+  const driveMetaRef = useRef(driveMeta);
+  driveMetaRef.current = driveMeta;
 
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const completedRef = useRef(completedExercises);
-  completedRef.current = completedExercises;
-  const repertoireRef = useRef(repertoire);
-  repertoireRef.current = repertoire;
-  const profileSyncTimerRef = useRef<number | null>(null);
-  const isApplyingCloudRef = useRef(false);
+  const applyRestoredData = (data: RestoredData) => {
+    setSettings(data.settings);
+    setRepertoire(data.repertoire);
+    setLessons(data.lessons);
+    setHistory(data.history);
+    setCompletedExercises(data.completedExercises);
+  };
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setCloudUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setCloudSyncStatus('idle');
-        setCloudError(null);
+  /** Synchronise avec Drive. `interactive` : déclenché par un clic, peut ouvrir la fenêtre Google. */
+  const runDriveSync = async (interactive: boolean): Promise<void> => {
+    if (driveSyncingRef.current) {
+      driveDirtyRef.current = true;
+      return;
+    }
+    if (!hasValidDriveToken()) {
+      if (!interactive) {
+        setDriveStatus('needs_auth');
+        return;
       }
-    });
-    return unsub;
+      await requestDriveToken();
+    }
+    driveSyncingRef.current = true;
+    driveDirtyRef.current = false;
+    setDriveStatus('syncing');
+    setDriveError(null);
+    try {
+      const result = await syncWithDrive();
+      if (result.changedLocally) applyRestoredData(result.data);
+      setDriveMeta(loadDriveMeta());
+      setDriveStatus('synced');
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        setDriveStatus('needs_auth');
+      } else {
+        setDriveStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
+        setDriveError(err instanceof Error ? err.message : 'Erreur de synchronisation Google Drive.');
+      }
+      throw err;
+    } finally {
+      driveSyncingRef.current = false;
+    }
+    if (driveDirtyRef.current) scheduleDriveSync();
+  };
+
+  /** Après une modification locale : synchro différée si Drive est relié et la session valide. */
+  const scheduleDriveSync = () => {
+    if (!driveMetaRef.current.connected) return;
+    if (driveSyncTimerRef.current !== null) window.clearTimeout(driveSyncTimerRef.current);
+    driveSyncTimerRef.current = window.setTimeout(() => {
+      driveSyncTimerRef.current = null;
+      void runDriveSync(false).catch(() => {});
+    }, 4000);
+  };
+
+  // Resynchroniser au retour sur l'app ou au retour du réseau (si la session Google est valide).
+  useEffect(() => {
+    const trigger = () => {
+      if (!driveMetaRef.current.connected || !hasValidDriveToken()) return;
+      if (document.visibilityState !== 'visible') return;
+      void runDriveSync(false).catch(() => {});
+    };
+    window.addEventListener('online', trigger);
+    document.addEventListener('visibilitychange', trigger);
+    return () => {
+      window.removeEventListener('online', trigger);
+      document.removeEventListener('visibilitychange', trigger);
+      if (driveSyncTimerRef.current !== null) window.clearTimeout(driveSyncTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Attach real-time Firestore listeners only once auth is ready & user signed in
-  useEffect(() => {
-    if (!authReady || !cloudUser?.uid) return;
-    let cancelled = false;
-    let unsubCloud: (() => void) | null = null;
+  const handleConnectDrive = async () => {
+    await requestDriveToken({forceConsent: true});
+    const meta = {...loadDriveMeta(), connected: true};
+    driveMetaRef.current = meta;
+    setDriveMeta(meta);
+    await runDriveSync(true);
+  };
 
-    const uid = cloudUser.uid;
-    setCloudSyncStatus('syncing');
-    setCloudError(null);
+  const handleSyncDriveNow = async () => {
+    await runDriveSync(true);
+  };
 
-    void (async () => {
-      try {
-        // Ensure parent /users/{uid} exists before subscribing/writing subcollections
-        await ensureUserProfileDoc(uid, settingsRef.current, completedRef.current);
-        if (cancelled) return;
-
-        unsubCloud = subscribeToCloudData(uid, {
-          onProfile: (partialSettings, cloudCompleted) => {
-            isApplyingCloudRef.current = true;
-            setSettings((prev) => {
-              const next = {...prev, ...partialSettings};
-              saveSettings(next);
-              return next;
-            });
-            setCompletedExercises((prev) => {
-              const merged = Array.from(new Set([...prev, ...cloudCompleted])).slice(0, 60);
-              saveCompletedExercises(merged);
-              return merged;
-            });
-            setCloudSyncStatus('synced');
-            window.setTimeout(() => {
-              isApplyingCloudRef.current = false;
-            }, 50);
-          },
-          onScores: (cloudScores) => {
-            if (cloudScores.length === 0) return;
-            setRepertoire((prev) => {
-              // Preserve local Base64 OMR preview thumbnails for matching score IDs
-              const previewById = new Map<string, string>();
-              prev.forEach((p) => {
-                if (p.sourcePreviewDataUrl) previewById.set(p.id, p.sourcePreviewDataUrl);
-              });
-              const byId = new Map<string, ScorePiece>();
-              prev.forEach((p) => byId.set(p.id, p));
-              cloudScores.forEach((cs) => {
-                byId.set(cs.id, {
-                  ...cs,
-                  sourcePreviewDataUrl: previewById.get(cs.id),
-                });
-              });
-              const merged = Array.from(byId.values());
-              saveRepertoire(merged);
-              return merged;
-            });
-            setCloudSyncStatus('synced');
-          },
-          onLessons: (cloudLessons) => {
-            if (cloudLessons.length === 0) return;
-            setLessons((prev) => {
-              const localAudioById = new Map<string, boolean>();
-              prev.forEach((l) => {
-                if (l.hasLocalAudio) localAudioById.set(l.id, true);
-              });
-              const byId = new Map<string, LessonReport>();
-              prev.forEach((l) => byId.set(l.id, l));
-              cloudLessons.forEach((cl) =>
-                byId.set(cl.id, {
-                  ...cl,
-                  hasLocalAudio: cl.hasLocalAudio || localAudioById.get(cl.id),
-                }),
-              );
-              const merged = Array.from(byId.values()).sort((a, b) =>
-                b.dateIso.localeCompare(a.dateIso),
-              );
-              saveLessonReports(merged);
-              return merged;
-            });
-            setCloudSyncStatus('synced');
-          },
-          onSessions: (cloudSessions) => {
-            if (cloudSessions.length === 0) return;
-            setHistory((prev) => {
-              const byId = new Map<string, PracticeSessionRecord>();
-              prev.forEach((s) => byId.set(s.id, s));
-              cloudSessions.forEach((cs) => {
-                const existing = byId.get(cs.id);
-                byId.set(cs.id, {
-                  ...cs,
-                  durationSec: cs.durationSec ?? existing?.durationSec,
-                  weakNotes: cs.weakNotes ?? existing?.weakNotes,
-                });
-              });
-              const merged = Array.from(byId.values())
-                .sort((a, b) => b.dateIso.localeCompare(a.dateIso))
-                .slice(0, 120);
-              savePracticeHistory(merged);
-              return merged;
-            });
-            setCloudSyncStatus('synced');
-          },
-          onSyncError: (msg) => {
-            setCloudSyncStatus('error');
-            setCloudError(msg);
-          },
-        });
-      } catch (err) {
-        if (!cancelled) {
-          setCloudSyncStatus('error');
-          setCloudError(
-            err instanceof Error ? err.message : 'Erreur de synchronisation Cloud.',
-          );
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      if (unsubCloud) unsubCloud();
-      if (profileSyncTimerRef.current !== null) {
-        window.clearTimeout(profileSyncTimerRef.current);
-      }
-    };
-  }, [authReady, cloudUser?.uid]);
-
-  const scheduleProfileSync = (nextSettings: AppSettings, nextCompleted: string[]) => {
-    if (!cloudUser?.uid || isApplyingCloudRef.current) return;
-    if (profileSyncTimerRef.current !== null) {
-      window.clearTimeout(profileSyncTimerRef.current);
-    }
-    const uid = cloudUser.uid;
-    profileSyncTimerRef.current = window.setTimeout(() => {
-      setCloudSyncStatus('syncing');
-      void syncUserProfileToCloud(uid, nextSettings, nextCompleted)
-        .then(() => setCloudSyncStatus('synced'))
-        .catch((err) => {
-          setCloudSyncStatus('error');
-          setCloudError(err instanceof Error ? err.message : 'Erreur sync profil.');
-        });
-    }, 1100);
+  const handleDisconnectDrive = () => {
+    disconnectDrive();
+    const meta = loadDriveMeta();
+    driveMetaRef.current = meta;
+    setDriveMeta(meta);
+    setDriveStatus('idle');
+    setDriveError(null);
   };
 
   const profile = PEDAGOGICAL_PROFILES[settings.profile];
@@ -271,9 +202,9 @@ export default function App() {
     setSettings((prev) => {
       const next = {...prev, ...partial};
       saveSettings(next);
-      scheduleProfileSync(next, completedRef.current);
       return next;
     });
+    scheduleDriveSync();
   };
 
   const handleSavePiece = (piece: ScorePiece) => {
@@ -283,15 +214,7 @@ export default function App() {
       saveRepertoire(next);
       return next;
     });
-    if (cloudUser?.uid) {
-      setCloudSyncStatus('syncing');
-      void saveScoreToCloud(cloudUser.uid, piece)
-        .then(() => setCloudSyncStatus('synced'))
-        .catch((err) => {
-          setCloudSyncStatus('error');
-          setCloudError(err instanceof Error ? err.message : 'Erreur sync partition.');
-        });
-    }
+    scheduleDriveSync();
   };
 
   const handleDeletePiece = (id: string) => {
@@ -301,9 +224,7 @@ export default function App() {
       return next;
     });
     removeStoredPieceMedia(id);
-    if (cloudUser?.uid) {
-      void deleteScoreFromCloud(cloudUser.uid, id).catch(() => {});
-    }
+    scheduleDriveSync();
   };
 
   const handleAddLesson = (report: LessonReport) => {
@@ -312,15 +233,7 @@ export default function App() {
       saveLessonReports(next);
       return next;
     });
-    if (cloudUser?.uid) {
-      setCloudSyncStatus('syncing');
-      void saveLessonToCloud(cloudUser.uid, report)
-        .then(() => setCloudSyncStatus('synced'))
-        .catch((err) => {
-          setCloudSyncStatus('error');
-          setCloudError(err instanceof Error ? err.message : 'Erreur sync cours.');
-        });
-    }
+    scheduleDriveSync();
   };
 
   const handleDeleteLesson = (lessonId: string) => {
@@ -329,9 +242,7 @@ export default function App() {
       saveLessonReports(next);
       return next;
     });
-    if (cloudUser?.uid) {
-      void deleteLessonFromCloud(cloudUser.uid, lessonId).catch(() => {});
-    }
+    scheduleDriveSync();
   };
 
   const handleUpdateWorkPointStatus = (
@@ -339,22 +250,18 @@ export default function App() {
     workPointId: string,
     status: WorkPoint['status'],
   ) => {
-    let updatedPoints: WorkPoint[] | null = null;
     setLessons((prev) => {
       const next = prev.map((l) => {
         if (l.id !== lessonId) return l;
         const nextWps = l.workPoints.map((wp) =>
           wp.id === workPointId ? {...wp, status} : wp,
         );
-        updatedPoints = nextWps;
         return {...l, workPoints: nextWps};
       });
       saveLessonReports(next);
       return next;
     });
-    if (cloudUser?.uid && updatedPoints) {
-      void updateLessonWorkPointsInCloud(cloudUser.uid, lessonId, updatedPoints).catch(() => {});
-    }
+    scheduleDriveSync();
   };
 
   const handleRecordSession = (record: PracticeSessionRecord) => {
@@ -363,56 +270,20 @@ export default function App() {
       savePracticeHistory(next);
       return next;
     });
-    if (cloudUser?.uid) {
-      void saveSessionToCloud(cloudUser.uid, record).catch(() => {});
-    }
+    scheduleDriveSync();
     if (record.passed) {
       setCompletedExercises((prev) => {
         if (prev.includes(record.pieceId)) return prev;
         const next = [...prev, record.pieceId];
         saveCompletedExercises(next);
-        scheduleProfileSync(settingsRef.current, next);
         return next;
       });
     }
   };
 
-  const handleRestoreBackup = (data: {
-    settings: AppSettings;
-    repertoire: ScorePiece[];
-    lessons: LessonReport[];
-    history: PracticeSessionRecord[];
-    completedExercises: string[];
-  }) => {
-    setSettings(data.settings);
-    setRepertoire(data.repertoire);
-    setLessons(data.lessons);
-    setHistory(data.history);
-    setCompletedExercises(data.completedExercises);
-  };
-
-  const handleSignInGoogle = async () => {
-    await signInWithGoogle();
-  };
-
-  const handleSignOutCloud = async () => {
-    await signOutFromCloud();
-  };
-
-  const handlePushLocalToCloud = async () => {
-    if (!cloudUser?.uid) {
-      throw new Error('Connectez-vous d’abord à votre compte Google.');
-    }
-    setCloudSyncStatus('syncing');
-    const result = await uploadLocalDataToCloud(cloudUser.uid, {
-      settings,
-      completedExercises,
-      repertoire: repertoireRef.current,
-      lessons,
-      history,
-    });
-    setCloudSyncStatus('synced');
-    return result;
+  const handleRestoreBackup = (data: RestoredData) => {
+    applyRestoredData(data);
+    scheduleDriveSync();
   };
 
   const allWorkPoints = useMemo(
@@ -595,12 +466,15 @@ export default function App() {
         ) : activeTab === 'reglages' ? (
           <SettingsView
             settings={settings}
-            cloudUser={cloudUser}
-            cloudSyncStatus={cloudSyncStatus}
-            cloudError={cloudError}
-            onSignInGoogle={handleSignInGoogle}
-            onSignOutCloud={handleSignOutCloud}
-            onPushLocalToCloud={handlePushLocalToCloud}
+            drive={{
+              configured: isDriveConfigured(),
+              meta: driveMeta,
+              status: driveStatus,
+              error: driveError,
+            }}
+            onConnectDrive={handleConnectDrive}
+            onSyncDriveNow={handleSyncDriveNow}
+            onDisconnectDrive={handleDisconnectDrive}
             onOpenTabletPupitre={() => setTabletPupitreOpen(true)}
             onUpdateSettings={handleUpdateSettings}
             onRestoreBackup={handleRestoreBackup}

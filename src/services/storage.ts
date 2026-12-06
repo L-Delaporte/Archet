@@ -9,67 +9,75 @@ import type {
   PracticeSessionRecord,
   ScorePiece,
 } from '../types';
+import {kvGet, kvSet, kvSetMany} from './localDb';
 import {deleteScorePreviewFromIdb, saveScorePreviewToIdb} from './mediaStore';
+import {
+  comparableSettings,
+  HISTORY_LIMIT,
+  lessonKey,
+  scoreKey,
+  SETTINGS_CLOCK_KEY,
+  stampListChanges,
+  type SyncClock,
+  type SyncSnapshot,
+} from './syncMerge';
 
-const KEYS = {
+/** Noms de clés hérités de l'ancienne version (localStorage), conservés dans IndexedDB. */
+export const KEYS = {
   settings: 'larchet_v1_settings',
   repertoire: 'larchet_v1_repertoire',
   lessons: 'larchet_v1_lessons',
   history: 'larchet_v1_history',
   completedExercises: 'larchet_v1_completed_exercises',
+  clock: 'larchet_v1_sync_clock',
 } as const;
 
-function safeParse<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
+let clockNow: () => string = () => new Date().toISOString();
+
+/** Réservé aux tests : fixe l'heure utilisée pour dater les modifications. */
+export function setClockForTests(fn: (() => string) | null) {
+  clockNow = fn ?? (() => new Date().toISOString());
 }
 
-function safeSetItem(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // Prevent QuotaExceededError from crashing UI
-  }
+function loadClock(): SyncClock {
+  const c = kvGet<SyncClock>(KEYS.clock);
+  return c && typeof c === 'object' ? c : {};
 }
 
-export function loadSettings(): AppSettings {
-  const stored = safeParse<Partial<AppSettings>>(
-    localStorage.getItem(KEYS.settings),
-    {},
-  );
-  return {
+function normalizeSettings(stored: Partial<AppSettings> | undefined): AppSettings {
+  const merged: AppSettings = {
     ...DEFAULT_SETTINGS,
     intonationMode: 'equal',
     defaultPlayMode: 'metronome',
-    ...stored,
+    ...(stored ?? {}),
   };
+  // Anciennes valeurs (compte Firebase…) : retour au stockage local.
+  if (merged.cloudProvider !== 'local_only' && merged.cloudProvider !== 'google_drive') {
+    merged.cloudProvider = 'local_only';
+  }
+  return merged;
+}
+
+export function loadSettings(): AppSettings {
+  return normalizeSettings(kvGet<Partial<AppSettings>>(KEYS.settings));
 }
 
 export function saveSettings(settings: AppSettings) {
-  safeSetItem(KEYS.settings, JSON.stringify(settings));
+  const previous = loadSettings();
+  const entries: Array<[string, unknown]> = [[KEYS.settings, settings]];
+  if (comparableSettings(previous) !== comparableSettings(settings)) {
+    entries.push([KEYS.clock, {...loadClock(), [SETTINGS_CLOCK_KEY]: {t: clockNow()}}]);
+  }
+  kvSetMany(entries);
 }
 
 export function loadRepertoire(): ScorePiece[] {
-  const stored = safeParse<ScorePiece[] | null>(
-    localStorage.getItem(KEYS.repertoire),
-    null,
-  );
-  if (!stored || stored.length === 0) {
-    return STARTER_REPERTOIRE;
-  }
-  return stored;
+  const stored = kvGet<ScorePiece[]>(KEYS.repertoire);
+  return Array.isArray(stored) ? stored : STARTER_REPERTOIRE;
 }
 
-/**
- * Saves repertoire metadata to localStorage while offloading heavy base64 OMR preview
- * images to IndexedDB so localStorage never saturates its 5 MB browser cap.
- */
-export function saveRepertoire(pieces: ScorePiece[]) {
-  const lightPieces: ScorePiece[] = pieces.map((piece) => {
+function toLightPieces(pieces: ScorePiece[]): ScorePiece[] {
+  return pieces.map((piece) => {
     if (piece.sourcePreviewDataUrl) {
       void saveScorePreviewToIdb(piece.id, piece.sourcePreviewDataUrl);
       const {sourcePreviewDataUrl: _stripped, ...rest} = piece;
@@ -77,7 +85,19 @@ export function saveRepertoire(pieces: ScorePiece[]) {
     }
     return piece;
   });
-  safeSetItem(KEYS.repertoire, JSON.stringify(lightPieces));
+}
+
+/**
+ * Enregistre le répertoire. Les images d'aperçu (base64, lourdes) partent dans la base
+ * média séparée ; la liste elle-même reste légère.
+ */
+export function saveRepertoire(pieces: ScorePiece[]) {
+  const light = toLightPieces(pieces);
+  const clock = stampListChanges(loadClock(), scoreKey, loadRepertoire(), light, clockNow());
+  kvSetMany([
+    [KEYS.repertoire, light],
+    [KEYS.clock, clock],
+  ]);
 }
 
 export function removeStoredPieceMedia(pieceId: string) {
@@ -85,42 +105,41 @@ export function removeStoredPieceMedia(pieceId: string) {
 }
 
 export function loadLessonReports(): LessonReport[] {
-  const stored = safeParse<LessonReport[] | null>(
-    localStorage.getItem(KEYS.lessons),
-    null,
-  );
-  if (!stored || stored.length === 0) {
-    return INITIAL_LESSON_REPORTS;
-  }
-  return stored;
+  const stored = kvGet<LessonReport[]>(KEYS.lessons);
+  return Array.isArray(stored) ? stored : INITIAL_LESSON_REPORTS;
 }
 
 export function saveLessonReports(reports: LessonReport[]) {
-  safeSetItem(KEYS.lessons, JSON.stringify(reports));
+  const clock = stampListChanges(loadClock(), lessonKey, loadLessonReports(), reports, clockNow());
+  kvSetMany([
+    [KEYS.lessons, reports],
+    [KEYS.clock, clock],
+  ]);
 }
 
 export function loadPracticeHistory(): PracticeSessionRecord[] {
-  return safeParse<PracticeSessionRecord[]>(
-    localStorage.getItem(KEYS.history),
-    [],
-  );
+  const stored = kvGet<PracticeSessionRecord[]>(KEYS.history);
+  return Array.isArray(stored) ? stored : [];
 }
 
 export function savePracticeHistory(records: PracticeSessionRecord[]) {
-  safeSetItem(KEYS.history, JSON.stringify(records.slice(0, 120)));
+  kvSet(KEYS.history, records.slice(0, HISTORY_LIMIT));
 }
 
 export function loadCompletedExercises(): string[] {
-  return safeParse<string[]>(localStorage.getItem(KEYS.completedExercises), []);
+  const stored = kvGet<string[]>(KEYS.completedExercises);
+  return Array.isArray(stored) ? stored : [];
 }
 
 export function saveCompletedExercises(ids: string[]) {
-  safeSetItem(KEYS.completedExercises, JSON.stringify(Array.from(new Set(ids))));
+  kvSet(KEYS.completedExercises, Array.from(new Set(ids)));
 }
 
-export interface FullBackupPayload {
-  schemaVersion: 1;
-  exportedAt: string;
+// === Instantanés : sauvegarde fichier et synchro Google Drive ===
+
+export type FullBackupPayload = SyncSnapshot;
+
+export interface RestoredData {
   settings: AppSettings;
   repertoire: ScorePiece[];
   lessons: LessonReport[];
@@ -128,44 +147,97 @@ export interface FullBackupPayload {
   completedExercises: string[];
 }
 
-export function buildBackupPayload(): FullBackupPayload {
+/** État complet de cet appareil, tel qu'il est exporté ou envoyé sur Drive. */
+export function getLocalSnapshot(): SyncSnapshot {
   return {
-    schemaVersion: 1,
-    exportedAt: new Date().toISOString(),
+    schemaVersion: 2,
+    exportedAt: clockNow(),
     settings: loadSettings(),
     repertoire: loadRepertoire(),
     lessons: loadLessonReports(),
     history: loadPracticeHistory(),
     completedExercises: loadCompletedExercises(),
+    clock: loadClock(),
   };
 }
 
-export function restoreFromBackupJson(jsonText: string): FullBackupPayload {
-  const parsed = JSON.parse(jsonText) as Partial<FullBackupPayload>;
-  if (!parsed || parsed.schemaVersion !== 1 || !parsed.settings) {
+export function buildBackupPayload(): FullBackupPayload {
+  return getLocalSnapshot();
+}
+
+/**
+ * Lit un fichier de sauvegarde (format 1 de l'ancienne version ou format 2) sans rien écrire.
+ * Lève une erreur en français si le contenu n'est pas reconnu.
+ */
+export function parseSnapshot(input: unknown): SyncSnapshot {
+  const parsed = input as Omit<Partial<SyncSnapshot>, 'schemaVersion'> & {schemaVersion?: number};
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2) ||
+    !parsed.settings ||
+    typeof parsed.settings !== 'object'
+  ) {
     throw new Error('Format de sauvegarde L’Archet non reconnu.');
   }
-  const mergedSettings: AppSettings = {...DEFAULT_SETTINGS, ...parsed.settings};
-  const repertoire = Array.isArray(parsed.repertoire) ? parsed.repertoire : STARTER_REPERTOIRE;
-  const lessons = Array.isArray(parsed.lessons) ? parsed.lessons : INITIAL_LESSON_REPORTS;
-  const history = Array.isArray(parsed.history) ? parsed.history : [];
-  const completedExercises = Array.isArray(parsed.completedExercises)
-    ? parsed.completedExercises
-    : [];
-
-  saveSettings(mergedSettings);
-  saveRepertoire(repertoire);
-  saveLessonReports(lessons);
-  savePracticeHistory(history);
-  saveCompletedExercises(completedExercises);
-
   return {
-    schemaVersion: 1,
-    exportedAt: parsed.exportedAt ?? new Date().toISOString(),
-    settings: mergedSettings,
-    repertoire,
-    lessons,
-    history,
-    completedExercises,
+    schemaVersion: 2,
+    exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : clockNow(),
+    settings: normalizeSettings(parsed.settings),
+    repertoire: Array.isArray(parsed.repertoire) ? parsed.repertoire : STARTER_REPERTOIRE,
+    lessons: Array.isArray(parsed.lessons) ? parsed.lessons : INITIAL_LESSON_REPORTS,
+    history: Array.isArray(parsed.history) ? parsed.history.slice(0, HISTORY_LIMIT) : [],
+    completedExercises: Array.isArray(parsed.completedExercises)
+      ? parsed.completedExercises.filter((x): x is string => typeof x === 'string')
+      : [],
+    clock: parsed.clock && typeof parsed.clock === 'object' ? parsed.clock : {},
+  };
+}
+
+/**
+ * Restaure un fichier de sauvegarde choisi par l'utilisateur : son contenu remplace celui de
+ * l'appareil, et compte comme une modification récente (il l'emportera à la prochaine synchro).
+ */
+export function restoreFromBackupJson(jsonText: string): FullBackupPayload {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch {
+    throw new Error('Ce fichier n’est pas une sauvegarde L’Archet valide (JSON illisible).');
+  }
+  const snap = parseSnapshot(raw);
+  const localDeviceFields = loadSettings();
+  const settings: AppSettings = {
+    ...snap.settings,
+    cloudProvider: localDeviceFields.cloudProvider,
+    lastExportIso: localDeviceFields.lastExportIso,
+  };
+  if (settings.lastExportIso === undefined) delete settings.lastExportIso;
+
+  saveSettings(settings);
+  saveRepertoire(snap.repertoire);
+  saveLessonReports(snap.lessons);
+  savePracticeHistory(snap.history);
+  saveCompletedExercises(snap.completedExercises);
+  return getLocalSnapshot();
+}
+
+/** Applique le résultat d'une fusion sans re-dater les éléments (l'horloge fusionnée fait foi). */
+export function applySyncedSnapshot(snap: SyncSnapshot): RestoredData {
+  const light = toLightPieces(snap.repertoire);
+  kvSetMany([
+    [KEYS.settings, snap.settings],
+    [KEYS.repertoire, light],
+    [KEYS.lessons, snap.lessons],
+    [KEYS.history, snap.history.slice(0, HISTORY_LIMIT)],
+    [KEYS.completedExercises, Array.from(new Set(snap.completedExercises))],
+    [KEYS.clock, snap.clock],
+  ]);
+  return {
+    settings: loadSettings(),
+    repertoire: loadRepertoire(),
+    lessons: loadLessonReports(),
+    history: loadPracticeHistory(),
+    completedExercises: loadCompletedExercises(),
   };
 }

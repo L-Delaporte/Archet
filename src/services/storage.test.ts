@@ -1,0 +1,173 @@
+import 'fake-indexeddb/auto';
+import {IDBFactory} from 'fake-indexeddb';
+import {afterEach, beforeEach, describe, expect, it} from 'vitest';
+import {INITIAL_LESSON_REPORTS, STARTER_REPERTOIRE} from '../data/curriculum';
+import {installMemoryLocalStorage} from '../test-utils/memoryStorage';
+import type {ScorePiece} from '../types';
+import {flushLocalDb, getLocalBackend, initLocalDb, kvGet, resetLocalDbForTests} from './localDb';
+import {
+  applySyncedSnapshot,
+  buildBackupPayload,
+  getLocalSnapshot,
+  KEYS,
+  loadCompletedExercises,
+  loadLessonReports,
+  loadPracticeHistory,
+  loadRepertoire,
+  loadSettings,
+  restoreFromBackupJson,
+  saveRepertoire,
+  saveSettings,
+  setClockForTests,
+} from './storage';
+import {scoreKey} from './syncMerge';
+
+let ls: Map<string, string>;
+
+/** Simule la fermeture puis la réouverture de l'app. */
+async function relaunch() {
+  await flushLocalDb();
+  await resetLocalDbForTests();
+  await initLocalDb();
+}
+
+function piece(id: string, title = id): ScorePiece {
+  return {...STARTER_REPERTOIRE[0], id, title};
+}
+
+beforeEach(async () => {
+  await resetLocalDbForTests();
+  globalThis.indexedDB = new IDBFactory();
+  ls = installMemoryLocalStorage();
+  setClockForTests(() => '2026-12-06T10:00:00.000Z');
+});
+
+afterEach(() => setClockForTests(null));
+
+describe('stockage local IndexedDB', () => {
+  it('démarre avec le contenu par défaut sur un appareil neuf', async () => {
+    expect(await initLocalDb()).toBe('indexeddb');
+    expect(loadRepertoire()).toEqual(STARTER_REPERTOIRE);
+    expect(loadLessonReports()).toEqual(INITIAL_LESSON_REPORTS);
+    expect(loadPracticeHistory()).toEqual([]);
+    expect(loadSettings().cloudProvider).toBe('local_only');
+  });
+
+  it('conserve les données après un redémarrage', async () => {
+    await initLocalDb();
+    saveRepertoire([piece('ma-piece', 'Ma pièce')]);
+    await relaunch();
+    expect(loadRepertoire().map((p) => p.title)).toEqual(['Ma pièce']);
+  });
+
+  it('respecte un répertoire vidé volontairement', async () => {
+    await initLocalDb();
+    saveRepertoire([]);
+    await relaunch();
+    expect(loadRepertoire()).toEqual([]);
+  });
+
+  it('migre les données de l’ancienne version (localStorage) sans les effacer', async () => {
+    ls.set(KEYS.repertoire, JSON.stringify([piece('ancienne', 'Pièce ancienne')]));
+    ls.set(KEYS.history, JSON.stringify([{id: 's1', dateIso: '2026-11-01T00:00:00Z'}]));
+    ls.set(KEYS.completedExercises, JSON.stringify(['ex1']));
+    ls.set(KEYS.settings, JSON.stringify({referenceA4Hz: 442, cloudProvider: 'firebase_cloud'}));
+
+    await initLocalDb();
+    expect(loadRepertoire()[0].title).toBe('Pièce ancienne');
+    expect(loadCompletedExercises()).toEqual(['ex1']);
+    expect(loadSettings().referenceA4Hz).toBe(442);
+    expect(loadSettings().cloudProvider).toBe('local_only');
+    expect(ls.has(KEYS.repertoire)).toBe(true);
+
+    // Une fois migré, localStorage n'est plus relu (IndexedDB fait foi).
+    saveRepertoire([piece('nouvelle')]);
+    await relaunch();
+    expect(loadRepertoire().map((p) => p.id)).toEqual(['nouvelle']);
+  });
+
+  it('se rabat sur localStorage si IndexedDB est indisponible', async () => {
+    // @ts-expect-error simulation d'un navigateur sans IndexedDB
+    delete globalThis.indexedDB;
+    ls.set(KEYS.completedExercises, JSON.stringify(['ex1']));
+    expect(await initLocalDb()).toBe('localStorage');
+    expect(getLocalBackend()).toBe('localStorage');
+    expect(loadCompletedExercises()).toEqual(['ex1']);
+    saveRepertoire([piece('x')]);
+    expect(JSON.parse(ls.get(KEYS.repertoire)!)[0].id).toBe('x');
+  });
+
+  it('date les modifications pour la synchro', async () => {
+    await initLocalDb();
+    saveRepertoire([piece('a')]);
+    const clock = kvGet<Record<string, {t: string; deleted?: boolean}>>(KEYS.clock)!;
+    expect(clock[scoreKey('a')]).toEqual({t: '2026-12-06T10:00:00.000Z'});
+    // Les pièces de démarrage disparues sont marquées supprimées.
+    expect(clock[scoreKey(STARTER_REPERTOIRE[0].id)]?.deleted).toBe(true);
+
+    saveSettings({...loadSettings(), referenceA4Hz: 415});
+    expect(kvGet<Record<string, unknown>>(KEYS.clock)!.settings).toBeDefined();
+  });
+});
+
+describe('fichier de sauvegarde', () => {
+  it('exporte puis réimporte toutes les données', async () => {
+    await initLocalDb();
+    saveRepertoire([piece('a', 'Gavotte')]);
+    const json = JSON.stringify(buildBackupPayload());
+
+    saveRepertoire([]);
+    const restored = restoreFromBackupJson(json);
+    expect(restored.repertoire.map((p) => p.title)).toEqual(['Gavotte']);
+    await relaunch();
+    expect(loadRepertoire().map((p) => p.title)).toEqual(['Gavotte']);
+  });
+
+  it('accepte les sauvegardes de l’ancienne version (format 1)', async () => {
+    await initLocalDb();
+    const legacy = {
+      schemaVersion: 1,
+      exportedAt: '2026-11-01T00:00:00.000Z',
+      settings: {referenceA4Hz: 432, profile: 'debutant'},
+      repertoire: [piece('vieux')],
+      lessons: [],
+      history: [],
+      completedExercises: ['e1'],
+    };
+    restoreFromBackupJson(JSON.stringify(legacy));
+    expect(loadSettings().referenceA4Hz).toBe(432);
+    expect(loadRepertoire().map((p) => p.id)).toEqual(['vieux']);
+    expect(loadLessonReports()).toEqual([]);
+    expect(loadCompletedExercises()).toEqual(['e1']);
+  });
+
+  it('refuse un fichier non reconnu sans rien modifier', async () => {
+    await initLocalDb();
+    saveRepertoire([piece('garde')]);
+    expect(() => restoreFromBackupJson('{"foo":1}')).toThrow(/non reconnu/);
+    expect(() => restoreFromBackupJson('pas du json')).toThrow(/illisible/);
+    expect(loadRepertoire().map((p) => p.id)).toEqual(['garde']);
+  });
+
+  it('ne remplace pas la date du dernier export de cet appareil', async () => {
+    await initLocalDb();
+    saveSettings({...loadSettings(), lastExportIso: '2026-12-05T00:00:00.000Z'});
+    const backup = {...buildBackupPayload(), settings: {...loadSettings(), lastExportIso: '2020-01-01T00:00:00.000Z'}};
+    restoreFromBackupJson(JSON.stringify(backup));
+    expect(loadSettings().lastExportIso).toBe('2026-12-05T00:00:00.000Z');
+  });
+});
+
+describe('application d’un état synchronisé', () => {
+  it('écrit les données et l’horloge fusionnée sans re-dater', async () => {
+    await initLocalDb();
+    const snap = {
+      ...getLocalSnapshot(),
+      repertoire: [piece('d')],
+      clock: {[scoreKey('d')]: {t: '2026-01-01T00:00:00.000Z'}},
+    };
+    const data = applySyncedSnapshot(snap);
+    expect(data.repertoire.map((p) => p.id)).toEqual(['d']);
+    expect(kvGet<Record<string, unknown>>(KEYS.clock)).toEqual(snap.clock);
+  });
+});

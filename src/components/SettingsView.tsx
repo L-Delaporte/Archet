@@ -2,27 +2,26 @@ import React, {useRef, useState} from 'react';
 import {
   CheckCircle2,
   Cloud,
-  CloudUpload,
+  CloudOff,
   Download,
   HardDrive,
   LogIn,
   LogOut,
   RefreshCw,
+  Smartphone,
   Tablet,
   Upload,
 } from 'lucide-react';
-import type {User} from 'firebase/auth';
 import {PEDAGOGICAL_PROFILES} from '../data/curriculum';
-import {buildBackupPayload, restoreFromBackupJson} from '../services/storage';
+import type {DriveSyncStatus} from '../App';
+import type {DriveMeta} from '../services/driveSync';
+import {getLocalBackend} from '../services/localDb';
+import {buildBackupPayload, restoreFromBackupJson, type RestoredData} from '../services/storage';
 import type {
   AppSettings,
-  CloudProviderId,
   IntonationMode,
-  LessonReport,
   PedagogicalProfileId,
   PracticePlayMode,
-  PracticeSessionRecord,
-  ScorePiece,
 } from '../types';
 import {DiapasonControl} from './DiapasonControl';
 import {GeminiKeySettings} from './GeminiKeySettings';
@@ -30,66 +29,48 @@ import {PWAInstallButton} from './PWAInstall';
 
 interface SettingsViewProps {
   settings: AppSettings;
-  cloudUser: User | null;
-  cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
-  cloudError: string | null;
-  onSignInGoogle: () => Promise<void>;
-  onSignOutCloud: () => Promise<void>;
-  onPushLocalToCloud: () => Promise<{
-    scoresUploaded: number;
-    lessonsUploaded: number;
-    sessionsUploaded: number;
-  }>;
+  drive: {
+    configured: boolean;
+    meta: DriveMeta;
+    status: DriveSyncStatus;
+    error: string | null;
+  };
+  onConnectDrive: () => Promise<void>;
+  onSyncDriveNow: () => Promise<void>;
+  onDisconnectDrive: () => void;
   onOpenTabletPupitre: () => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
-  onRestoreBackup: (data: {
-    settings: AppSettings;
-    repertoire: ScorePiece[];
-    lessons: LessonReport[];
-    history: PracticeSessionRecord[];
-    completedExercises: string[];
-  }) => void;
+  onRestoreBackup: (data: RestoredData) => void;
 }
 
-const CLOUD_OPTIONS: Array<{
-  id: CloudProviderId;
-  label: string;
-  description: string;
-}> = [
-  {
-    id: 'firebase_cloud',
-    label: 'Compte synchronisé multi-appareils (Cloud Google)',
-    description:
-      'Synchronise automatiquement vos partitions, réglages, cours et progrès entre votre téléphone et votre tablette.',
-  },
-  {
-    id: 'local_only',
-    label: 'Stockage local sur l’appareil',
-    description: 'Rapide, privé et 100 % hors-ligne sans compte connecté.',
-  },
-  {
-    id: 'google_drive',
-    label: 'Export portable (.json pour Drive / iCloud)',
-    description: 'Exportez votre fichier .json pour archiver ou transférer manuellement.',
-  },
-];
+const DRIVE_STATUS_LABEL: Record<DriveSyncStatus, string> = {
+  idle: '',
+  needs_auth: 'Session Google à renouveler',
+  syncing: 'Synchronisation…',
+  synced: 'Synchronisé',
+  offline: 'Hors ligne : synchro en attente',
+  error: 'Erreur de synchro',
+};
+
+const BACKEND_LABEL = {
+  indexeddb: 'Base locale du navigateur (IndexedDB)',
+  localStorage: 'Stockage simplifié du navigateur (mode de secours)',
+  memory: 'Mémoire temporaire : rien ne sera conservé après fermeture',
+} as const;
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
-  cloudUser,
-  cloudSyncStatus,
-  cloudError,
-  onSignInGoogle,
-  onSignOutCloud,
-  onPushLocalToCloud,
+  drive,
+  onConnectDrive,
+  onSyncDriveNow,
+  onDisconnectDrive,
   onOpenTabletPupitre,
   onUpdateSettings,
   onRestoreBackup,
 }) => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [mergeBusy, setMergeBusy] = useState(false);
+  const [driveBusy, setDriveBusy] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const profileOrder: PedagogicalProfileId[] = ['debutant', 'bienveillant', 'conservatoire'];
@@ -103,55 +84,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
   };
 
-  const handleGoogleSignIn = async () => {
+  const runDriveAction = async (action: () => Promise<void>, success: string) => {
     setErrorMsg(null);
     setStatusMessage(null);
-    setAuthBusy(true);
+    setDriveBusy(true);
     try {
-      await onSignInGoogle();
-      onUpdateSettings({cloudProvider: 'firebase_cloud'});
-      setStatusMessage('Compte connecté : synchronisation multi-appareils active.');
+      await action();
+      setStatusMessage(success);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Connexion Google annulée ou bloquée par le navigateur.',
+        err instanceof Error ? err.message : 'Connexion Google annulée ou bloquée par le navigateur.',
       );
     } finally {
-      setAuthBusy(false);
+      setDriveBusy(false);
     }
   };
 
-  const handleGoogleSignOut = async () => {
-    setErrorMsg(null);
-    setStatusMessage(null);
-    setAuthBusy(true);
-    try {
-      await onSignOutCloud();
-      setStatusMessage('Compte déconnecté. Vos données restent sauvegardées localement.');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erreur lors de la déconnexion.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
+  const handleConnectDrive = () =>
+    runDriveAction(
+      onConnectDrive,
+      'Google Drive relié : vos données sont sauvegardées et partagées entre vos appareils.',
+    );
 
-  const handleMergeLocalToCloud = async () => {
+  const handleSyncNow = () => runDriveAction(onSyncDriveNow, 'Synchronisation terminée.');
+
+  const handleDisconnectDrive = () => {
+    onDisconnectDrive();
     setErrorMsg(null);
-    setStatusMessage(null);
-    setMergeBusy(true);
-    try {
-      const res = await onPushLocalToCloud();
-      setStatusMessage(
-        `Données locales synchronisées vers le Cloud (${res.scoresUploaded} partitions, ${res.lessonsUploaded} cours, ${res.sessionsUploaded} sessions).`,
-      );
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Impossible d’envoyer les données locales.',
-      );
-    } finally {
-      setMergeBusy(false);
-    }
+    setStatusMessage(
+      'Google Drive déconnecté sur cet appareil. Vos données restent ici, et la copie Drive est conservée.',
+    );
   };
 
   const handleExportBackup = () => {
@@ -177,6 +139,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setStatusMessage(null);
     try {
       const text = await file.text();
+      const confirmed = window.confirm(
+        'Remplacer les données de cet appareil par celles du fichier ? Pensez à exporter une sauvegarde avant si besoin.',
+      );
+      if (!confirmed) return;
       const restored = restoreFromBackupJson(text);
       onRestoreBackup(restored);
       setStatusMessage('Sauvegarde restaurée avec succès sur cet appareil.');
@@ -186,11 +152,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       );
     }
   };
-
-  const activeProvider: CloudProviderId =
-    settings.cloudProvider === 'firebase_future' || settings.cloudProvider === 'webdav'
-      ? 'firebase_cloud'
-      : settings.cloudProvider;
 
   const activeIntonation: IntonationMode = settings.intonationMode ?? 'equal';
   const activePlayMode: PracticePlayMode = settings.defaultPlayMode ?? 'metronome';
@@ -203,96 +164,103 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#57534E]">
           Ajustez le diapason au Hz près, choisissez l’exigence du professeur virtuel et reliez
-          votre téléphone à votre tablette (iPad ou Android) en temps réel ou via votre compte Cloud.
+          votre téléphone à votre tablette (iPad ou Android) en temps réel ou via votre Google Drive.
         </p>
       </div>
 
       {/* Multi-Device Cloud Account & Live Tablet Pupitre Strip */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* Cloud Account Sync Card */}
+        {/* Google Drive Sync Card */}
         <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
               <Cloud className="h-4 w-4" />
-              Synchronisation Cloud (Téléphone ↔ Tablette)
+              Google Drive (facultatif)
             </div>
-            {cloudUser && (
-              <span className="text-xs font-medium text-[#15803D]">
-                {cloudSyncStatus === 'syncing' ? 'Synchronisation…' : 'Synchronisé'}
+            {drive.meta.connected && DRIVE_STATUS_LABEL[drive.status] && (
+              <span
+                className={`text-xs font-medium ${
+                  drive.status === 'synced'
+                    ? 'text-[#15803D]'
+                    : drive.status === 'error'
+                      ? 'text-[#B91C1C]'
+                      : 'text-[#57534E]'
+                }`}
+              >
+                {DRIVE_STATUS_LABEL[drive.status]}
               </span>
             )}
           </div>
 
           <h2 className="mt-1.5 font-display text-lg font-semibold text-[#1C1917]">
-            {cloudUser ? 'Compte connecté' : 'Connecter votre compte Google'}
+            {drive.meta.connected ? 'Synchronisation Google Drive active' : 'Synchroniser via votre Google Drive'}
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[#57534E]">
-            Retrouvez automatiquement votre répertoire, vos partitions converties sur l’appareil,
-            vos comptes rendus de cours et votre diapason sur tous vos appareils.
+            Vos réglages, votre répertoire, vos comptes rendus de cours et vos progrès sont copiés
+            dans un dossier privé et caché de votre propre Google Drive, puis fusionnés entre votre
+            téléphone et votre tablette. L’app n’a accès à aucun autre fichier de votre Drive, et
+            aucun serveur L’Archet ne voit vos données.
           </p>
 
-          {cloudUser ? (
+          {!drive.configured ? (
+            <p className="mt-4 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3 text-xs text-[#57534E]">
+              La synchronisation Google Drive n’est pas encore activée dans cette version de
+              l’application. Vos données restent enregistrées sur cet appareil, et vous pouvez les
+              transférer avec l’export de sauvegarde ci-dessous.
+            </p>
+          ) : drive.meta.connected ? (
             <div className="mt-4 space-y-3">
               <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  {cloudUser.photoURL ? (
-                    <img
-                      src={cloudUser.photoURL}
-                      alt={cloudUser.displayName ?? 'Compte connecté'}
-                      referrerPolicy="no-referrer"
-                      className="h-10 w-10 rounded-full border border-[#E4DBCD] object-cover shrink-0"
-                    />
-                  ) : (
-                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#9A3412]/15 font-display text-sm font-semibold text-[#9A3412] shrink-0">
-                      {(cloudUser.displayName ?? cloudUser.email ?? 'U').slice(0, 1).toUpperCase()}
-                    </div>
-                  )}
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-[#1C1917]">
-                      {cloudUser.displayName ?? 'Violoniste'}
-                    </div>
-                    <div className="truncate text-xs text-[#57534E]">{cloudUser.email}</div>
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-[#1C1917]">
+                    {drive.meta.accountName ?? 'Compte Google relié'}
+                  </div>
+                  <div className="truncate text-xs text-[#57534E]">
+                    {drive.meta.accountEmail ?? ''}
+                    {drive.meta.lastSyncIso
+                      ? `${drive.meta.accountEmail ? ' · ' : ''}Dernière synchro : ${new Date(drive.meta.lastSyncIso).toLocaleString('fr-FR')}`
+                      : ''}
                   </div>
                 </div>
                 <button
                   type="button"
-                  disabled={authBusy}
-                  onClick={handleGoogleSignOut}
+                  onClick={handleDisconnectDrive}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap shrink-0"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  Déconnexion
+                  Déconnecter
                 </button>
               </div>
 
               <button
                 type="button"
-                disabled={mergeBusy}
-                onClick={handleMergeLocalToCloud}
+                disabled={driveBusy || drive.status === 'syncing'}
+                onClick={handleSyncNow}
                 className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-50"
               >
-                {mergeBusy ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin text-[#9A3412]" />
-                    Envoi des données locales…
-                  </>
-                ) : (
-                  <>
-                    <CloudUpload className="h-4 w-4 text-[#9A3412]" />
-                    Fusionner mes données locales vers le Cloud
-                  </>
-                )}
+                <RefreshCw
+                  className={`h-4 w-4 text-[#9A3412] ${
+                    driveBusy || drive.status === 'syncing' ? 'animate-spin' : ''
+                  }`}
+                />
+                {drive.status === 'needs_auth' ? 'Reconnecter et synchroniser' : 'Synchroniser maintenant'}
               </button>
+              {drive.status === 'needs_auth' && (
+                <p className="text-[11px] text-[#57534E]">
+                  Par sécurité, Google limite chaque connexion à une heure environ. Touchez le bouton
+                  pour reprendre la synchro ; vos modifications sont en attente sur cet appareil.
+                </p>
+              )}
             </div>
           ) : (
             <div className="mt-4">
               <button
                 type="button"
-                disabled={authBusy}
-                onClick={handleGoogleSignIn}
+                disabled={driveBusy}
+                onClick={handleConnectDrive}
                 className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[#9A3412] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
               >
-                {authBusy ? (
+                {driveBusy ? (
                   <>
                     <RefreshCw className="h-4 w-4 animate-spin" />
                     Connexion en cours…
@@ -300,15 +268,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 ) : (
                   <>
                     <LogIn className="h-4 w-4" />
-                    Se connecter avec Google
+                    Relier mon Google Drive
                   </>
                 )}
               </button>
             </div>
           )}
 
-          {cloudError && (
-            <p className="mt-2.5 text-xs font-medium text-[#B91C1C]">{cloudError}</p>
+          {drive.error && drive.meta.connected && (
+            <p className="mt-2.5 text-xs font-medium text-[#B91C1C]">{drive.error}</p>
           )}
         </div>
 
@@ -518,39 +486,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Backup & Storage Choice */}
+        {/* Local storage & backup file */}
         <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
           <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
-            <Cloud className="h-4 w-4" />
-            Sauvegarde locale & Archives (.json)
+            <Smartphone className="h-4 w-4" />
+            Données sur cet appareil
           </div>
           <h2 className="mt-1.5 font-display text-lg font-semibold text-[#1C1917]">
-            Mode de stockage préféré
+            Stockage local & fichier de sauvegarde
           </h2>
-
-          <div className="mt-3 space-y-2">
-            {CLOUD_OPTIONS.map((opt) => {
-              const selected = activeProvider === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onUpdateSettings({cloudProvider: opt.id})}
-                  className={`flex w-full items-start justify-between gap-3 rounded-xl border p-3 text-left transition-colors ${
-                    selected
-                      ? 'border-[#9A3412] bg-[#9A3412]/8'
-                      : 'border-[#E4DBCD] bg-[#F9F6F0] hover:bg-[#F2ECE1]'
-                  }`}
-                >
-                  <div>
-                    <div className="text-sm font-semibold text-[#1C1917]">{opt.label}</div>
-                    <div className="mt-0.5 text-xs text-[#57534E]">{opt.description}</div>
-                  </div>
-                  {selected && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#9A3412]" />}
-                </button>
-              );
-            })}
-          </div>
+          <p className="mt-1.5 text-sm leading-relaxed text-[#57534E]">
+            Tout est enregistré directement sur cet appareil, sans compte et même hors ligne.
+            Exportez régulièrement un fichier de sauvegarde (.json) pour l’archiver ou le
+            transférer vers un autre appareil.
+          </p>
+          <p className="mt-2 flex items-center gap-1.5 text-[11px] text-[#57534E]">
+            {getLocalBackend() === 'memory' ? (
+              <CloudOff className="h-3.5 w-3.5 text-[#B91C1C]" />
+            ) : (
+              <HardDrive className="h-3.5 w-3.5" />
+            )}
+            {BACKEND_LABEL[getLocalBackend()]}
+          </p>
 
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#E4DBCD] pt-4">
             <button
