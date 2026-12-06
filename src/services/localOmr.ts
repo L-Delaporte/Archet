@@ -64,8 +64,12 @@ export async function openPdfSession(file: File): Promise<PdfSession> {
   let task: pdfjsLib.PDFDocumentLoadingTask;
   let pdf: pdfjsLib.PDFDocumentProxy;
   try {
+    // Fichiers annexes publiés par pdfjsAssets.ts (décodeur JBIG2 des scans IMSLP, polices).
+    const pdfjsBase = new URL(`${import.meta.env.BASE_URL}pdfjs/`, window.location.href).href;
     task = pdfjsLib.getDocument({
       data: rawBytes,
+      wasmUrl: `${pdfjsBase}wasm/`,
+      standardFontDataUrl: `${pdfjsBase}standard_fonts/`,
       useSystemFonts: true,
       disableAutoFetch: true,
       disableStream: true,
@@ -369,18 +373,18 @@ function estimateSkewAngleDeg(binary: Uint8Array, width: number, height: number)
   const cx = width / 2;
   const cy = height / 2;
 
-  const scoreAngle = (deg: number) => {
+  const scoreAngle = (deg: number, rowStep = stepY) => {
     const rad = (deg * Math.PI) / 180;
     const sinA = Math.sin(rad);
     const cosA = Math.cos(rad);
-    const bins = new Float32Array(Math.ceil(height / stepY) + 4);
-    for (let y = 0; y < height; y += stepY) {
+    const bins = new Float32Array(Math.ceil(height / rowStep) + 4);
+    for (let y = 0; y < height; y += rowStep) {
       const dy = y - cy;
       const rowOff = y * width;
       for (let x = 0; x < width; x += stepX) {
         if (!binary[rowOff + x]) continue;
         const rotY = Math.round((x - cx) * sinA + dy * cosA + cy);
-        const b = Math.floor(rotY / stepY);
+        const b = Math.floor(rotY / rowStep);
         if (b >= 0 && b < bins.length) bins[b] += 1;
       }
     }
@@ -408,11 +412,23 @@ function estimateSkewAngleDeg(binary: Uint8Array, width: number, height: number)
       bestAngle = Number(deg.toFixed(1));
     }
   }
-  return Math.abs(bestAngle) < 0.3 ? 0 : bestAngle;
+  // Fine pass: on a dense page a 0.15° tilt already moves a staff line by 2-3 px from one
+  // end to the other, enough to put notes on the wrong line or space.
+  // Rows are binned pixel by pixel here, otherwise such small angles do not show.
+  const coarse = bestAngle;
+  let fineScore = scoreAngle(coarse, 1);
+  for (let deg = coarse - 0.2; deg <= coarse + 0.201; deg += 0.05) {
+    const s = scoreAngle(deg, 1);
+    if (s > fineScore) {
+      fineScore = s;
+      bestAngle = Number(deg.toFixed(2));
+    }
+  }
+  return Math.abs(bestAngle) < 0.05 ? 0 : bestAngle;
 }
 
 function rotateCanvas(source: HTMLCanvasElement, angleDeg: number): HTMLCanvasElement {
-  if (Math.abs(angleDeg) < 0.3) return source;
+  if (Math.abs(angleDeg) < 0.05) return source;
   const out = document.createElement('canvas');
   out.width = source.width;
   out.height = source.height;
@@ -480,24 +496,21 @@ function detectStaves(binary: Uint8Array, width: number, height: number): Detect
   }
 
   const rawLines = rawPeaks.map((p) => p.y);
-  const staves: DetectedStaff[] = [];
-  const used = new Uint8Array(rawLines.length);
+  const density = rawPeaks.map((p) => p.density);
 
+  // Every plausible group of 5 evenly spaced lines, scored; the best ones are kept first.
+  // (Taking the first fit from the top let a stray line above a staff — a beam, a slur —
+  // shift the whole staff by one line on dense scans, and every pitch with it.)
+  type Candidate = {indices: number[]; avgGap: number; score: number};
+  const candidates: Candidate[] = [];
   for (let i = 0; i < rawLines.length; i++) {
-    if (used[i]) continue;
-    let bestMatch: {indices: [number, number, number, number, number]; avgGap: number; err: number} | null =
-      null;
-
     for (let j = i + 1; j < rawLines.length; j++) {
-      if (used[j]) continue;
       const gap = rawLines[j] - rawLines[i];
       if (gap < 4.5) continue;
       if (gap > 56) break;
 
       const tol = Math.max(2.3, gap * 0.24);
       const foundIndices: number[] = [i, j];
-      let totalErr = 0;
-
       for (let step = 2; step <= 4; step++) {
         // Follow the running average spacing, so 1-px rounding errors on
         // each line do not add up and reject the fifth line.
@@ -507,7 +520,6 @@ function detectStaves(binary: Uint8Array, width: number, height: number): Detect
         let bestK = -1;
         let bestDiff = tol + 1;
         for (let k = foundIndices[foundIndices.length - 1] + 1; k < rawLines.length; k++) {
-          if (used[k]) continue;
           const diff = Math.abs(rawLines[k] - expectedY);
           if (diff <= tol && diff < bestDiff) {
             bestDiff = diff;
@@ -517,70 +529,54 @@ function detectStaves(binary: Uint8Array, width: number, height: number): Detect
         }
         if (bestK === -1) break;
         foundIndices.push(bestK);
-        totalErr += bestDiff;
       }
-
-      if (foundIndices.length === 5) {
-        const ys = foundIndices.map((idx) => rawLines[idx]);
-        const avgGap = (ys[4] - ys[0]) / 4;
-        if (!bestMatch || totalErr < bestMatch.err) {
-          bestMatch = {
-            indices: foundIndices as [number, number, number, number, number],
-            avgGap,
-            err: totalErr,
-          };
-        }
-      }
-    }
-
-    if (bestMatch) {
-      const group = bestMatch.indices.map((idx) => rawLines[idx]) as [
-        number,
-        number,
-        number,
-        number,
-        number,
-      ];
-
-      const colHits = new Uint8Array(width);
-      for (const ly of group) {
-        for (let dy = -1; dy <= 1; dy++) {
-          const yy = Math.max(0, Math.min(height - 1, ly + dy));
-          const off = yy * width;
-          for (let x = 0; x < width; x++) {
-            if (binary[off + x]) colHits[x] = Math.min(5, colHits[x] + 1);
-          }
-        }
-      }
-
-      let xStart = width;
-      let xEnd = 0;
-      for (let x = 0; x < width; x++) {
-        if (colHits[x] >= 2) {
-          if (x < xStart) xStart = x;
-          if (x > xEnd) xEnd = x;
-        }
-      }
-
-      if (xEnd - xStart > width * 0.22) {
-        const overlapsExisting = staves.some(
-          (s) => !(group[4] < s.linesY[0] - s.spacePx || group[0] > s.linesY[4] + s.spacePx),
-        );
-        if (!overlapsExisting) {
-          bestMatch.indices.forEach((idx) => {
-            used[idx] = 1;
-          });
-          staves.push({
-            linesY: group,
-            spacePx: bestMatch.avgGap,
-            xStart,
-            xEnd,
-          });
-        }
-      }
+      if (foundIndices.length !== 5) continue;
+      const ys = foundIndices.map((idx) => rawLines[idx]);
+      const avgGap = (ys[4] - ys[0]) / 4;
+      let irregularity = 0;
+      for (let k = 0; k < 4; k++) irregularity = Math.max(irregularity, Math.abs(ys[k + 1] - ys[k] - avgGap) / avgGap);
+      const ds = foundIndices.map((idx) => density[idx]);
+      const weakLine = 1 - Math.min(...ds) / Math.max(...ds);
+      candidates.push({indices: foundIndices, avgGap, score: irregularity + 0.6 * weakLine});
     }
   }
+  candidates.sort((x, y) => x.score - y.score);
 
+  const staves: DetectedStaff[] = [];
+  const used = new Uint8Array(rawLines.length);
+  for (const cand of candidates) {
+    if (cand.indices.some((idx) => used[idx])) continue;
+    const group = cand.indices.map((idx) => rawLines[idx]) as [number, number, number, number, number];
+    const overlapsExisting = staves.some(
+      (st) => !(group[4] < st.linesY[0] - st.spacePx || group[0] > st.linesY[4] + st.spacePx),
+    );
+    if (overlapsExisting) continue;
+
+    const colHits = new Uint8Array(width);
+    for (const ly of group) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = Math.max(0, Math.min(height - 1, ly + dy));
+        const off = yy * width;
+        for (let x = 0; x < width; x++) {
+          if (binary[off + x]) colHits[x] = Math.min(5, colHits[x] + 1);
+        }
+      }
+    }
+    let xStart = width;
+    let xEnd = 0;
+    for (let x = 0; x < width; x++) {
+      if (colHits[x] >= 2) {
+        if (x < xStart) xStart = x;
+        if (x > xEnd) xEnd = x;
+      }
+    }
+    if (xEnd - xStart <= width * 0.22) continue;
+    cand.indices.forEach((idx) => {
+      used[idx] = 1;
+    });
+    staves.push({linesY: group, spacePx: cand.avgGap, xStart, xEnd});
+  }
+  staves.sort((x, y) => x.linesY[0] - y.linesY[0]);
   return staves;
 }
 
@@ -680,7 +676,7 @@ function detectStemAndBeam(
   cx: number,
   cy: number,
   sp: number,
-): {hasStem: boolean; beamed: boolean} {
+): {hasStem: boolean; beamed: boolean; beams: number} {
   const inkAt = (x: number, y: number) =>
     x >= 0 && x < width && y >= 0 && y < height && binary[y * width + x] === 1;
   const minStem = sp * 2.3;
@@ -701,12 +697,16 @@ function detectStemAndBeam(
   };
   tryColumns(cx + sp * 0.3, cx + sp * 0.8, -1); // stem up, right of the head
   tryColumns(cx - sp * 0.8, cx - sp * 0.3, 1); // stem down, left of the head
-  if (!best) return {hasStem: false, beamed: false};
+  if (!best) return {hasStem: false, beamed: false, beams: 0};
   const b = best as {x: number; tip: number; dir: -1 | 1; len: number};
-  // Inward window from the tip (towards the head), on both sides of the stem.
-  const yA = b.dir === -1 ? b.tip : b.tip - sp * 0.9;
-  const yB = b.dir === -1 ? b.tip + sp * 0.9 : b.tip;
-  const sideDensity = (x0: number, x1: number) => {
+  // Windows going inward from the tip (towards the head), on both sides of the stem:
+  // the first beam (or flag) sits at the tip, a second one 0.75 space further in.
+  const band = (from: number, to: number) => {
+    const y0 = b.dir === -1 ? b.tip + sp * from : b.tip - sp * to;
+    const y1 = b.dir === -1 ? b.tip + sp * to : b.tip - sp * from;
+    return [y0, y1] as const;
+  };
+  const sideDensity = (x0: number, x1: number, [yA, yB]: readonly [number, number]) => {
     let ink = 0;
     let total = 0;
     for (let y = Math.round(yA); y <= Math.round(yB); y++) {
@@ -717,9 +717,20 @@ function detectStemAndBeam(
     }
     return total ? ink / total : 0;
   };
-  const right = sideDensity(b.x + sp * 0.25, b.x + sp * 1.1);
-  const left = sideDensity(b.x - sp * 1.1, b.x - sp * 0.25);
-  return {hasStem: true, beamed: Math.max(left, right) > 0.3};
+  const sides = [
+    [b.x + sp * 0.25, b.x + sp * 1.1],
+    [b.x - sp * 1.1, b.x - sp * 0.25],
+  ] as const;
+  const first = band(0, 0.9);
+  let beams = 0;
+  for (const [x0, x1] of sides) {
+    if (sideDensity(x0, x1, first) <= 0.3) continue;
+    // Second beam: ink again after a light gap, about 0.75 space in from the tip.
+    const second = sideDensity(x0, x1, band(0.8, 1.25));
+    const gap = sideDensity(x0, x1, band(0.5, 0.7));
+    beams = Math.max(beams, second > 0.45 && gap < second ? 2 : 1);
+  }
+  return {hasStem: true, beamed: beams > 0, beams};
 }
 
 type AccidentalKind = 'sharp' | 'flat' | 'natural';
@@ -857,19 +868,76 @@ function detectKeySignatureOnStaff(
     }
     return true;
   };
-  // Skip the clef: the key signature starts after the first blank column past it.
+  // Skip the clef. It is one tall connected stroke: follow it from its tallest column and
+  // start after its right edge (in tight engravings the key touches the clef's gap, so
+  // waiting for a blank column could swallow the first sharp or flat).
+  // Wide band: scanned lines can be 3 px thick and bend by 2 px near the binding.
+  const lineBand = Math.max(2, Math.round(sp * 0.3));
+  const isLineRow = (y: number) => staff.linesY.some((ly) => Math.abs(y - ly) <= lineBand);
+  // Ink that is not just a staff line (lines alone must not glue clef and key together).
+  const crossT = lineBand + 1;
+  const strokeInk = (x: number, y: number) =>
+    inkAt(x, y) && (!isLineRow(y) || (inkAt(x, y - crossT) && inkAt(x, y + crossT)));
+  const bx0 = Math.max(0, Math.round(staff.xStart - sp));
+  const bx1 = Math.min(width - 1, Math.round(staff.xStart + sp * 5));
+  const by0 = Math.max(0, Math.round(staff.linesY[0] - sp * 3));
+  const by1 = Math.min(height - 1, Math.round(staff.linesY[4] + sp * 3));
+  let seed: {x: number; y: number} | null = null;
+  let bestExtent = 0;
+  for (let x = Math.round(staff.xStart); x <= Math.round(staff.xStart + sp * 3.5); x++) {
+    let minY = -1;
+    let maxY = -1;
+    for (let y = by0; y <= by1; y++) {
+      if (!strokeInk(x, y) || isLineRow(y)) continue;
+      if (minY < 0) minY = y;
+      maxY = y;
+    }
+    if (minY >= 0 && maxY - minY > bestExtent) {
+      bestExtent = maxY - minY;
+      const midY = Math.round((minY + maxY) / 2);
+      let sy = minY;
+      for (let y = minY; y <= maxY; y++) if (strokeInk(x, y) && Math.abs(y - midY) < Math.abs(sy - midY)) sy = y;
+      seed = {x, y: sy};
+    }
+  }
   let xFrom = Math.round(staff.xStart + sp * 1.5);
-  const clefLimit = Math.round(staff.xStart + sp * 4.5);
-  while (xFrom < clefLimit && !blankColumn(xFrom)) xFrom++;
+  if (seed && bestExtent > sp * 4.5) {
+    const bw = bx1 - bx0 + 1;
+    const seen = new Uint8Array(bw * (by1 - by0 + 1));
+    const stack = [seed];
+    seen[(seed.y - by0) * bw + (seed.x - bx0)] = 1;
+    let clefRight = seed.x;
+    while (stack.length) {
+      const {x, y} = stack.pop()!;
+      if (x > clefRight) clefRight = x;
+      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+        if (nx < bx0 || nx > bx1 || ny < by0 || ny > by1) continue;
+        const k = (ny - by0) * bw + (nx - bx0);
+        if (seen[k] || !strokeInk(nx, ny)) continue;
+        seen[k] = 1;
+        stack.push({x: nx, y: ny});
+      }
+    }
+    // Broken scans leave small bits of the clef just past it: keep a small margin.
+    xFrom = clefRight + Math.round(sp * 0.9);
+  } else {
+    const clefLimit = Math.round(staff.xStart + sp * 4.5);
+    while (xFrom < clefLimit && !blankColumn(xFrom)) xFrom++;
+  }
   let xTo = Math.round(Math.min(firstHeadX - sp * 1.2, staff.xStart + sp * 12));
   // Stop before a time signature: its two stacked digits put ink in all four spaces of
   // a narrow column, which no sharp or flat (at most 3 spaces tall) does.
   const halfW = Math.max(1, Math.round(sp * 0.3));
+  // Digits are wide: require the column to stay filled over half a space, so the gap
+  // between two neighbouring sharps (F# then C#) is not taken for a time signature.
+  const persist = Math.max(2, Math.round(sp * 0.5));
+  let run = 0;
   for (let x = xFrom + halfW + 1; x < xTo; x++) {
     let filled = 0;
     for (let i = 0; i < 4; i++) {
       let hit = false;
       for (let y = Math.round(staff.linesY[i] + sp * 0.25); y <= Math.round(staff.linesY[i + 1] - sp * 0.25) && !hit; y++) {
+        if (isLineRow(y)) continue;
         for (let dx = -halfW; dx <= halfW; dx++) {
           if (inkAt(x + dx, y)) {
             hit = true;
@@ -879,8 +947,9 @@ function detectKeySignatureOnStaff(
       }
       if (hit) filled++;
     }
-    if (filled === 4) {
-      xTo = x - halfW - Math.round(sp * 0.3);
+    run = filled === 4 ? run + 1 : 0;
+    if (run >= persist) {
+      xTo = x - run + 1 - halfW - Math.round(sp * 0.3);
       break;
     }
   }
@@ -897,7 +966,8 @@ function detectKeySignatureOnStaff(
       const top = y;
       while (y <= yMax + sp * 2 && inkAt(x, y)) y++;
       const len = y - top;
-      if (len >= sp * 1.5 && len <= sp * 3.4) cols.push({x, top, bot: y - 1});
+      // Sharps and flats are 2 to 3 spaces tall; shorter bits are clef or noise.
+      if (len >= sp * 1.7 && len <= sp * 3.4) cols.push({x, top, bot: y - 1});
     }
   }
   const strokes: Array<{x: number; top: number; bot: number}> = [];
@@ -919,14 +989,22 @@ function detectKeySignatureOnStaff(
 
   let sharps = 0;
   let flats = 0;
+  // A key signature is one tight group right after the clef: stop at the first gap, so
+  // accidentals in the music (or a first note that was missed) are not counted.
+  let lastRight = xFrom;
   for (let i = 0; i < strokes.length; i++) {
     const a = strokes[i];
     const b = strokes[i + 1];
-    if (b && b.x - a.x >= sp * 0.25 && b.x - a.x <= sp * 1.05 && Math.abs(a.top - b.top) < sp * 0.45) {
+    if (a.x - lastRight > sp * 1.6) break;
+    // The two strokes of a sharp are often offset (right one a little higher).
+    if (b && b.x - a.x >= sp * 0.25 && b.x - a.x <= sp * 1.05 && Math.abs(a.top - b.top) < sp * 0.75 && Math.abs(a.bot - b.bot) < sp * 0.75) {
+      if (flats > 0) break;
       sharps++;
+      lastRight = b.x;
       i++;
       continue;
     }
+    if (sharps > 0) break;
     // Flat: bowl on the right of the lower part of the stroke.
     let ink = 0;
     let total = 0;
@@ -936,11 +1014,49 @@ function detectKeySignatureOnStaff(
         if (inkAt(x, y)) ink++;
       }
     }
-    if (total && ink / total > 0.15) flats++;
+    if (total && ink / total > 0.15) {
+      flats++;
+      lastRight = a.x + sp * 0.6;
+    } else {
+      break;
+    }
   }
   if (sharps > 0 && sharps >= flats) return Math.min(4, sharps);
   if (flats > 0) return -Math.min(4, flats);
   return 0;
+}
+
+/**
+ * True when a would-be notehead is really the middle of a sharp (a short vertical stroke
+ * on each side) or the bowl of a flat (a short stroke on the left rising well above).
+ * Noteheads have at most one stem, and stems are longer.
+ */
+function isAccidentalBody(binary: Uint8Array, width: number, height: number, cx: number, cy: number, sp: number): boolean {
+  const inkAt = (x: number, y: number) =>
+    x >= 0 && x < width && y >= 0 && y < height && binary[y * width + x] === 1;
+  const strokeIn = (x0: number, x1: number): {top: number; bot: number} | null => {
+    for (let x = Math.round(x0); x <= Math.round(x1); x++) {
+      let start = -1;
+      for (let d = 0; d <= Math.round(sp * 0.3); d++) {
+        if (inkAt(x, Math.round(cy) - d)) { start = Math.round(cy) - d; break; }
+        if (inkAt(x, Math.round(cy) + d)) { start = Math.round(cy) + d; break; }
+      }
+      if (start < 0) continue;
+      let top = start;
+      while (top > 0 && inkAt(x, top - 1) && start - top < sp * 5) top--;
+      let bot = start;
+      while (bot < height - 1 && inkAt(x, bot + 1) && bot - start < sp * 5) bot++;
+      const len = bot - top + 1;
+      if (len >= sp * 1.7 && len <= sp * 3.3) return {top, bot};
+    }
+    return null;
+  };
+  const left = strokeIn(cx - sp * 0.65, cx - sp * 0.12);
+  const right = strokeIn(cx + sp * 0.12, cx + sp * 0.65);
+  if (left && right && Math.abs(left.top - right.top) < sp * 0.6) return true; // sharp
+  if (left && right && left.top < right.top - sp * 0.4 && left.bot < right.bot - sp * 0.4) return true; // natural
+  if (left && !right && left.top < cy - sp * 1.2 && left.bot < cy + sp * 0.9) return true; // flat bowl
+  return false;
 }
 
 /** x positions of bar lines: vertical strokes covering exactly the staff, not stems. */
@@ -1154,7 +1270,7 @@ export function runLocalOmrOnCanvas(
   const t0 = performance.now();
   const isDigitalPdf = options.sourceType === 'pdf-local';
   const allowEmptyFallback = options.allowEmptyFallback !== false;
-  const maxNotes = options.maxNotes ?? 400;
+  const maxNotes = options.maxNotes ?? 1000;
 
   let workingCanvas = cropCanvas(sourceCanvas, options.cropRegion);
   let width = workingCanvas.width;
@@ -1177,7 +1293,7 @@ export function runLocalOmrOnCanvas(
   let deskewAngleDeg = 0;
   if (options.autoDeskew !== false) {
     deskewAngleDeg = estimateSkewAngleDeg(binary, width, height);
-    if (Math.abs(deskewAngleDeg) >= 0.3) {
+    if (Math.abs(deskewAngleDeg) >= 0.05) {
       const rotated = rotateCanvas(workingCanvas, deskewAngleDeg);
       if (workingCanvas !== sourceCanvas) {
         workingCanvas.width = 0;
@@ -1475,6 +1591,13 @@ export function runLocalOmrOnCanvas(
     }
   }
 
+  // Sharps, naturals and flats (key signatures included) can look like heads: drop them.
+  for (let i = mergedBlobs.length - 1; i >= 0; i--) {
+    const blob = mergedBlobs[i];
+    const sp = staves[blob.staffIdx].spacePx;
+    if (isAccidentalBody(binary, width, height, blob.cx, blob.cy, sp)) mergedBlobs.splice(i, 1);
+  }
+
   // Accidentals: find them left of each head, then drop heads that were really
   // part of an accidental (the hole of a sharp, the bowl of a flat).
   const accidentalOf = new Map<RawBlob, DetectedAccidental>();
@@ -1505,22 +1628,27 @@ export function runLocalOmrOnCanvas(
   // Armure : celle choisie, ou la plus fréquente sur les premières portées.
   let sharpsOrFlats = typeof options.sharpsOrFlats === 'number' ? options.sharpsOrFlats : 0;
   if (options.sharpsOrFlats === 'auto' || options.sharpsOrFlats === undefined) {
+    // Every staff repeats the key. On scans some staves miss it (broken strokes), while a
+    // key that is not there is rarely invented: the most frequent non-zero answer wins as
+    // soon as a quarter of the staves agree on it.
     const votes = new Map<number, number>();
-    staves.slice(0, 4).forEach((staff, i) => {
+    let voters = 0;
+    staves.forEach((staff, i) => {
       const first = limitedBlobs.find((b) => b.staffIdx === i);
       if (!first) return;
       const k = detectKeySignatureOnStaff(binary, width, height, staff, first.cx);
-      votes.set(k, (votes.get(k) ?? 0) + 1);
+      voters++;
+      if (k !== 0) votes.set(k, (votes.get(k) ?? 0) + 1);
     });
     let best = 0;
     let bestCount = 0;
     for (const [k, c] of votes) {
-      if (c > bestCount || (c === bestCount && k !== 0)) {
+      if (c > bestCount) {
         best = k;
         bestCount = c;
       }
     }
-    sharpsOrFlats = best;
+    sharpsOrFlats = bestCount > 0 && bestCount >= voters * 0.25 ? best : 0;
   }
   const barlinesByStaff = staves.map((staff, i) =>
     detectBarlines(binary, width, height, staff, limitedBlobs.filter((b) => b.staffIdx === i)),
@@ -1568,6 +1696,8 @@ export function runLocalOmrOnCanvas(
     let durationBeats = 1;
     if (blob.fillRatio < 0.5) {
       durationBeats = stem.hasStem ? (blob.dotted ? 3 : 2) : 4;
+    } else if (stem.beams >= 2) {
+      durationBeats = blob.dotted ? 0.375 : 0.25;
     } else if (stem.beamed) {
       durationBeats = blob.dotted ? 0.75 : 0.5;
     } else if (blob.dotted) {
@@ -1587,7 +1717,7 @@ export function runLocalOmrOnCanvas(
       id: `omr-${Date.now()}-${idx + 1}`,
       midi,
       durationBeats,
-      dotted: blob.dotted || durationBeats === 0.75 || durationBeats === 1.5 || durationBeats === 3,
+      dotted: blob.dotted || durationBeats === 0.375 || durationBeats === 0.75 || durationBeats === 1.5 || durationBeats === 3,
       measure: currentMeasure,
       beatInMeasure: currentBeat,
       dynamic: 'mf',
@@ -1790,10 +1920,13 @@ export async function runLocalOmrOnPdfRange(
   let skippedPages = 0;
   let processedCount = 0;
 
+  // Morceau trop long pour rester fluide : on coupe en plusieurs morceaux au lieu de perdre la fin.
+  const MAX_NOTES_PER_PIECE = 1200;
+  let splitForSize = false;
   const flushChapter = (chapterEndPage: number) => {
     if (currentNotes.length === 0) return;
     const rangeSuffix =
-      chapterSize > 0
+      chapterSize > 0 || splitForSize
         ? ` (p. ${currentChapterStartPage}–${chapterEndPage})`
         : totalPages > 1
           ? ` (p. ${clampedStart}–${clampedEnd})`
@@ -1851,7 +1984,7 @@ export async function runLocalOmrOnPdfRange(
           sharpsOrFlats: resolvedKey ?? 'auto',
           cropRegion: options.cropRegion,
           allowEmptyFallback: false,
-          maxNotes: 400,
+          maxNotes: 1000,
           skipPreviewRender: Boolean(currentPreview),
         });
 
@@ -1862,21 +1995,22 @@ export async function runLocalOmrOnPdfRange(
           if (!currentPreview && res.annotatedPreviewDataUrl) {
             currentPreview = res.annotatedPreviewDataUrl;
           }
+          if (currentNotes.length > 0 && currentNotes.length + res.piece.notes.length > MAX_NOTES_PER_PIECE) {
+            splitForSize = true;
+            flushChapter(pNum - 1);
+          }
           if (currentNotes.length === 0) {
             currentChapterStartPage = pNum;
           }
           totalStaves += res.diagnostics.stavesDetected;
           const pageMaxMeasure = Math.max(0, ...res.piece.notes.map((n) => n.measure));
-          const maxCap = chapterSize > 0 ? 450 : 1500;
           res.piece.notes.forEach((n, idx) => {
-            if (currentNotes.length < maxCap) {
-              currentNotes.push({
-                ...n,
-                id: `omr-p${pNum}-${Date.now()}-${idx + 1}`,
-                measure: n.measure + currentMeasureOffset,
-              });
-              totalNotes++;
-            }
+            currentNotes.push({
+              ...n,
+              id: `omr-p${pNum}-${Date.now()}-${idx + 1}`,
+              measure: n.measure + currentMeasureOffset,
+            });
+            totalNotes++;
           });
           currentMeasureOffset += pageMaxMeasure;
           pagesInCurrentChapter++;

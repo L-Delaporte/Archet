@@ -38,7 +38,7 @@ function drawScore(staves: NoteSpec[][], opts: {keySharps?: number[]; barEvery?:
     };
     // Clé (bloc plein qui touche les 4 interlignes), puis armure.
     rect(48, top - SP * 1.2, 48 + SP * 2.2, bottom + SP * 1.2);
-    (opts.keySharps ?? []).forEach((step, k) => drawSharp(48 + SP * 3.2 + k * SP, bottom - (step * SP) / 2));
+    (opts.keySharps ?? []).forEach((step, k) => drawSharp(48 + SP * 3.5 + k * SP, bottom - (step * SP) / 2));
     if (opts.barEvery) {
       for (let i = opts.barEvery; i < notes.length; i += opts.barEvery) {
         rect(120 + i * 40 - 20, top, 120 + i * 40 - 19, bottom);
