@@ -728,6 +728,7 @@ export default function App() {
             onSelfValidate={markExercisePassed}
             focusExerciseId={focusExerciseId}
             onFocusHandled={() => setFocusExerciseId(null)}
+            referenceA4Hz={settings.referenceA4Hz}
           />
         ) : activeTab === 'repertoire' ? (
           <Suspense fallback={<p className="text-sm text-[#57534E]">Chargement du répertoire…</p>}>

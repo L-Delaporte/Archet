@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Circle,
+  Ear,
   Flag,
   Play,
   RotateCcw,
@@ -28,6 +29,7 @@ import {
 import type {ScorePiece, SkillPillar, WorkPoint} from '../types';
 import {GlossaryList, GlossaryText} from './GlossaryText';
 import {Modal} from './Modal';
+import {EarTrainer} from './EarTrainer';
 
 interface TechniqueViewProps {
   completedExercises: string[];
@@ -42,6 +44,8 @@ interface TechniqueViewProps {
   /** Exercice à ouvrir directement (depuis l'Accueil ou les cours). */
   focusExerciseId?: string | null;
   onFocusHandled?: () => void;
+  /** Diapason de l'élève, pour l'entraînement de l'oreille. */
+  referenceA4Hz?: number;
 }
 
 const TECHNICAL_PILLARS: SkillPillar[] = [
@@ -76,6 +80,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
   onSelfValidate,
   focusExerciseId,
   onFocusHandled,
+  referenceA4Hz = 440,
 }) => {
   // Domaine affiché : tout le parcours, ou un seul domaine (gammes, main gauche…)
   const [domain, setDomain] = useState<SkillPillar | 'all'>('all');
@@ -105,7 +110,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
 
   const [openLevels, setOpenLevels] = useState<Set<number>>(() => new Set([curLevel]));
   const [ficheId, setFicheId] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'start' | 'lexique' | null>(null);
+  const [dialog, setDialog] = useState<'start' | 'lexique' | 'oreille' | null>(null);
   const [checked, setChecked] = useState<Set<number>>(new Set());
 
   useEffect(() => {
@@ -245,6 +250,14 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
           >
             <BookOpen className="h-3.5 w-3.5" />
             Lexique des mots du violon
+          </button>
+          <button
+            type="button"
+            onClick={() => setDialog('oreille')}
+            className="inline-flex items-center gap-1.5 font-semibold text-[#9A3412] hover:underline"
+          >
+            <Ear className="h-3.5 w-3.5" />
+            Entraîner l’oreille
           </button>
         </div>
       </section>
@@ -667,6 +680,14 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                 </button>
               );
             })}
+          </div>
+        </Modal>
+      )}
+
+      {dialog === 'oreille' && (
+        <Modal title="Plus haut ou plus bas ?" onClose={() => setDialog(null)}>
+          <div className="mt-3">
+            <EarTrainer referenceA4Hz={referenceA4Hz} />
           </div>
         </Modal>
       )}
