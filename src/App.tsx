@@ -61,7 +61,7 @@ export type DriveSyncStatus = 'idle' | 'needs_auth' | 'syncing' | 'synced' | 'of
 
 type AppTab = 'pupitre' | 'technique' | 'repertoire' | 'cours' | 'reglages';
 
-const HERO_IMAGE_PATH = '/src/assets/images/luthier_violin_hero_1796549061062.jpg';
+const HERO_IMAGE_PATH = `${import.meta.env.BASE_URL}src/assets/images/luthier_violin_hero_1796549061062.jpg`;
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('pupitre');
@@ -69,14 +69,18 @@ export default function App() {
   const [activeLoopMeasure, setActiveLoopMeasure] = useState<number | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
-  // Check URL ?pupitre=XXXXXX on initial load so a tablet link jumps straight into Pupitre Mode
+  // QR du téléphone lu par l'appareil photo de la tablette : ?pupitre=<offre WebRTC>.
+  // L'offre ne sert qu'une fois : on la retire aussitôt de l'URL pour qu'un rechargement ne la rejoue pas.
   const initialPupitreParam = useMemo(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get('pupitre');
-    return code && /^\d{6}$/.test(code) ? code : null;
+    const url = new URL(window.location.href);
+    const offer = url.searchParams.get('pupitre');
+    if (offer === null) return null;
+    url.searchParams.delete('pupitre');
+    window.history.replaceState({}, '', url.toString());
+    return /^[A-Za-z0-9_-]{20,}$/.test(offer) ? offer : '';
   }, []);
   const [tabletPupitreOpen, setTabletPupitreOpen] = useState<boolean>(
-    Boolean(initialPupitreParam),
+    initialPupitreParam !== null,
   );
   const [tabletPupitreCode, setTabletPupitreCode] = useState<string>(initialPupitreParam ?? '');
 
@@ -361,15 +365,10 @@ export default function App() {
   if (tabletPupitreOpen) {
     return (
       <TabletPupitreView
-        initialCode={tabletPupitreCode}
+        initialOffer={tabletPupitreCode}
         onExit={() => {
           setTabletPupitreOpen(false);
           setTabletPupitreCode('');
-          if (window.location.search.includes('pupitre=')) {
-            const url = new URL(window.location.href);
-            url.searchParams.delete('pupitre');
-            window.history.replaceState({}, '', url.toString());
-          }
         }}
       />
     );
@@ -462,6 +461,7 @@ export default function App() {
             onDeleteLesson={handleDeleteLesson}
             onUpdateWorkPointStatus={handleUpdateWorkPointStatus}
             onStartPiece={(p, loopMeasure) => openStudio(p, loopMeasure ?? null)}
+            onOpenSettings={() => navigateTab('reglages')}
           />
         ) : activeTab === 'reglages' ? (
           <SettingsView

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -37,11 +38,19 @@ import {
   violinSynth,
 } from '../services/audioEngine';
 import {evaluatePhraseLocallyOffline} from '../services/offlineEvaluator';
+import {getGeminiApiKey} from '../services/geminiKey';
+import {
+  createGeminiClients,
+  describeGeminiFailure,
+  evaluatePhraseWithGemini,
+} from '../services/geminiTeacher';
 import {
   type PupitreLiveState,
   type PupitreRemoteCommand,
+  type PupitreStatus,
   PupitreSyncClient,
 } from '../services/pupitreSync';
+import {QrScanner} from './QrScanner';
 import type {
   AppSettings,
   NotePerformanceMetric,
@@ -107,13 +116,14 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
   // Real-time Tablet Pupitre Sync (Host) + QR code
   const [pupitreSharing, setPupitreSharing] = useState(false);
-  const [pupitreCode, setPupitreCode] = useState<string | null>(null);
+  // Offre WebRTC à faire scanner par la tablette (URL …/?pupitre=…)
+  const [pupitreOfferUrl, setPupitreOfferUrl] = useState<string | null>(null);
   const [pupitreQrDataUrl, setPupitreQrDataUrl] = useState<string | null>(null);
-  const [pupitreStatus, setPupitreStatus] = useState<
-    'connecting' | 'connected' | 'reconnecting' | 'disconnected'
-  >('disconnected');
-  const [tabletCount, setTabletCount] = useState(0);
+  const [pupitreStatus, setPupitreStatus] = useState<PupitreStatus>('disconnected');
+  const [pupitreError, setPupitreError] = useState<string | null>(null);
+  const [scanningTabletAnswer, setScanningTabletAnswer] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const tabletConnected = pupitreStatus === 'connected' || pupitreStatus === 'reconnecting';
 
   const monitorRef = useRef<ViolinAudioMonitor | null>(null);
   const takeRecorderRef = useRef<PhraseTakeRecorder | null>(null);
@@ -201,21 +211,21 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     };
   }, [droneActive, piece.droneMidi, settings.referenceA4Hz, intonationMode, piece.sharpsOrFlats]);
 
-  // Generate QR code whenever pupitreCode changes
+  // QR de l'offre WebRTC (correction d'erreur basse : le code reste petit et lisible)
   useEffect(() => {
-    if (!pupitreCode) {
+    if (!pupitreOfferUrl) {
       setPupitreQrDataUrl(null);
       return;
     }
-    const url = `${window.location.origin}/?pupitre=${pupitreCode}`;
-    void QRCode.toDataURL(url, {
-      width: 180,
-      margin: 1,
+    void QRCode.toDataURL(pupitreOfferUrl, {
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: 'L',
       color: {dark: '#1C1917', light: '#FFFDF9'},
     })
       .then((dataUrl) => setPupitreQrDataUrl(dataUrl))
       .catch(() => setPupitreQrDataUrl(null));
-  }, [pupitreCode]);
+  }, [pupitreOfferUrl]);
 
   useEffect(() => {
     return () => {
@@ -587,26 +597,20 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     setErrorMsg(null);
     setLastMetrics(telemetry.noteMetrics);
 
-    // Offline immediate path: never block practice in an offline rehearsal room
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    // Sans clé Gemini ou hors ligne : évaluation 100 % locale, la pratique n’est jamais bloquée
+    const apiKey = getGeminiApiKey();
+    if (!apiKey || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
       applyTeacherEvaluation(localEval, telemetry);
       return;
     }
 
     try {
-      const res = await fetch('/api/evaluate-phrase', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(telemetry),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || `Erreur serveur (${res.status})`);
-      }
-      applyTeacherEvaluation(data as TeacherEvaluation, telemetry);
-    } catch {
-      // Seamless automatic fallback to 100% local evaluation on network failure
+      const data = await evaluatePhraseWithGemini(createGeminiClients(apiKey), telemetry);
+      applyTeacherEvaluation(data, telemetry);
+    } catch (err) {
+      // Repli automatique sur l’évaluation locale (réseau, quota, clé refusée…)
+      console.warn('Évaluation Gemini indisponible, repli local :', describeGeminiFailure(err));
       const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
       applyTeacherEvaluation(localEval, telemetry);
     }
@@ -1086,41 +1090,60 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     pupitreClientRef.current.pushHostState(buildPupitreLiveState(liveFrame));
   }, [pupitreSharing, phase, liveFrame, buildPupitreLiveState]);
 
-  const handleTogglePupitreSharing = () => {
-    if (pupitreSharing) {
-      pupitreClientRef.current?.disconnect();
-      pupitreClientRef.current = null;
-      setPupitreSharing(false);
-      setPupitreCode(null);
-      setPupitreQrDataUrl(null);
-      setTabletCount(0);
-      setPupitreStatus('disconnected');
-      return;
-    }
+  const stopPupitreSharing = () => {
+    pupitreClientRef.current?.disconnect();
+    pupitreClientRef.current = null;
+    setPupitreSharing(false);
+    setPupitreOfferUrl(null);
+    setPupitreQrDataUrl(null);
+    setScanningTabletAnswer(false);
+    setPupitreStatus('disconnected');
+  };
 
+  const startPupitreSharing = async () => {
+    pupitreClientRef.current?.disconnect();
+    setPupitreError(null);
+    setPupitreOfferUrl(null);
+    setScanningTabletAnswer(false);
     const client = new PupitreSyncClient('host', {
       onStatusChange: (status) => setPupitreStatus(status),
-      onRoomReady: (info) => {
-        setPupitreCode(info.code);
-        setTabletCount(info.tabletCount);
-      },
-      onPresenceChange: (info) => {
-        setTabletCount(info.tabletCount);
-      },
       onRemoteCommand: (evt) => {
         remoteHandlerRef.current(evt.command, evt.value);
+      },
+      onError: (message) => {
+        if (pupitreClientRef.current !== client) return;
+        pupitreClientRef.current = null;
+        setPupitreSharing(false);
+        setPupitreError(message);
+        setPupitreOfferUrl(null);
+        setScanningTabletAnswer(false);
       },
     });
     pupitreClientRef.current = client;
     setPupitreSharing(true);
-    client.connectAsHost(buildPupitreLiveState(), pupitreCode);
+    try {
+      const url = await client.createOffer(buildPupitreLiveState());
+      if (pupitreClientRef.current === client) setPupitreOfferUrl(url);
+    } catch (e) {
+      if (pupitreClientRef.current !== client) return;
+      client.disconnect();
+      pupitreClientRef.current = null;
+      setPupitreSharing(false);
+      setPupitreError(e instanceof Error ? e.message : 'Impossible de préparer le jumelage.');
+    }
+  };
+
+  const handleTabletAnswerScanned = async (text: string) => {
+    const client = pupitreClientRef.current;
+    if (!client) throw new Error('Le jumelage a expiré : recommencez.');
+    await client.acceptAnswer(text);
+    setScanningTabletAnswer(false);
   };
 
   const handleCopyPupitreLink = async () => {
-    if (!pupitreCode) return;
-    const url = `${window.location.origin}/?pupitre=${pupitreCode}`;
+    if (!pupitreOfferUrl) return;
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(pupitreOfferUrl);
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2000);
     } catch {
@@ -1442,7 +1465,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         </span>
                         <span className="inline-flex items-center gap-1 font-normal text-[#57534E]">
                           <WifiOff className="h-3.5 w-3.5" />
-                          Mode hors-ligne local
+                          Évaluation locale (sans IA)
                         </span>
                       </>
                     )}
@@ -1809,56 +1832,117 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 Pupitre Tablette (iPad / Android)
               </div>
               {pupitreSharing && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#15803D]">
-                  <Wifi className="h-3.5 w-3.5" />
-                  {tabletCount > 0
-                    ? `${tabletCount} tablette${tabletCount > 1 ? 's' : ''}`
-                    : 'En attente'}
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                    pupitreStatus === 'connected' ? 'text-[#15803D]' : 'text-[#B45309]'
+                  }`}
+                >
+                  {pupitreStatus === 'connected' ? (
+                    <Wifi className="h-3.5 w-3.5" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  {pupitreStatus === 'connected'
+                    ? 'Tablette reliée'
+                    : pupitreStatus === 'reconnecting'
+                      ? 'Liaison instable…'
+                      : pupitreStatus === 'connecting'
+                        ? 'Liaison…'
+                        : 'En attente'}
                 </span>
               )}
             </div>
+
+            {pupitreError && (
+              <div className="mt-3 rounded-xl border border-[#B91C1C]/30 bg-[#B91C1C]/5 p-3 text-xs text-[#B91C1C]">
+                {pupitreError}
+              </div>
+            )}
 
             {!pupitreSharing ? (
               <>
                 <p className="mt-2 text-xs leading-relaxed text-[#57534E]">
                   Affichez cette partition en plein écran sur votre tablette posée sur le pupitre :
-                  curseur, boucle et couleurs de justesse suivent votre jeu en direct.
+                  curseur, boucle et couleurs de justesse suivent votre jeu en direct. La liaison
+                  est directe sur votre Wi-Fi, sans passer par internet.
                 </p>
                 <button
                   type="button"
-                  onClick={handleTogglePupitreSharing}
+                  onClick={() => void startPupitreSharing()}
                   className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2.5 text-xs font-semibold text-[#1C1917] transition-colors hover:bg-[#F2ECE1]"
                 >
                   <Tablet className="h-4 w-4 text-[#9A3412]" />
-                  Partager vers une tablette
+                  {pupitreError ? 'Recommencer le jumelage' : 'Partager vers une tablette'}
                 </button>
               </>
+            ) : tabletConnected ? (
+              <div className="mt-3 space-y-3">
+                <p className="text-xs leading-relaxed text-[#57534E]">
+                  La tablette affiche la partition et suit votre jeu. Gardez les deux appareils
+                  sur le même Wi-Fi ; si la liaison se coupe, refaites le jumelage.
+                </p>
+                <button
+                  type="button"
+                  onClick={stopPupitreSharing}
+                  className="flex min-h-[40px] w-full items-center justify-center rounded-xl border border-[#E4DBCD] bg-[#F2ECE1] px-3 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#E4DBCD]"
+                >
+                  Arrêter le partage
+                </button>
+              </div>
+            ) : scanningTabletAnswer ? (
+              <div className="mt-3">
+                <QrScanner
+                  title="Étape 2 · Scanner la tablette"
+                  hint="Visez le QR code affiché par la tablette."
+                  onResult={handleTabletAnswerScanned}
+                  onCancel={() => setScanningTabletAnswer(false)}
+                />
+              </div>
             ) : (
               <div className="mt-3 space-y-3">
                 <div className="flex flex-col items-center rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3 text-center">
-                  {pupitreQrDataUrl && (
+                  <div className="mb-2 text-[11px] font-semibold text-[#1C1917]">
+                    Étape 1 · Scannez ce code avec la tablette
+                  </div>
+                  {pupitreQrDataUrl ? (
                     <img
                       src={pupitreQrDataUrl}
-                      alt="QR Code de jumelage Pupitre Tablette"
-                      className="mb-2.5 h-36 w-36 rounded-lg border border-[#E4DBCD] bg-[#FFFDF9] p-1"
+                      alt="QR code de jumelage du pupitre tablette"
+                      className="h-48 w-48 rounded-lg border border-[#E4DBCD] bg-[#FFFDF9] p-1"
                     />
+                  ) : (
+                    <div className="flex h-48 w-48 items-center justify-center">
+                      <RefreshCw className="h-6 w-6 animate-spin text-[#9A3412]" />
+                    </div>
                   )}
-                  <div className="text-[11px] text-[#57534E]">
-                    Scannez sur iPad/tablette ou saisissez le code
-                  </div>
-                  <div className="mt-1 font-mono text-2xl font-bold tracking-[0.2em] text-[#1C1917] tabular-nums">
-                    {pupitreCode
-                      ? `${pupitreCode.slice(0, 3)} ${pupitreCode.slice(3)}`
-                      : pupitreStatus === 'connecting'
-                        ? '…'
-                        : '—'}
+                  <div className="mt-2 text-[11px] leading-relaxed text-[#57534E]">
+                    Avec l’appareil photo de la tablette, ou depuis L’Archet › Mode Pupitre Tablette.
                   </div>
                 </div>
+
+                <button
+                  type="button"
+                  disabled={!pupitreOfferUrl || pupitreStatus === 'connecting'}
+                  onClick={() => setScanningTabletAnswer(true)}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#7C2D12] disabled:opacity-50"
+                >
+                  {pupitreStatus === 'connecting' ? (
+                    <>
+                      <RefreshCw className="h-4 w-4 animate-spin" />
+                      Liaison avec la tablette…
+                    </>
+                  ) : (
+                    <>
+                      <Camera className="h-4 w-4" />
+                      Étape 2 · Scanner le code de la tablette
+                    </>
+                  )}
+                </button>
 
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    disabled={!pupitreCode}
+                    disabled={!pupitreOfferUrl}
                     onClick={handleCopyPupitreLink}
                     className="flex min-h-[40px] w-full min-w-0 items-center justify-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#F9F6F0] disabled:opacity-50 whitespace-nowrap"
                   >
@@ -1876,10 +1960,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={handleTogglePupitreSharing}
+                    onClick={stopPupitreSharing}
                     className="flex min-h-[40px] w-full items-center justify-center rounded-xl border border-[#E4DBCD] bg-[#F2ECE1] px-3 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#E4DBCD] whitespace-nowrap"
                   >
-                    Arrêter
+                    Annuler
                   </button>
                 </div>
               </div>

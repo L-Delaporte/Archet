@@ -24,6 +24,7 @@ import type {
   PracticePlayMode,
 } from '../types';
 import {DiapasonControl} from './DiapasonControl';
+import {GeminiKeySettings} from './GeminiKeySettings';
 import {PWAInstallButton} from './PWAInstall';
 
 interface SettingsViewProps {
@@ -417,6 +418,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Clé API Gemini personnelle */}
+      <GeminiKeySettings />
 
       {/* 3 Pedagogical Profiles */}
       <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
