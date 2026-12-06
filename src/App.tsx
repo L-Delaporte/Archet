@@ -729,6 +729,7 @@ export default function App() {
             focusExerciseId={focusExerciseId}
             onFocusHandled={() => setFocusExerciseId(null)}
             referenceA4Hz={settings.referenceA4Hz}
+            calibratedMfDb={settings.calibratedMfDb}
           />
         ) : activeTab === 'repertoire' ? (
           <Suspense fallback={<p className="text-sm text-[#57534E]">Chargement du répertoire…</p>}>
