@@ -1,0 +1,18 @@
+# Signal léger : à chaque ouverture, mise à jour ou fermeture d'une PR, ce
+# workflow se termine aussitôt et déclenche pages.yml (via workflow_run), qui
+# tourne depuis main et peut donc publier les aperçus.
+# (pull_request_target est bloqué par défaut sur les dépôts publics depuis le
+# 2 décembre 2026.)
+name: Aperçu de PR
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR ${{ github.event.number }} — aperçus à rafraîchir"
