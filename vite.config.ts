@@ -55,7 +55,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/ws\//],
+          navigateFallbackDenylist: [/^\/api\//],
           globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,jpg}'],
           runtimeCaching: [
             {
