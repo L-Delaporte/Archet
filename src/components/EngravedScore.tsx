@@ -94,6 +94,8 @@ interface PositionedNote {
 
 interface BeamGroup {
   indices: number[];
+  /** Deuxième barre (doubles croches) : segments entiers, ou demi-barres pour une double isolée. */
+  secondary: Array<{x1: number; x2: number}>;
   stemUp: boolean;
   yStart: number;
   yEnd: number;
@@ -227,14 +229,15 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
       let i = 0;
       while (i < positions.length) {
         const cur = positions[i];
-        if (!cur.note.isRest && cur.note.durationBeats <= 0.5) {
+        // Croches, croches pointées et doubles croches se lient par temps.
+        if (!cur.note.isRest && cur.note.durationBeats < 1) {
           const group: number[] = [i];
           let j = i + 1;
           while (
             j < positions.length &&
             group.length < 4 &&
             !positions[j].note.isRest &&
-            positions[j].note.durationBeats <= 0.5 &&
+            positions[j].note.durationBeats < 1 &&
             positions[j].note.measure === cur.note.measure &&
             Math.floor((positions[j].note.beatInMeasure - 1) / 2) ===
               Math.floor((cur.note.beatInMeasure - 1) / 2)
@@ -259,8 +262,29 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               positions[idx].stemTipY = extremeY;
             });
 
+            const stemX = (idx: number) => positions[idx].x + xOffset;
+            const isSixteenth = (idx: number) => positions[idx].note.durationBeats <= 0.25;
+            const secondary: Array<{x1: number; x2: number}> = [];
+            // Temps de la note : la deuxième barre ne traverse pas la limite d'un temps.
+            const beatOf = (i: number) => Math.floor(positions[i].note.beatInMeasure + 1e-6);
+            group.forEach((idx, k) => {
+              if (!isSixteenth(idx)) return;
+              const next = group[k + 1];
+              const prev = group[k - 1];
+              const joinsNext = next !== undefined && isSixteenth(next) && beatOf(next) === beatOf(idx);
+              const joinedByPrev = prev !== undefined && isSixteenth(prev) && beatOf(prev) === beatOf(idx);
+              if (joinsNext) {
+                secondary.push({x1: stemX(idx), x2: stemX(next)});
+              } else if (!joinedByPrev) {
+                // Double croche seule : demi-barre vers la note du même temps (croche pointée).
+                const dir = next !== undefined && beatOf(next) === beatOf(idx) ? 1 : -1;
+                secondary.push({x1: stemX(idx), x2: stemX(idx) + dir * 9});
+              }
+            });
+
             beams.push({
               indices: group,
+              secondary,
               stemUp: groupStemUp,
               xStart: firstPos.x + xOffset,
               xEnd: lastPos.x + xOffset,
@@ -635,6 +659,23 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                   strokeLinecap="butt"
                 />
               ))}
+              {sys.beams.flatMap((beam, bIdx) =>
+                beam.secondary.map((seg, sIdx) => {
+                  const y = beam.stemUp ? beam.yStart + 6 : beam.yStart - 6;
+                  return (
+                    <line
+                      key={`beam2-${bIdx}-${sIdx}`}
+                      x1={seg.x1}
+                      y1={y}
+                      x2={seg.x2}
+                      y2={y}
+                      stroke="#1C1917"
+                      strokeWidth={3.6}
+                      strokeLinecap="butt"
+                    />
+                  );
+                }),
+              )}
 
               {/* Slurs */}
               {sys.slurs.map((s, idx) => {
@@ -659,7 +700,10 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                 const isSelected = note.id === selectedNoteId;
                 const metric = metricByNoteId.get(note.id);
                 const isDotted =
-                  Boolean(note.dotted) || note.durationBeats === 1.5 || note.durationBeats === 3;
+                  Boolean(note.dotted) ||
+                  note.durationBeats === 0.75 ||
+                  note.durationBeats === 1.5 ||
+                  note.durationBeats === 3;
                 const isHollow = note.durationBeats >= 2;
                 const hasStem = !note.isRest && note.durationBeats < 4;
 
@@ -737,6 +781,9 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                             strokeLinejoin="round"
                           />
                         )}
+                        {isDotted && (
+                          <circle cx={x + 8} cy={topStaffY + lineGap * 1.5} r={1.9} fill="#1C1917" />
+                        )}
                         <title>Silence ({note.durationBeats} tps) · Mesure {note.measure}</title>
                       </g>
                     ) : (
@@ -806,12 +853,25 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                         )}
 
                         {/* Unbeamed Eighth-note Flag */}
-                        {note.durationBeats <= 0.5 && !beamed && (
+                        {note.durationBeats < 1 && !beamed && (
                           <path
                             d={
                               stemUp
                                 ? `M ${x + 5} ${stemTipY} C ${x + 12} ${stemTipY + 6}, ${x + 13} ${stemTipY + 14}, ${x + 8} ${stemTipY + 18}`
                                 : `M ${x - 5} ${stemTipY} C ${x + 2} ${stemTipY - 6}, ${x + 3} ${stemTipY - 14}, ${x - 2} ${stemTipY - 18}`
+                            }
+                            fill="none"
+                            stroke={noteColor}
+                            strokeWidth={1.6}
+                            strokeLinecap="round"
+                          />
+                        )}
+                        {note.durationBeats <= 0.25 && !beamed && (
+                          <path
+                            d={
+                              stemUp
+                                ? `M ${x + 5} ${stemTipY + 6} C ${x + 12} ${stemTipY + 12}, ${x + 13} ${stemTipY + 20}, ${x + 8} ${stemTipY + 24}`
+                                : `M ${x - 5} ${stemTipY - 6} C ${x + 2} ${stemTipY - 12}, ${x + 3} ${stemTipY - 20}, ${x - 2} ${stemTipY - 24}`
                             }
                             fill="none"
                             stroke={noteColor}

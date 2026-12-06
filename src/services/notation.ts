@@ -71,3 +71,8 @@ export function accidentalsForNotes(notes: ScoreNote[], sharpsOrFlats: number): 
 }
 
 export const ACCIDENTAL_GLYPH: Record<Accidental, string> = {'#': '♯', b: '♭', n: '♮'};
+
+/** Temps (en noires) d'une mesure : 3/4 → 3, 6/8 → 3, 2/2 → 4. C'est l'unité du tempo de l'app. */
+export function quarterBeatsPerMeasure([count, unit]: [number, number]): number {
+  return Math.max(1, Math.round((count * 4) / unit));
+}

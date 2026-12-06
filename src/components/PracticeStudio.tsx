@@ -74,6 +74,7 @@ import type {
   WeakNoteEntry,
 } from '../types';
 import {EngravedScore} from './EngravedScore';
+import {quarterBeatsPerMeasure} from '../services/notation';
 
 interface PracticeStudioProps {
   piece: ScorePiece;
@@ -860,7 +861,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       return;
     }
 
-    const countBeats = piece.timeSignature[0];
+    const countBeats = quarterBeatsPerMeasure(piece.timeSignature);
     setPhase('countdown');
 
     for (let b = 0; b < countBeats; b++) {
@@ -1380,7 +1381,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     Préparez l’archet — décompte en cours…
                   </span>
                   <span className="font-mono text-2xl font-semibold text-[#9A3412] tabular-nums">
-                    {countdownBeat} / {piece.timeSignature[0]}
+                    {countdownBeat} / {quarterBeatsPerMeasure(piece.timeSignature)}
                   </span>
                 </div>
               ) : (

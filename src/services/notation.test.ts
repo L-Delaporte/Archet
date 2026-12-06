@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import type {ScoreNote} from '../types';
-import {accidentalsForNotes, keyAlterations, spellNote} from './notation';
+import {accidentalsForNotes, keyAlterations, quarterBeatsPerMeasure, spellNote} from './notation';
 
 function n(id: string, midi: number, measure = 1): ScoreNote {
   return {id, midi, measure, durationBeats: 1, dynamic: 'mf', articulation: 'detache'} as ScoreNote;
@@ -41,5 +41,14 @@ describe('altérations gravées', () => {
   it('connaît les armures jusqu’à 7 altérations', () => {
     expect(keyAlterations(7)).toEqual([1, 1, 1, 1, 1, 1, 1]);
     expect(keyAlterations(-2)).toEqual([0, 0, -1, 0, 0, 0, -1]);
+  });
+});
+
+describe('temps par mesure', () => {
+  it('compte en noires, l’unité du tempo', () => {
+    expect(quarterBeatsPerMeasure([4, 4])).toBe(4);
+    expect(quarterBeatsPerMeasure([3, 4])).toBe(3);
+    expect(quarterBeatsPerMeasure([6, 8])).toBe(3);
+    expect(quarterBeatsPerMeasure([2, 2])).toBe(4);
   });
 });

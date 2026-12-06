@@ -236,6 +236,27 @@ export const REPERTOIRE_PATH: ScorePiece[] = [
   ),
   piece(
     {
+      id: 'rep-n3-menuet-sol',
+      title: 'Menuet en Sol (début)',
+      composer: 'Christian Petzold (longtemps attribué à J.-S. Bach)',
+      level: 'debutant',
+      pathLevel: 3,
+      keySignature: 'Sol majeur',
+      sharpsOrFlats: 1,
+      timeSignature: [3, 4],
+      targetBpm: 88,
+      droneMidi: 55,
+      pedagogicalGoal:
+        'Un vrai menuet à trois temps : croches égales sur les cordes de La et de Mi, et un premier temps bien posé.',
+    },
+    melody(
+      'rn3b',
+      'D5/q G4/e A4/e B4/e C5/e | D5/q G4/q G4/q | E5/q C5/e D5/e E5/e F#5/e | G5/q G4/q G4/q | C5/q D5/e C5/e B4/e A4/e | B4/q C5/e B4/e A4/e G4/e | F#4/q G4/e A4/e B4/e G4/e | A4/h.',
+      {timeSignature: [3, 4]},
+    ),
+  ),
+  piece(
+    {
       id: 'rep-n4-ah-vous-dirai-je-3e',
       title: 'Ah ! vous dirai-je, maman — en 3e position',
       level: 'intermediaire',
@@ -252,6 +273,27 @@ export const REPERTOIRE_PATH: ScorePiece[] = [
       'rn4a',
       'D5/q D5/q A5/q A5/q | B5/q B5/q A5/h | G5/q G5/q F#5/q F#5/q | E5/q E5/q D5/h | A5/q A5/q G5/q G5/q | F#5/q F#5/q E5/h | A5/q A5/q G5/q G5/q | F#5/q F#5/q E5/h',
       {timeSignature: [4, 4], fingering: 'none', position: '3ème'},
+    ),
+  ),
+  piece(
+    {
+      id: 'rep-n4-greensleeves',
+      title: 'Greensleeves',
+      composer: 'Air anglais du XVIe siècle',
+      level: 'intermediaire',
+      pathLevel: 4,
+      keySignature: 'La mineur',
+      sharpsOrFlats: 0,
+      timeSignature: [6, 8],
+      targetBpm: 84,
+      droneMidi: 57,
+      pedagogicalGoal:
+        'Un air en mineur : Sol# et Fa# haut près de La, Fa naturel bas, et le balancement long-court du 6/8.',
+    },
+    melody(
+      'rn4b',
+      'r/q. r/q A4/e | C5/q D5/e E5/e. F5/s E5/e | D5/q B4/e G4/e. A4/s B4/e | C5/q A4/e A4/e. G#4/s A4/e | B4/q G#4/e E4/q A4/e | C5/q D5/e E5/e. F5/s E5/e | D5/q B4/e G4/e. A4/s B4/e | C5/e. B4/s A4/e G#4/e. F#4/s G#4/e | A4/h.',
+      {timeSignature: [6, 8], articulation: 'legato'},
     ),
   ),
   piece(
