@@ -64,7 +64,7 @@ import {TechniqueView} from './components/TechniqueView';
 
 type AppTab = 'pupitre' | 'technique' | 'repertoire' | 'cours' | 'reglages';
 
-const HERO_IMAGE_PATH = '/src/assets/images/luthier_violin_hero_1796549061062.jpg';
+const HERO_IMAGE_PATH = `${import.meta.env.BASE_URL}src/assets/images/luthier_violin_hero_1796549061062.jpg`;
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('pupitre');
