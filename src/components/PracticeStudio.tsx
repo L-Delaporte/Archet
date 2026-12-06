@@ -2112,6 +2112,12 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   {settings.metronomeEnabled ? 'Actif' : 'Inactif'}
                 </span>
               </button>
+              {(settings.metronomeEnabled || droneActive) && (
+                <p className="px-1 text-xs text-[#57534E]">
+                  Le micro entend aussi {droneActive && settings.metronomeEnabled ? 'le bourdon et le métronome' : droneActive ? 'le bourdon' : 'le métronome'} :
+                  avec des écouteurs, le bilan est plus fiable.
+                </p>
+              )}
 
               <button
                 type="button"
