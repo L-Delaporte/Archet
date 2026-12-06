@@ -27,6 +27,7 @@ import {
   openPdfSession,
   parseMusicXmlOrMxlFile,
   type PdfSession,
+  prefetchPdfEngine,
   renderImageFileToCanvas,
   runLocalOmrOnCanvas,
   runLocalOmrOnPdfRange,
@@ -115,6 +116,10 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
       void s.close();
     }
   };
+
+  useEffect(() => {
+    prefetchPdfEngine();
+  }, []);
 
   useEffect(() => {
     return () => {
