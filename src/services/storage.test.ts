@@ -20,7 +20,7 @@ import {
   saveSettings,
   setClockForTests,
 } from './storage';
-import {scoreKey} from './syncMerge';
+import {mergeSnapshots, scoreKey} from './syncMerge';
 import {loadTrash} from './trash';
 
 let ls: Map<string, string>;
@@ -165,6 +165,22 @@ describe('fichier de sauvegarde', () => {
     expect(loadRepertoire().map((p) => p.id)).toEqual(['ok']);
     expect(loadLessonReports()).toEqual([]);
     expect(loadPracticeHistory().map((h) => h.id)).toEqual(['h1']);
+  });
+
+  it('ce qui est restauré l’emporte à la synchro, même s’il n’avait pas changé ici', async () => {
+    await initLocalDb();
+    saveRepertoire([piece('p', 'Version de la sauvegarde')]);
+    const backup = JSON.stringify(buildBackupPayload());
+    // Un autre appareil a modifié la pièce après la sauvegarde (10 h), avant la restauration (11 h).
+    const remote = {
+      ...getLocalSnapshot(),
+      repertoire: [piece('p', 'Modifiée sur la tablette')],
+      clock: {[scoreKey('p')]: {t: '2026-12-06T10:30:00.000Z'}},
+    };
+    setClockForTests(() => '2026-12-06T11:00:00.000Z');
+    restoreFromBackupJson(backup);
+    const merged = mergeSnapshots(getLocalSnapshot(), remote, '2026-12-06T11:00:00.000Z');
+    expect(merged.repertoire.find((x) => x.id === 'p')?.title).toBe('Version de la sauvegarde');
   });
 
   it('ne remplace pas la date du dernier export de cet appareil', async () => {

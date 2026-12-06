@@ -236,6 +236,14 @@ export function restoreFromBackupJson(jsonText: string): FullBackupPayload {
   saveLessonReports(snap.lessons);
   savePracticeHistory(snap.history);
   saveCompletedExercises(snap.completedExercises);
+  // Une restauration est un choix délibéré : tout ce qu'elle remet en place prend la date
+  // d'aujourd'hui, pour l'emporter à la prochaine synchro sur les autres appareils, même
+  // pour les éléments identiques à ceux de cet appareil (que saveRepertoire ne re-date pas).
+  const now = clockNow();
+  const clock: SyncClock = {...loadClock(), [SETTINGS_CLOCK_KEY]: {t: now}};
+  loadRepertoire().forEach((p) => (clock[scoreKey(p.id)] = {t: now}));
+  loadLessonReports().forEach((l) => (clock[lessonKey(l.id)] = {t: now}));
+  kvSet(KEYS.clock, clock);
   return getLocalSnapshot();
 }
 
