@@ -338,7 +338,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
           <div className="mx-auto my-auto w-full max-w-md rounded-2xl border border-[#E4DBCD] bg-white p-6 sm:p-8">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
               <Tablet className="h-4 w-4" />
-              Liaison directe en Wi-Fi (iPad & Android)
+              Tablette sur le pupitre
             </div>
 
             {answerCode ? (
@@ -390,7 +390,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
               <div className="mt-4">
                 <QrScanner
                   title="Étape 1 · Scanner le téléphone"
-                  hint="Visez le QR code affiché par le téléphone dans Pupitre Tablette."
+                  hint="Visez le code affiché sur le téléphone."
                   onResult={answerOffer}
                   onCancel={() => setScanning(false)}
                 />
@@ -401,10 +401,11 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                   Relier cette tablette au téléphone
                 </h1>
                 <p className="mt-2 text-sm leading-relaxed text-[#57534E]">
-                  Sur votre téléphone, ouvrez un exercice ou une partition dans L’Archet puis touchez{' '}
-                  <strong className="font-semibold text-[#1C1917]">Partager vers une tablette</strong>.
-                  Scannez le QR code qui s’affiche, puis faites scanner au téléphone celui de la tablette.
-                  Les deux appareils doivent être sur le même Wi-Fi.
+                  Reliez d’abord le téléphone et la tablette au même Wi-Fi. Puis, sur le téléphone,
+                  ouvrez un exercice dans L’Archet et touchez{' '}
+                  <strong className="font-semibold text-[#1C1917]">Partager vers une tablette</strong> :
+                  un code apparaît. Scannez-le ici, puis le téléphone scannera à son tour le code de
+                  la tablette.
                 </p>
 
                 {errorMsg && (
@@ -428,7 +429,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                       Préparation…
                     </>
                   ) : (
-                    'Scanner le QR code du téléphone'
+                    'Scanner le code du téléphone'
                   )}
                 </button>
               </>

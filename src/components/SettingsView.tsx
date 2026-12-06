@@ -1,6 +1,7 @@
 import React, {useRef, useState} from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
   Cloud,
   CloudOff,
   Download,
@@ -45,17 +46,19 @@ interface SettingsViewProps {
 
 const DRIVE_STATUS_LABEL: Record<DriveSyncStatus, string> = {
   idle: '',
-  needs_auth: 'Session Google à renouveler',
-  syncing: 'Synchronisation…',
-  synced: 'Synchronisé',
-  offline: 'Hors ligne : synchro en attente',
-  error: 'Erreur de synchro',
+  needs_auth: 'Reconnexion nécessaire',
+  syncing: 'Copie en cours…',
+  synced: 'À jour',
+  offline: 'Hors connexion : copie en attente',
+  error: 'Copie non faite',
 };
 
-const BACKEND_LABEL = {
-  indexeddb: 'Base locale du navigateur (IndexedDB)',
-  localStorage: 'Stockage simplifié du navigateur (mode de secours)',
-  memory: 'Mémoire temporaire : rien ne sera conservé après fermeture',
+const BACKEND_WARNING = {
+  indexeddb: '',
+  localStorage:
+    'Ce navigateur garde vos données dans un espace réduit. Enregistrez une copie régulièrement.',
+  memory:
+    'Ce navigateur (navigation privée ?) ne garde rien après fermeture. Enregistrez une copie avant de quitter.',
 } as const;
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -93,7 +96,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setStatusMessage(success);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Connexion Google annulée ou bloquée par le navigateur.',
+        err instanceof Error ? err.message : 'La connexion à Google a été annulée ou bloquée par le navigateur.',
       );
     } finally {
       setDriveBusy(false);
@@ -103,16 +106,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleConnectDrive = () =>
     runDriveAction(
       onConnectDrive,
-      'Google Drive relié : vos données sont sauvegardées et partagées entre vos appareils.',
+      'C’est fait : vos données sont copiées sur votre Google Drive.',
     );
 
-  const handleSyncNow = () => runDriveAction(onSyncDriveNow, 'Synchronisation terminée.');
+  const handleSyncNow = () => runDriveAction(onSyncDriveNow, 'Copie terminée.');
 
   const handleDisconnectDrive = () => {
     onDisconnectDrive();
     setErrorMsg(null);
     setStatusMessage(
-      'Google Drive déconnecté sur cet appareil. Vos données restent ici, et la copie Drive est conservée.',
+      'Google Drive déconnecté de cet appareil. Vos données restent ici, et la copie sur Drive est conservée.',
     );
   };
 
@@ -130,7 +133,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     a.click();
     URL.revokeObjectURL(url);
     onUpdateSettings({lastExportIso: new Date().toISOString()});
-    setStatusMessage('Sauvegarde complète exportée au format .json.');
+    setStatusMessage('Copie enregistrée dans vos téléchargements. Gardez ce fichier en lieu sûr.');
   };
 
   const handleImportBackup = async (file: File | undefined) => {
@@ -140,15 +143,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const text = await file.text();
       const confirmed = window.confirm(
-        'Remplacer les données de cet appareil par celles du fichier ? Pensez à exporter une sauvegarde avant si besoin.',
+        'Remplacer les données de cet appareil par celles de ce fichier ? Ce qui est actuellement sur cet appareil sera effacé.',
       );
       if (!confirmed) return;
       const restored = restoreFromBackupJson(text);
       onRestoreBackup(restored);
-      setStatusMessage('Sauvegarde restaurée avec succès sur cet appareil.');
+      setStatusMessage('C’est fait : vos données ont été récupérées sur cet appareil.');
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Impossible de restaurer ce fichier de sauvegarde.',
+        err instanceof Error ? err.message : 'Ce fichier n’a pas pu être ouvert.',
       );
     }
   };
@@ -160,276 +163,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1C1917] sm:text-3xl text-balance">
-          Réglages, Synchronisation & Profils
+          Réglages
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#57534E]">
-          Ajustez le diapason au Hz près, choisissez l’exigence du professeur virtuel et reliez
-          votre téléphone à votre tablette (iPad ou Android) en temps réel ou via votre Google Drive.
+          Tout est déjà prêt pour jouer : changez seulement ce dont vous avez besoin. Vos réglages
+          et vos progrès restent sur cet appareil.
         </p>
       </div>
-
-      {/* Multi-Device Cloud Account & Live Tablet Pupitre Strip */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* Google Drive Sync Card */}
-        <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
-              <Cloud className="h-4 w-4" />
-              Google Drive (facultatif)
-            </div>
-            {drive.meta.connected && DRIVE_STATUS_LABEL[drive.status] && (
-              <span
-                className={`text-xs font-medium ${
-                  drive.status === 'synced'
-                    ? 'text-[#15803D]'
-                    : drive.status === 'error'
-                      ? 'text-[#B91C1C]'
-                      : 'text-[#57534E]'
-                }`}
-              >
-                {DRIVE_STATUS_LABEL[drive.status]}
-              </span>
-            )}
-          </div>
-
-          <h2 className="mt-1.5 font-display text-lg font-semibold text-[#1C1917]">
-            {drive.meta.connected ? 'Synchronisation Google Drive active' : 'Synchroniser via votre Google Drive'}
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-[#57534E]">
-            Vos réglages, votre répertoire, vos comptes rendus de cours et vos progrès sont copiés
-            dans un dossier privé et caché de votre propre Google Drive, puis fusionnés entre votre
-            téléphone et votre tablette. L’app n’a accès à aucun autre fichier de votre Drive, et
-            aucun serveur L’Archet ne voit vos données.
-          </p>
-
-          {!drive.configured ? (
-            <p className="mt-4 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3 text-xs text-[#57534E]">
-              La synchronisation Google Drive n’est pas encore activée dans cette version de
-              l’application. Vos données restent enregistrées sur cet appareil, et vous pouvez les
-              transférer avec l’export de sauvegarde ci-dessous.
-            </p>
-          ) : drive.meta.connected ? (
-            <div className="mt-4 space-y-3">
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3">
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-semibold text-[#1C1917]">
-                    {drive.meta.accountName ?? 'Compte Google relié'}
-                  </div>
-                  <div className="truncate text-xs text-[#57534E]">
-                    {drive.meta.accountEmail ?? ''}
-                    {drive.meta.lastSyncIso
-                      ? `${drive.meta.accountEmail ? ' · ' : ''}Dernière synchro : ${new Date(drive.meta.lastSyncIso).toLocaleString('fr-FR')}`
-                      : ''}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleDisconnectDrive}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap shrink-0"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  Déconnecter
-                </button>
-              </div>
-
-              <button
-                type="button"
-                disabled={driveBusy || drive.status === 'syncing'}
-                onClick={handleSyncNow}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-4 w-4 text-[#9A3412] ${
-                    driveBusy || drive.status === 'syncing' ? 'animate-spin' : ''
-                  }`}
-                />
-                {drive.status === 'needs_auth' ? 'Reconnecter et synchroniser' : 'Synchroniser maintenant'}
-              </button>
-              {drive.status === 'needs_auth' && (
-                <p className="text-[11px] text-[#57534E]">
-                  Par sécurité, Google limite chaque connexion à une heure environ. Touchez le bouton
-                  pour reprendre la synchro ; vos modifications sont en attente sur cet appareil.
-                </p>
-              )}
-            </div>
-          ) : (
-            <div className="mt-4">
-              <button
-                type="button"
-                disabled={driveBusy}
-                onClick={handleConnectDrive}
-                className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[#9A3412] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
-              >
-                {driveBusy ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                    Connexion en cours…
-                  </>
-                ) : (
-                  <>
-                    <LogIn className="h-4 w-4" />
-                    Relier mon Google Drive
-                  </>
-                )}
-              </button>
-            </div>
-          )}
-
-          {drive.error && drive.meta.connected && (
-            <p className="mt-2.5 text-xs font-medium text-[#B91C1C]">{drive.error}</p>
-          )}
-        </div>
-
-        {/* Live Tablet Pupitre Card */}
-        <div className="flex flex-col justify-between rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
-          <div>
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
-              <Tablet className="h-4 w-4" />
-              Mode Pupitre Temps Réel (iPad Safari & Android)
-            </div>
-            <h2 className="mt-1.5 font-display text-lg font-semibold text-[#1C1917]">
-              Transformer cette tablette en pupitre synchronisé
-            </h2>
-            <p className="mt-1.5 text-sm leading-relaxed text-[#57534E]">
-              Posez votre iPad ou tablette Android sur votre pupitre : la partition s’affiche en
-              plein écran et suit le curseur, les boucles lentes et les couleurs de justesse en
-              direct depuis votre téléphone. Vous pouvez aussi lancer et piloter les phrases depuis
-              la tablette.
-            </p>
-          </div>
-          <div className="mt-4">
-            <button
-              type="button"
-              onClick={onOpenTabletPupitre}
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[#1C1917] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#292524]"
-            >
-              <Tablet className="h-4 w-4" />
-              Ouvrir le mode Pupitre Tablette
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Diapason & Live Tuner */}
-      <DiapasonControl
-        referenceA4Hz={settings.referenceA4Hz}
-        calibratedMfDb={settings.calibratedMfDb}
-        centsTolerance={PEDAGOGICAL_PROFILES[settings.profile].centsTolerance}
-        intonationMode={activeIntonation}
-        onChangeA4Hz={(hz) => onUpdateSettings({referenceA4Hz: hz})}
-      />
-
-      {/* Expressive Intonation & Cursor Tracking Mode */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
-          <h2 className="font-display text-lg font-semibold text-[#1C1917]">
-            Tempérament & justesse violonistique
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-[#57534E]">
-            Choisissez entre le tempérament égal (accompagnement piano) ou la justesse expressive
-            pythagoricienne (quintes pures, dièses légèrement hauts et bémols légèrement bas).
-          </p>
-          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {(
-              [
-                {
-                  id: 'equal' as IntonationMode,
-                  title: 'Tempérament égal',
-                  desc: 'Standard piano & orchestre moderne',
-                },
-                {
-                  id: 'expressive' as IntonationMode,
-                  title: 'Justesse expressive',
-                  desc: 'Quintes pures & sensibles hautes',
-                },
-              ] as const
-            ).map((opt) => {
-              const selected = activeIntonation === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onUpdateSettings({intonationMode: opt.id})}
-                  className={`flex min-h-[48px] flex-col justify-between rounded-xl border p-3.5 text-left transition-colors ${
-                    selected
-                      ? 'border-[#9A3412] bg-[#9A3412]/8'
-                      : 'border-[#E4DBCD] bg-[#F9F6F0] hover:bg-[#F2ECE1]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[#1C1917]">{opt.title}</span>
-                    {selected && <CheckCircle2 className="h-4 w-4 shrink-0 text-[#9A3412]" />}
-                  </div>
-                  <span className="mt-1 text-[11px] text-[#57534E]">{opt.desc}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
-          <h2 className="font-display text-lg font-semibold text-[#1C1917]">
-            Suivi du curseur par défaut au studio
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-[#57534E]">
-            Détermine comment la partition avance pendant votre jeu (modifiable à tout moment dans
-            le studio).
-          </p>
-          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            {(
-              [
-                {
-                  id: 'metronome' as PracticePlayMode,
-                  title: 'Métronome',
-                  desc: 'Tempo fixe régulier',
-                },
-                {
-                  id: 'wait' as PracticePlayMode,
-                  title: 'Attente',
-                  desc: 'Attend chaque note juste',
-                },
-                {
-                  id: 'flexible' as PracticePlayMode,
-                  title: 'Souple',
-                  desc: 'Tolère le rubato',
-                },
-              ] as const
-            ).map((opt) => {
-              const selected = activePlayMode === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onUpdateSettings({defaultPlayMode: opt.id})}
-                  className={`flex min-h-[48px] flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
-                    selected
-                      ? 'border-[#9A3412] bg-[#9A3412]/8'
-                      : 'border-[#E4DBCD] bg-[#F9F6F0] hover:bg-[#F2ECE1]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-sm font-semibold text-[#1C1917]">{opt.title}</span>
-                    {selected && <CheckCircle2 className="h-4 w-4 shrink-0 text-[#9A3412]" />}
-                  </div>
-                  <span className="mt-1 text-[11px] text-[#57534E]">{opt.desc}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Clé API Gemini personnelle */}
-      <GeminiKeySettings />
 
       {/* 3 Pedagogical Profiles */}
       <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
         <h2 className="font-display text-xl font-semibold text-[#1C1917]">
-          Style pédagogique du professeur virtuel
+          Niveau d’exigence
         </h2>
         <p className="mt-1 text-xs text-[#57534E]">
-          Modifie la tolérance de justesse en cents, le tempo des boucles lentes et les critères
-          d’évaluation.
+          Plus le niveau est exigeant, plus une note doit être juste pour être validée. Vous pouvez
+          en changer à tout moment.
         </p>
 
         <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -465,49 +214,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* PWA Installation & Local Backup / Storage Choice */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* PWA Card */}
-        <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
-          <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
-            <HardDrive className="h-4 w-4" />
-            Application mobile (PWA)
-          </div>
-          <h2 className="mt-1.5 font-display text-lg font-semibold text-[#1C1917]">
-            Installation sur Galaxy S26 Ultra, iPad & Tablette
-          </h2>
-          <p className="mt-1.5 text-sm leading-relaxed text-[#57534E]">
-            Installez L’Archet sur votre écran d’accueil pour un accès plein écran sans barre
-            d’adresse. Le moteur audio temps réel (accordeur, bourdon, métronome) et la conversion
-            de partitions PDF/photo fonctionnent directement sur votre appareil, même sans réseau.
-          </p>
-          <div className="mt-4">
-            <PWAInstallButton showFallbackHint />
-          </div>
-        </div>
+      {/* Diapason & Live Tuner */}
+      <DiapasonControl
+        referenceA4Hz={settings.referenceA4Hz}
+        calibratedMfDb={settings.calibratedMfDb}
+        centsTolerance={PEDAGOGICAL_PROFILES[settings.profile].centsTolerance}
+        intonationMode={activeIntonation}
+        onChangeA4Hz={(hz) => onUpdateSettings({referenceA4Hz: hz})}
+      />
 
+      {/* Clé API Gemini personnelle */}
+      <GeminiKeySettings />
+
+      {/* Sauvegarde et Google Drive */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Local storage & backup file */}
         <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
           <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
             <Smartphone className="h-4 w-4" />
-            Données sur cet appareil
+            Vos données
           </div>
           <h2 className="mt-1.5 font-display text-lg font-semibold text-[#1C1917]">
-            Stockage local & fichier de sauvegarde
+            Sauvegarder ou changer d’appareil
           </h2>
           <p className="mt-1.5 text-sm leading-relaxed text-[#57534E]">
-            Tout est enregistré directement sur cet appareil, sans compte et même hors ligne.
-            Exportez régulièrement un fichier de sauvegarde (.json) pour l’archiver ou le
-            transférer vers un autre appareil.
+            Tout est enregistré automatiquement sur cet appareil, sans compte à créer. Pour ne rien
+            perdre ou pour continuer sur un autre appareil, enregistrez de temps en temps une copie
+            de vos données dans un fichier, puis ouvrez ce fichier sur l’autre appareil.
           </p>
-          <p className="mt-2 flex items-center gap-1.5 text-[11px] text-[#57534E]">
-            {getLocalBackend() === 'memory' ? (
-              <CloudOff className="h-3.5 w-3.5 text-[#B91C1C]" />
-            ) : (
-              <HardDrive className="h-3.5 w-3.5" />
-            )}
-            {BACKEND_LABEL[getLocalBackend()]}
-          </p>
+          {getLocalBackend() !== 'indexeddb' && (
+            <p className="mt-2 flex items-start gap-1.5 text-xs text-[#B45309]">
+              <CloudOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              {BACKEND_WARNING[getLocalBackend()]}
+            </p>
+          )}
 
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#E4DBCD] pt-4">
             <button
@@ -516,7 +256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1C1917] px-4 py-2 text-xs font-semibold text-white hover:bg-[#292524] whitespace-nowrap"
             >
               <Download className="h-4 w-4" />
-              Exporter sauvegarde (.json)
+              Enregistrer une copie
             </button>
 
             <input
@@ -536,13 +276,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
             >
               <Upload className="h-4 w-4 text-[#9A3412]" />
-              Importer (.json)
+              Ouvrir une copie
             </button>
           </div>
 
           {settings.lastExportIso && (
             <p className="mt-2 text-[11px] text-[#57534E]">
-              Dernier export : {new Date(settings.lastExportIso).toLocaleString('fr-FR')}
+              Dernière copie enregistrée : {new Date(settings.lastExportIso).toLocaleString('fr-FR')}
             </p>
           )}
           {statusMessage && (
@@ -550,7 +290,276 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
           {errorMsg && <p className="mt-2 text-xs font-medium text-[#B91C1C]">{errorMsg}</p>}
         </div>
+
+        {/* Tablette sur le pupitre */}
+        {/* Live Tablet Pupitre Card */}
+        <div className="flex flex-col justify-between rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
+              <Tablet className="h-4 w-4" />
+              Tablette sur le pupitre
+            </div>
+            <h2 className="mt-1.5 font-display text-lg font-semibold text-[#1C1917]">
+              Utiliser cet appareil comme pupitre
+            </h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#57534E]">
+              À faire sur la tablette posée sur votre pupitre : la partition s’y affiche en grand
+              et suit ce que vous jouez sur le téléphone. Il faut que les deux appareils soient sur
+              le même Wi-Fi.
+            </p>
+          </div>
+          <div className="mt-4">
+            <button
+              type="button"
+              onClick={onOpenTabletPupitre}
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[#1C1917] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#292524]"
+            >
+              <Tablet className="h-4 w-4" />
+              Faire de cet appareil le pupitre
+            </button>
+          </div>
+        </div>
       </div>
+
+      {drive.configured && (
+        <div className="grid grid-cols-1 gap-6">
+        {/* Google Drive Sync Card */}
+        <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
+              <Cloud className="h-4 w-4" />
+              Facultatif
+            </div>
+            {drive.meta.connected && DRIVE_STATUS_LABEL[drive.status] && (
+              <span
+                className={`text-xs font-medium ${
+                  drive.status === 'synced'
+                    ? 'text-[#15803D]'
+                    : drive.status === 'error'
+                      ? 'text-[#B91C1C]'
+                      : 'text-[#57534E]'
+                }`}
+              >
+                {DRIVE_STATUS_LABEL[drive.status]}
+              </span>
+            )}
+          </div>
+
+          <h2 className="mt-1.5 font-display text-lg font-semibold text-[#1C1917]">
+            {drive.meta.connected ? 'Copie automatique sur Google Drive' : 'Retrouver vos données sur tous vos appareils'}
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-[#57534E]">
+            Avec votre compte Google, vos progrès, vos partitions et vos cours sont copiés
+            automatiquement dans votre Google Drive et retrouvés sur votre téléphone comme sur
+            votre tablette. L’Archet ne voit aucun autre fichier de votre Drive.
+          </p>
+
+          {drive.meta.connected ? (
+            <div className="mt-4 space-y-3">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3">
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-[#1C1917]">
+                    {drive.meta.accountName ?? 'Compte Google relié'}
+                  </div>
+                  <div className="truncate text-xs text-[#57534E]">
+                    {drive.meta.accountEmail ?? ''}
+                    {drive.meta.lastSyncIso
+                      ? `${drive.meta.accountEmail ? ' · ' : ''}Dernière copie : ${new Date(drive.meta.lastSyncIso).toLocaleString('fr-FR')}`
+                      : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDisconnectDrive}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Déconnecter
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={driveBusy || drive.status === 'syncing'}
+                onClick={handleSyncNow}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 text-[#9A3412] ${
+                    driveBusy || drive.status === 'syncing' ? 'animate-spin' : ''
+                  }`}
+                />
+                {drive.status === 'needs_auth' ? 'Se reconnecter' : 'Copier maintenant'}
+              </button>
+              {drive.status === 'needs_auth' && (
+                <p className="text-[11px] text-[#57534E]">
+                  Par sécurité, Google demande de se reconnecter de temps en temps. Vos changements
+                  sont gardés sur cet appareil en attendant.
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="mt-4">
+              <button
+                type="button"
+                disabled={driveBusy}
+                onClick={handleConnectDrive}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[#9A3412] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
+              >
+                {driveBusy ? (
+                  <>
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                    Connexion en cours…
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="h-4 w-4" />
+                    Se connecter avec Google
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {drive.error && drive.meta.connected && (
+            <p className="mt-2.5 text-xs font-medium text-[#B91C1C]">{drive.error}</p>
+          )}
+        </div>
+        </div>
+      )}
+
+      {/* Installation sur l’écran d’accueil */}
+        {/* PWA Card */}
+        <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
+            <HardDrive className="h-4 w-4" />
+            Accès rapide
+          </div>
+          <h2 className="mt-1.5 font-display text-lg font-semibold text-[#1C1917]">
+            Ajouter L’Archet à l’écran d’accueil
+          </h2>
+          <p className="mt-1.5 text-sm leading-relaxed text-[#57534E]">
+            L’Archet s’ouvre alors comme une application, en plein écran, et fonctionne même sans
+            connexion Internet (accordeur, métronome, exercices et partitions).
+          </p>
+          <div className="mt-4">
+            <PWAInstallButton showFallbackHint />
+          </div>
+        </div>
+
+      {/* Réglages avancés : repliés par défaut */}
+      <details className="group rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
+        <summary className="flex min-h-[40px] cursor-pointer select-none items-center justify-between gap-2">
+          <span>
+            <span className="block font-display text-lg font-semibold text-[#1C1917]">
+              Réglages avancés
+            </span>
+            <span className="block text-xs text-[#57534E]">
+              Justesse des notes et défilement de la partition. Les valeurs par défaut conviennent
+              à la plupart des élèves.
+            </span>
+          </span>
+          <ChevronDown className="h-5 w-5 shrink-0 text-[#9A3412] transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0]/50 p-4">
+          <h2 className="font-display text-lg font-semibold text-[#1C1917]">
+            Justesse des notes
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-[#57534E]">
+            « Comme le piano » convient si vous jouez avec un piano. « Comme un violoniste » est
+            la justesse des cordes : dièses un peu plus hauts, bémols un peu plus bas.
+          </p>
+          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {(
+              [
+                {
+                  id: 'equal' as IntonationMode,
+                  title: 'Comme le piano',
+                  desc: 'Tempérament égal (par défaut)',
+                },
+                {
+                  id: 'expressive' as IntonationMode,
+                  title: 'Comme un violoniste',
+                  desc: 'Justesse expressive, quintes pures',
+                },
+              ] as const
+            ).map((opt) => {
+              const selected = activeIntonation === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({intonationMode: opt.id})}
+                  className={`flex min-h-[48px] flex-col justify-between rounded-xl border p-3.5 text-left transition-colors ${
+                    selected
+                      ? 'border-[#9A3412] bg-[#9A3412]/8'
+                      : 'border-[#E4DBCD] bg-[#F9F6F0] hover:bg-[#F2ECE1]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-[#1C1917]">{opt.title}</span>
+                    {selected && <CheckCircle2 className="h-4 w-4 shrink-0 text-[#9A3412]" />}
+                  </div>
+                  <span className="mt-1 text-[11px] text-[#57534E]">{opt.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0]/50 p-4">
+          <h2 className="font-display text-lg font-semibold text-[#1C1917]">
+            Défilement de la partition
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-[#57534E]">
+            Comment le curseur avance pendant que vous jouez. Vous pouvez aussi le changer pendant
+            l’exercice.
+          </p>
+          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {(
+              [
+                {
+                  id: 'metronome' as PracticePlayMode,
+                  title: 'Métronome',
+                  desc: 'Avance au tempo, sans attendre',
+                },
+                {
+                  id: 'wait' as PracticePlayMode,
+                  title: 'Attente',
+                  desc: 'Attend que chaque note soit juste',
+                },
+                {
+                  id: 'flexible' as PracticePlayMode,
+                  title: 'Souple',
+                  desc: 'Suit votre rythme, même libre',
+                },
+              ] as const
+            ).map((opt) => {
+              const selected = activePlayMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({defaultPlayMode: opt.id})}
+                  className={`flex min-h-[48px] flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
+                    selected
+                      ? 'border-[#9A3412] bg-[#9A3412]/8'
+                      : 'border-[#E4DBCD] bg-[#F9F6F0] hover:bg-[#F2ECE1]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-sm font-semibold text-[#1C1917]">{opt.title}</span>
+                    {selected && <CheckCircle2 className="h-4 w-4 shrink-0 text-[#9A3412]" />}
+                  </div>
+                  <span className="mt-1 text-[11px] text-[#57534E]">{opt.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        </div>
+      </details>
     </div>
   );
 };

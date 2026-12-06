@@ -16,16 +16,9 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let readable = error?.message || 'Une erreur inattendue est survenue.';
-    try {
-      const parsed = JSON.parse(readable) as {error?: string; operationType?: string; path?: string};
-      if (parsed && typeof parsed.error === 'string') {
-        readable = `Synchronisation Cloud interrompue (${parsed.operationType ?? 'accès'}) : ${parsed.error}`;
-      }
-    } catch {
-      // Plain error message
-    }
-    return {hasError: true, message: readable};
+    // Le détail technique reste disponible (replié) pour un signalement ; l’utilisateur
+    // voit d’abord un message simple.
+    return {hasError: true, message: error?.message || ''};
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
@@ -39,14 +32,22 @@ export class ErrorBoundary extends React.Component<
           <div className="w-full max-w-md rounded-2xl border border-[#E4DBCD] bg-white p-6">
             <div className="flex items-center gap-2 text-sm font-semibold text-[#B91C1C]">
               <AlertTriangle className="h-5 w-5" />
-              Interruption détectée
+              Petit problème
             </div>
             <h1 className="mt-2 font-display text-xl font-semibold text-[#1C1917]">
-              L’Archet a rencontré un problème
+              L’Archet doit redémarrer
             </h1>
-            <p className="mt-2 text-xs leading-relaxed text-[#57534E] break-words">
-              {this.state.message}
+            <p className="mt-2 text-sm leading-relaxed text-[#57534E]">
+              Quelque chose s’est mal passé. Vos données sont enregistrées sur cet appareil et ne
+              sont pas perdues. Touchez le bouton ci-dessous pour recharger l’application ; si le
+              problème revient, vérifiez votre connexion Internet.
             </p>
+            {this.state.message && (
+              <details className="mt-3 text-[11px] text-[#78716C]">
+                <summary className="cursor-pointer select-none">Détail technique</summary>
+                <p className="mt-1 break-words font-mono">{this.state.message}</p>
+              </details>
+            )}
             <button
               type="button"
               onClick={() => window.location.reload()}

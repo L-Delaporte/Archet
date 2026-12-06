@@ -1,6 +1,9 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {
   GEMINI_KEY_STORAGE_KEY,
+  getActiveGeminiApiKey,
+  isGeminiEnabled,
+  setGeminiEnabled,
   getGeminiApiKey,
   hasGeminiApiKey,
   looksLikeGeminiApiKey,
@@ -72,5 +75,22 @@ describe('affichage et forme de la clé', () => {
   it('reconnaît la forme d’une clé Google', () => {
     expect(looksLikeGeminiApiKey('AIzaSyA1234567890abcdefghijklmnopqrstu')).toBe(true);
     expect(looksLikeGeminiApiKey('sk-1234')).toBe(false);
+  });
+});
+
+describe('interrupteur de l’IA', () => {
+  beforeEach(() => vi.stubGlobal('localStorage', memoryStorage()));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('est activé par défaut et coupe la clé active sans l’effacer', () => {
+    const key = 'AIza' + 'x'.repeat(35);
+    setGeminiApiKey(key);
+    expect(isGeminiEnabled()).toBe(true);
+    expect(getActiveGeminiApiKey()).toBe(key);
+    setGeminiEnabled(false);
+    expect(getActiveGeminiApiKey()).toBe('');
+    expect(getGeminiApiKey()).toBe(key);
+    setGeminiEnabled(true);
+    expect(getActiveGeminiApiKey()).toBe(key);
   });
 });

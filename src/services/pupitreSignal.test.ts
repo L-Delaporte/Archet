@@ -125,13 +125,13 @@ describe('encodage compact du SDP', () => {
   });
 
   it('refuse un SDP sans empreinte DTLS', () => {
-    expect(() => sdpToCompact('offer', CHROME_OFFER.replace(/a=fingerprint.*\r\n/, ''))).toThrow(/incomplète/);
+    expect(() => sdpToCompact('offer', CHROME_OFFER.replace(/a=fingerprint.*\r\n/, ''))).toThrow(/navigateur ne permet pas/);
   });
 
   it('refuse un code tronqué ou corrompu', () => {
     const code = encodeSignal(sdpToCompact('offer', CHROME_OFFER));
     expect(() => decodeSignal(code.slice(0, 20))).toThrow();
-    expect(() => decodeSignal('pas un code !')).toThrow(/illisible/);
+    expect(() => decodeSignal('pas un code !')).toThrow(/lu en entier/);
   });
 });
 

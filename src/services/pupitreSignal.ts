@@ -84,18 +84,18 @@ export function sdpToCompact(type: SignalType, sdp: string): CompactSignal {
   const setup = (sdpAttr(sdp, 'setup') ?? (type === 'offer' ? 'actpass' : 'active')) as DtlsSetup;
   const mid = sdpAttr(sdp, 'mid') ?? '0';
   if (!ufrag || !pwd || !fp) {
-    throw new Error('Description WebRTC incomplète (ICE ou empreinte DTLS manquante).');
+    throw new Error('Ce navigateur ne permet pas la liaison avec la tablette. Essayez avec Chrome ou Safari à jour.');
   }
   const [algo, hex] = fp.split(/\s+/);
   if (algo.toLowerCase() !== 'sha-256' || !hex) {
-    throw new Error(`Empreinte DTLS non prise en charge : ${algo}`);
+    throw new Error('Ce navigateur ne permet pas la liaison avec la tablette. Essayez avec Chrome ou Safari à jour.');
   }
   const fingerprint = new Uint8Array(hex.split(':').map((h) => parseInt(h, 16)));
   if (fingerprint.length !== 32 || fingerprint.some((b) => Number.isNaN(b))) {
-    throw new Error('Empreinte DTLS invalide.');
+    throw new Error('Ce navigateur ne permet pas la liaison avec la tablette. Essayez avec Chrome ou Safari à jour.');
   }
   if (!SETUPS.includes(setup)) {
-    throw new Error(`Rôle DTLS inattendu : ${setup}`);
+    throw new Error('Ce navigateur ne permet pas la liaison avec la tablette. Essayez avec Chrome ou Safari à jour.');
   }
   return {type, ufrag, pwd, fingerprint, setup, mid, candidates: parseHostCandidates(sdp)};
 }
@@ -137,7 +137,7 @@ export function compactToSdp(signal: CompactSignal): string {
 
 function pushString(bytes: number[], value: string) {
   const enc = new TextEncoder().encode(value);
-  if (enc.length > 255) throw new Error('Champ de signalisation trop long.');
+  if (enc.length > 255) throw new Error('Liaison impossible avec ce réseau. Recommencez, ou essayez un autre Wi-Fi.');
   bytes.push(enc.length, ...enc);
 }
 
@@ -175,7 +175,7 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 function fromBase64Url(text: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]+$/.test(text)) throw new Error('Code de jumelage illisible.');
+  if (!/^[A-Za-z0-9_-]+$/.test(text)) throw new Error('Le code n’a pas été lu en entier. Rapprochez l’appareil photo et scannez de nouveau.');
   const b64 = text.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((text.length + 3) % 4);
   const bin = atob(b64);
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
@@ -214,7 +214,7 @@ export function decodeSignal(text: string): CompactSignal {
   const b = fromBase64Url(text.trim());
   let i = 0;
   const need = (n: number) => {
-    if (i + n > b.length) throw new Error('Code de jumelage tronqué.');
+    if (i + n > b.length) throw new Error('Le code n’a pas été lu en entier. Rapprochez l’appareil photo et scannez de nouveau.');
   };
   const readString = () => {
     need(1);
@@ -232,7 +232,7 @@ export function decodeSignal(text: string): CompactSignal {
   }
   const type: SignalType = (head >> 2) & 1 ? 'answer' : 'offer';
   const setup = SETUPS[head & 3];
-  if (!setup) throw new Error('Code de jumelage invalide.');
+  if (!setup) throw new Error('Le code n’a pas été lu en entier. Rapprochez l’appareil photo et scannez de nouveau.');
   const ufrag = readString();
   const pwd = readString();
   const mid = readString();
@@ -262,14 +262,14 @@ export function decodeSignal(text: string): CompactSignal {
     } else if (kind === KIND_NAME) {
       address = readString();
     } else {
-      throw new Error('Code de jumelage invalide.');
+      throw new Error('Le code n’a pas été lu en entier. Rapprochez l’appareil photo et scannez de nouveau.');
     }
     need(2);
     const port = (b[i] << 8) | b[i + 1];
     i += 2;
     candidates.push({address, port});
   }
-  if (i !== b.length) throw new Error('Code de jumelage invalide.');
+  if (i !== b.length) throw new Error('Le code n’a pas été lu en entier. Rapprochez l’appareil photo et scannez de nouveau.');
   return {type, ufrag, pwd, fingerprint, setup, mid, candidates};
 }
 
@@ -308,7 +308,7 @@ export function parseScannedSignal(scanned: string, expected: SignalType): Compa
     );
   }
   if (signal.candidates.length === 0) {
-    throw new Error('Aucune adresse réseau locale dans ce code : vérifiez que l’appareil est connecté au Wi-Fi.');
+    throw new Error('L’autre appareil ne semble pas connecté au Wi-Fi. Reliez le téléphone et la tablette au même Wi-Fi, puis recommencez.');
   }
   return signal;
 }
