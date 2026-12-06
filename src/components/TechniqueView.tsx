@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {Suspense, useEffect, useMemo, useState} from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -30,8 +30,14 @@ import {
 import type {ScorePiece, SkillPillar, WorkPoint} from '../types';
 import {GlossaryList, GlossaryText} from './GlossaryText';
 import {Modal} from './Modal';
-import {EarTrainer} from './EarTrainer';
-import {NoteReadingGame} from './NoteReadingGame';
+import {lazyWithReload} from '../services/lazyWithReload';
+
+// Ouverts rarement : chargés à la demande.
+const EarTrainer = lazyWithReload(() => import('./EarTrainer').then((m) => ({default: m.EarTrainer})));
+const NoteReadingGame = lazyWithReload(() =>
+  import('./NoteReadingGame').then((m) => ({default: m.NoteReadingGame})),
+);
+const loading = <p className="text-sm text-[#57534E]">Chargement…</p>;
 
 interface TechniqueViewProps {
   completedExercises: string[];
@@ -700,7 +706,9 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
       {dialog === 'oreille' && (
         <Modal title="Plus haut ou plus bas ?" onClose={() => setDialog(null)}>
           <div className="mt-3">
-            <EarTrainer referenceA4Hz={referenceA4Hz} />
+            <Suspense fallback={loading}>
+              <EarTrainer referenceA4Hz={referenceA4Hz} />
+            </Suspense>
           </div>
         </Modal>
       )}
@@ -708,7 +716,9 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
       {dialog === 'lecture' && (
         <Modal title="Lire les notes" onClose={() => setDialog(null)}>
           <div className="mt-3">
-            <NoteReadingGame referenceA4Hz={referenceA4Hz} calibratedMfDb={calibratedMfDb} />
+            <Suspense fallback={loading}>
+              <NoteReadingGame referenceA4Hz={referenceA4Hz} calibratedMfDb={calibratedMfDb} />
+            </Suspense>
           </div>
         </Modal>
       )}

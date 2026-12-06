@@ -22,8 +22,8 @@ import {computeTargetCentsError, midiToFrenchLabel, type LiveAudioFrame} from '.
 export const MAUVAISE_NOTE_CENTS = 65;
 
 /** Seuils de nuance, en dB par rapport au mf calibré. */
-const PIANO_MAX_DB = -4;
-const FORTE_MIN_DB = 4;
+export const PIANO_MAX_DB = -4;
+export const FORTE_MIN_DB = 4;
 
 export interface NoteMetricsContext {
   toleranceCents: number;

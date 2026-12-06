@@ -174,6 +174,11 @@ export const PrivacySection: React.FC<PrivacySectionProps> = ({
               Tout ce que L’Archet garde sur cet appareil sera effacé : progrès, partitions, cours et
               leurs enregistrements, corbeille, réglages et clé de l’IA. Cela ne peut pas être annulé.
             </p>
+            <p className="mt-2 text-xs leading-relaxed text-[#57534E]">
+              Attention : la copie de sauvegarde garde vos progrès, partitions, comptes rendus et
+              réglages, mais <strong>pas</strong> les enregistrements audio des cours, les images des
+              partitions ni la corbeille. Écoutez ou téléchargez d’abord ce que vous voulez garder.
+            </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"

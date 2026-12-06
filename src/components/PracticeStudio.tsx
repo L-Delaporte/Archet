@@ -39,7 +39,7 @@ import {
   violinSynth,
 } from '../services/audioEngine';
 import {evaluatePhraseLocallyOffline, checkPhraseAgainstProfile} from '../services/offlineEvaluator';
-import {buildPhraseTelemetry, computeNoteMetrics} from '../services/phraseMetrics';
+import {buildPhraseTelemetry, computeNoteMetrics, FORTE_MIN_DB, PIANO_MAX_DB} from '../services/phraseMetrics';
 import {choosePhrasePriorities} from '../services/phrasePriorities';
 import {
   breakStore,
@@ -75,6 +75,21 @@ import type {
 } from '../types';
 import {EngravedScore} from './EngravedScore';
 import {quarterBeatsPerMeasure} from '../services/notation';
+
+/** Écart de justesse en direct, en mots simples. */
+function describeLiveCents(cents: number, tolerance: number): string {
+  const abs = Math.abs(cents);
+  if (abs <= tolerance * 0.6) return 'Juste';
+  const dir = cents > 0 ? 'haut' : 'bas';
+  return abs > tolerance * 1.7 ? `Trop ${dir}` : `Un peu ${dir}`;
+}
+
+/** Volume en direct comparé au niveau sonore réglé (mf), mêmes seuils que le bilan. */
+function describeLiveVolume(relativeDb: number): string {
+  if (relativeDb <= PIANO_MAX_DB) return 'Doux (p)';
+  if (relativeDb >= FORTE_MIN_DB) return 'Fort (f)';
+  return 'Moyen (mf)';
+}
 
 interface PracticeStudioProps {
   piece: ScorePiece;
@@ -177,6 +192,12 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
   // Student's own recorded phrase take for side-by-side ear comparison
   const [takeAudioUrl, setTakeAudioUrl] = useState<string | null>(null);
+  // L'enregistrement de la prise est libéré en quittant le studio.
+  const takeAudioUrlRef = useRef<string | null>(null);
+  takeAudioUrlRef.current = takeAudioUrl;
+  useEffect(() => () => {
+    if (takeAudioUrlRef.current) URL.revokeObjectURL(takeAudioUrlRef.current);
+  }, []);
   const [isPlayingTake, setIsPlayingTake] = useState(false);
   const takeAudioElRef = useRef<HTMLAudioElement | null>(null);
 
@@ -1420,19 +1441,21 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         </div>
                       </div>
                       <div className="rounded-xl bg-[#F9F6F0] p-2.5">
-                        <div className="text-xs text-[#57534E]">Écart</div>
-                        <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
-                          {liveFrame?.frequency
-                            ? `${liveFrame.cents > 0 ? '+' : ''}${liveFrame.cents} c`
-                            : '—'}
+                        <div className="text-xs text-[#57534E]">Justesse</div>
+                        <div className="mt-0.5 text-base font-semibold text-[#1C1917]">
+                          {liveFrame?.frequency ? describeLiveCents(liveFrame.cents, profile.centsTolerance) : '—'}
                         </div>
+                        {liveFrame?.frequency ? (
+                          <div className="font-mono text-[11px] text-[#78716C] tabular-nums" title="En cents : centièmes de demi-ton">
+                            {liveFrame.cents > 0 ? '+' : ''}
+                            {liveFrame.cents} cents
+                          </div>
+                        ) : null}
                       </div>
                       <div className="rounded-xl bg-[#F9F6F0] p-2.5">
-                        <div className="text-xs text-[#57534E]">Nuance (vs mf)</div>
-                        <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
-                          {liveFrame
-                            ? `${liveFrame.relativeDb > 0 ? '+' : ''}${liveFrame.relativeDb} dB`
-                            : '—'}
+                        <div className="text-xs text-[#57534E]">Volume</div>
+                        <div className="mt-0.5 text-base font-semibold text-[#1C1917]">
+                          {liveFrame ? describeLiveVolume(liveFrame.relativeDb) : '—'}
                         </div>
                       </div>
                     </div>
@@ -1458,11 +1481,21 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           )}
 
           {errorMsg && (
-            <div className="rounded-2xl border border-[#B91C1C]/30 bg-[#B91C1C]/5 p-4 text-sm text-[#B91C1C]">
+            <div role="alert" className="rounded-2xl border border-[#B91C1C]/30 bg-[#B91C1C]/5 p-4 text-sm text-[#B91C1C]">
               {errorMsg}
             </div>
           )}
 
+          {/* Annonce pour les lecteurs d'écran : la zone existe toujours, seul son texte change. */}
+          <p className="sr-only" aria-live="polite">
+            {phase === 'evaluating'
+              ? 'Analyse de la prise en cours.'
+              : phase === 'results' && evaluation
+                ? askSelfAssessment
+                  ? 'Prise terminée. Avant le bilan : quelle mesure était la moins juste ?'
+                  : `Bilan prêt. ${focus?.priorities[0]?.title ?? focus?.strength ?? ''}`
+                : ''}
+          </p>
           {phase === 'results' && evaluation && (
             <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
               {/* Auto-chain banner when smart loop passes required consecutive times */}
@@ -1894,6 +1927,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     key={mode.id}
                     type="button"
                     disabled={phase === 'listening' || phase === 'countdown'}
+                    aria-pressed={playMode === mode.id}
                     onClick={() => setPlayMode(mode.id)}
                     className={`min-h-[34px] rounded-lg px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                       playMode === mode.id
@@ -2022,6 +2056,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             <div className="mt-5 space-y-2.5 border-t border-[#E4DBCD] pt-4">
               <button
                 type="button"
+                aria-pressed={droneActive}
                 onClick={() => setDroneActive((d) => !d)}
                 className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
                   droneActive
@@ -2038,6 +2073,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
               <button
                 type="button"
+                aria-pressed={settings.metronomeEnabled}
                 onClick={() =>
                   onUpdateSettings({metronomeEnabled: !settings.metronomeEnabled})
                 }
@@ -2055,6 +2091,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
               <button
                 type="button"
+                aria-pressed={settings.pureListeningMode}
                 onClick={() =>
                   onUpdateSettings({pureListeningMode: !settings.pureListeningMode})
                 }

@@ -1,37 +1,84 @@
-import React, {useEffect} from 'react';
+import React, {useEffect, useId, useRef} from 'react';
 import {X} from 'lucide-react';
 
-/** Fenêtre par-dessus la page, fermée par la croix, Échap ou un toucher à côté. */
+/** Fenêtres ouvertes, la plus récente en dernier : Échap ne ferme que celle du dessus. */
+const openStack: string[] = [];
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Fenêtre par-dessus la page, fermée par la croix, Échap ou un toucher à côté.
+ * Le focus entre dans la fenêtre, y reste avec Tab, puis revient là où il était.
+ */
 export const Modal: React.FC<{
   title: string;
   onClose: () => void;
   children: React.ReactNode;
   wide?: boolean;
 }> = ({title, onClose, children, wide = false}) => {
+  const id = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
+    openStack.push(id);
+    const previous = document.activeElement as HTMLElement | null;
+    panelRef.current?.focus();
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (openStack[openStack.length - 1] !== id) return;
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !panelRef.current) return;
+      const items = Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || active === panelRef.current)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      const idx = openStack.lastIndexOf(id);
+      if (idx >= 0) openStack.splice(idx, 1);
+      // Rendre le focus à l'élément qui a ouvert la fenêtre, s'il est encore là.
+      if (previous && document.contains(previous)) previous.focus();
+    };
+  }, [id]);
 
+  const titleId = `${id}-titre`;
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-[#1C1917]/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
       onClick={onClose}
     >
       <div
-        className={`max-h-[92vh] w-full overflow-y-auto rounded-t-2xl border border-[#E4DBCD] bg-[#F9F6F0] p-5 sm:rounded-2xl sm:p-6 ${
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className={`max-h-[92vh] w-full overflow-y-auto rounded-t-2xl border border-[#E4DBCD] bg-[#F9F6F0] p-5 outline-none sm:rounded-2xl sm:p-6 ${
           wide ? 'sm:max-w-3xl' : 'sm:max-w-lg'
         }`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
-          <h2 className="font-display text-xl font-semibold text-[#1C1917]">{title}</h2>
+          <h2 id={titleId} className="font-display text-xl font-semibold text-[#1C1917]">
+            {title}
+          </h2>
           <button
             type="button"
             onClick={onClose}

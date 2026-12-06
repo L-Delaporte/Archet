@@ -132,6 +132,12 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
 
   // Integrated lesson audio replay URL & element ref (loaded on demand from IndexedDB)
   const [activeAudioUrl, setActiveAudioUrl] = useState<string | null>(null);
+  // L'audio chargé en mémoire est libéré en quittant l'écran des cours.
+  const activeAudioUrlRef = useRef<string | null>(null);
+  activeAudioUrlRef.current = activeAudioUrl;
+  useEffect(() => () => {
+    if (activeAudioUrlRef.current) URL.revokeObjectURL(activeAudioUrlRef.current);
+  }, []);
   const [activeAudioLessonId, setActiveAudioLessonId] = useState<string | null>(null);
   const lessonAudioElRef = useRef<HTMLAudioElement | null>(null);
 

@@ -300,11 +300,11 @@ export default function App() {
     scheduleDriveSync();
   };
 
-  /** Affiche le bandeau « Annuler » pendant 7 s. */
+  /** Affiche le bandeau « Annuler » pendant 12 s (7 s laissaient trop peu de temps pour réagir). */
   const showUndo = (message: string, onUndo: () => void) => {
     if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
     setUndoToast({message, onUndo});
-    undoTimerRef.current = window.setTimeout(() => setUndoToast(null), 7000);
+    undoTimerRef.current = window.setTimeout(() => setUndoToast(null), 12_000);
   };
 
   const handleDeletePiece = (id: string) => {
@@ -530,8 +530,10 @@ export default function App() {
   useEffect(() => {
     window.history.replaceState({larchet: true, tab: 'pupitre', studio: false}, '');
     const onPop = (e: PopStateEvent) => {
-      const st = e.state as {larchet?: boolean; tab?: AppTab; studio?: boolean} | null;
+      const st = e.state as {larchet?: boolean; tab?: AppTab; studio?: boolean; tablette?: boolean} | null;
       setHomeDialog(null);
+      // Retour depuis le mode tablette : on quitte ce mode au lieu de quitter l'app.
+      if (!st?.tablette) setTabletPupitreOpen(false);
       if (!st?.larchet) {
         setActivePiece(null);
         setActiveTab('pupitre');
@@ -549,6 +551,14 @@ export default function App() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  // Le mode tablette est une étape de l'historique : le bouton Retour d'Android le referme.
+  useEffect(() => {
+    const st = window.history.state as {tablette?: boolean} | null;
+    if (tabletPupitreOpen && !st?.tablette) {
+      window.history.pushState({...(st ?? {}), larchet: true, tablette: true}, '');
+    }
+  }, [tabletPupitreOpen]);
 
   const leaveStudio = () => {
     const st = window.history.state as {studio?: boolean} | null;
@@ -606,8 +616,10 @@ export default function App() {
         <TabletPupitreView
           initialOffer={tabletPupitreCode}
           onExit={() => {
-            setTabletPupitreOpen(false);
             setTabletPupitreCode('');
+            const st = window.history.state as {tablette?: boolean} | null;
+            if (st?.tablette) window.history.back();
+            else setTabletPupitreOpen(false);
           }}
         />
       </Suspense>
@@ -636,6 +648,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => navigateTab(item.id)}
                   className={`border-b-2 py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                     active
@@ -1164,6 +1177,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => navigateTab(item.id)}
                 className={`flex min-h-[48px] flex-col items-center justify-center transition-colors ${
                   active ? 'text-[#9A3412]' : 'text-[#57534E]'

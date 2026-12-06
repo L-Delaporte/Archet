@@ -214,6 +214,10 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
       ) {
         return;
       }
+      // Espace / Entrée sur un bouton : c'est ce bouton qu'on active, pas la pédale.
+      if ((e.code === 'Space' || e.key === 'Enter') && target && (target.tagName === 'BUTTON' || target.tagName === 'A')) {
+        return;
+      }
 
       if (e.code === 'Space' || e.key === 'Enter') {
         e.preventDefault();
