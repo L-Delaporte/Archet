@@ -7,11 +7,11 @@ name: GitHub Pages
 on:
   push:
     branches: [main]
-  # Lancé depuis main (base de la PR) : rafraîchit les aperçus quand une PR
-  # visant main est ouverte, mise à jour ou fermée.
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, closed]
+  # Rafraîchit les aperçus quand une PR est ouverte, mise à jour ou fermée :
+  # pr-apercu.yml sert de signal, et ce workflow tourne alors depuis main.
+  workflow_run:
+    workflows: ["Aperçu de PR"]
+    types: [completed]
   # Bouton « Run workflow » de l'onglet Actions, utile pour les PR empilées
   # qui ne visent pas encore main.
   workflow_dispatch:
