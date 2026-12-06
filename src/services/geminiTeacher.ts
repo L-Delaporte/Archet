@@ -36,7 +36,7 @@ export function createGeminiClients(apiKey: string): GeminiClients {
   const key = apiKey.trim();
   if (!key) {
     throw new GeminiError(
-      'Aucune clé API Gemini configurée. Ajoutez votre clé dans Réglages > Intelligence artificielle.',
+      'L’aide de l’IA n’est pas activée. Vous pouvez l’activer dans Réglages, rubrique « Aide de l’intelligence artificielle ».',
     );
   }
   const ai = new GoogleGenAI({apiKey: key});
@@ -50,15 +50,15 @@ export function describeGeminiFailure(err: unknown): string {
   if (err instanceof GeminiError) return err.message;
   const raw = err instanceof Error ? err.message : String(err ?? '');
   if (/API[_ ]?KEY[_ ]?INVALID|API key not valid|PERMISSION_DENIED|\b(401|403)\b/i.test(raw)) {
-    return 'Clé API Gemini refusée par Google. Vérifiez-la dans Réglages > Intelligence artificielle.';
+    return 'Google a refusé la clé : elle est peut-être incomplète ou a été supprimée. Recopiez-la dans Réglages, rubrique « Aide de l’intelligence artificielle ».';
   }
   if (/RESOURCE_EXHAUSTED|quota|\b429\b/i.test(raw)) {
-    return 'Quota Gemini atteint pour votre clé. Réessayez plus tard ou vérifiez votre offre dans Google AI Studio.';
+    return 'Quota gratuit de l’IA atteint pour aujourd’hui. Réessayez plus tard ; en attendant, l’app continue sans IA.';
   }
   if (/Failed to fetch|NetworkError|network/i.test(raw)) {
-    return 'Impossible de joindre Gemini (réseau indisponible).';
+    return 'Pas de connexion Internet : l’IA n’est pas joignable pour le moment (problème de réseau).';
   }
-  return raw || 'Erreur inattendue lors de l’appel à Gemini.';
+  return 'L’IA n’a pas pu répondre. Réessayez dans un instant.';
 }
 
 const ACTION_LABELS: Record<TeacherNextAction, string> = {
@@ -353,7 +353,7 @@ export async function evaluatePhraseWithGemini(
   const answers = decisionRes.answers;
   if (!answers) {
     throw new GeminiError(
-      'Le moteur d’évaluation Gemini Decision 1 n’a retourné aucune réponse.',
+      'L’IA n’a pas renvoyé de réponse. Réessayez dans un instant.',
     );
   }
 
@@ -376,7 +376,7 @@ export async function evaluatePhraseWithGemini(
     artAns?.type !== 'noul' ||
     actionAns?.type !== 'choice'
   ) {
-    throw new GeminiError('Structure de décision incomplète retournée par Gemini Decision 1.');
+    throw new GeminiError('La réponse de l’IA était incomplète. Réessayez dans un instant.');
   }
 
   const shouldLoop = loopAns.noul >= 0.5;
@@ -475,7 +475,7 @@ export async function analyzeLessonWithGemini(
 
   if (!audioBase64 && (!rawNotes || typeof rawNotes !== 'string' || !rawNotes.trim())) {
     throw new GeminiError(
-      'Fournissez un enregistrement audio ou des notes de cours pour générer le compte rendu.',
+      'Enregistrez le cours ou écrivez quelques notes pour obtenir le compte rendu.',
     );
   }
 
@@ -509,7 +509,7 @@ export async function analyzeLessonWithGemini(
 
   if (!transcript) {
     throw new GeminiError(
-      'Impossible d’extraire du texte audible de l’enregistrement. Vérifiez le micro ou ajoutez quelques notes de cours.',
+      'Aucune parole n’a été comprise dans l’enregistrement. Vérifiez que le micro capte bien, ou écrivez quelques notes du cours.',
     );
   }
 
@@ -670,7 +670,7 @@ export async function analyzeLessonWithGemini(
     const dAnswers = decisionRes.answers;
     if (!dAnswers) {
       throw new GeminiError(
-        'Gemini Decision 1 n’a pas pu classer les points à retravailler du cours.',
+        'L’IA n’a pas réussi à trier les points à retravailler. Réessayez dans un instant.',
       );
     }
 

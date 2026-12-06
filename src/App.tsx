@@ -1,10 +1,11 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRight,
+  X,
   BookOpen,
   CheckCircle2,
   Circle,
-  Compass,
+  House,
   Mic,
   Music,
   Play,
@@ -48,6 +49,7 @@ import type {
   ScorePiece,
   WorkPoint,
 } from './types';
+import {kvGet, kvSet} from './services/localDb';
 import {DiapasonControl} from './components/DiapasonControl';
 import {LessonsView} from './components/LessonsView';
 import {OfflineIndicator, PWAInstallButton} from './components/PWAInstall';
@@ -62,6 +64,9 @@ export type DriveSyncStatus = 'idle' | 'needs_auth' | 'syncing' | 'synced' | 'of
 
 type AppTab = 'pupitre' | 'technique' | 'repertoire' | 'cours' | 'reglages';
 
+/** Carte de bienvenue du premier lancement, masquée une fois fermée (sur cet appareil). */
+const WELCOME_DISMISSED_KEY = 'larchet_v1_welcome_dismissed';
+
 const HERO_IMAGE_PATH = `${import.meta.env.BASE_URL}src/assets/images/luthier_violin_hero_1796549061062.jpg`;
 
 export default function App() {
@@ -69,6 +74,9 @@ export default function App() {
   const [activePiece, setActivePiece] = useState<ScorePiece | null>(null);
   const [activeLoopMeasure, setActiveLoopMeasure] = useState<number | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [welcomeDismissed, setWelcomeDismissed] = useState<boolean>(
+    () => kvGet<boolean>(WELCOME_DISMISSED_KEY) === true,
+  );
 
   // QR du téléphone lu par l'appareil photo de la tablette : ?pupitre=<offre WebRTC>.
   // L'offre ne sert qu'une fois : on la retire aussitôt de l'URL pour qu'un rechargement ne la rejoue pas.
@@ -359,7 +367,7 @@ export default function App() {
   };
 
   const navItems: Array<{id: AppTab; label: string; icon: React.ComponentType<{className?: string}>}> = [
-    {id: 'pupitre', label: 'Pupitre', icon: Compass},
+    {id: 'pupitre', label: 'Accueil', icon: House},
     {id: 'technique', label: 'Technique', icon: Music},
     {id: 'repertoire', label: 'Répertoire', icon: BookOpen},
     {id: 'cours', label: 'Cours', icon: Mic},
@@ -487,6 +495,54 @@ export default function App() {
         ) : (
           /* PUPITRE DU JOUR (Home Dashboard) */
           <div className="space-y-8">
+            {/* Bienvenue : premier lancement, tant que rien n'a été joué */}
+            {!welcomeDismissed && history.length === 0 && completedExercises.length === 0 && (
+              <section className="rounded-2xl border border-[#9A3412]/30 bg-[#9A3412]/5 p-5 sm:p-6">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-xl font-semibold text-[#1C1917]">
+                      Bienvenue dans L’Archet
+                    </h2>
+                    <p className="mt-1 text-sm text-[#57534E]">
+                      Pas de compte à créer : tout est prêt. Pour bien démarrer :
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      kvSet(WELCOME_DISMISSED_KEY, true);
+                      setWelcomeDismissed(true);
+                    }}
+                    aria-label="Fermer le message de bienvenue"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <ol className="mt-3 grid grid-cols-1 gap-3 text-sm text-[#1C1917] sm:grid-cols-3">
+                  <li className="rounded-xl border border-[#E4DBCD] bg-white p-3.5">
+                    <span className="font-semibold">1. Accordez votre violon.</span>{' '}
+                    <span className="text-[#57534E]">
+                      Touchez « Accorder mon violon » plus bas et autorisez le micro quand le
+                      navigateur le demande.
+                    </span>
+                  </li>
+                  <li className="rounded-xl border border-[#E4DBCD] bg-white p-3.5">
+                    <span className="font-semibold">2. Jouez le premier exercice.</span>{' '}
+                    <span className="text-[#57534E]">
+                      Touchez « Commencer » : ensuite, le même bouton vous emmène toujours à l’étape suivante.
+                    </span>
+                  </li>
+                  <li className="rounded-xl border border-[#E4DBCD] bg-white p-3.5">
+                    <span className="font-semibold">3. Écoutez le bilan.</span>{' '}
+                    <span className="text-[#57534E]">
+                      Après chaque phrase, L’Archet vous dit ce qui était juste et quoi travailler.
+                    </span>
+                  </li>
+                </ol>
+              </section>
+            )}
+
             {/* Editorial 2-Column Hero */}
             <section className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch">
               <div className="flex flex-col justify-between rounded-2xl border border-[#E4DBCD] bg-white p-6 sm:p-8 lg:col-span-7">
@@ -496,15 +552,15 @@ export default function App() {
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">La = {settings.referenceA4Hz} Hz</span>
                     <span aria-hidden="true">·</span>
-                    <span>Profil {profile.label}</span>
+                    <span>Niveau {profile.label}</span>
                   </div>
                   <h1 className="mt-3 font-display text-3xl font-semibold tracking-tight text-[#1C1917] sm:text-4xl text-balance">
                     Travaillez votre violon avec la précision d’un professeur.
                   </h1>
                   <p className="mt-3 max-w-xl text-sm leading-relaxed text-[#57534E] sm:text-base">
-                    Analyse audio 100 % locale de la justesse, des dynamiques et des coups d’archet,
-                    boucle lente automatique sur les mesures fragiles, conversion PDF sur l’appareil
-                    et comptes rendus de vos vrais cours.
+                    L’Archet écoute votre jeu et vous dit si vos notes sont justes, répète au ralenti
+                    les passages difficiles et vous guide pas à pas, du premier coup d’archet
+                    jusqu’aux morceaux.
                   </p>
                 </div>
 
@@ -517,7 +573,11 @@ export default function App() {
                     className="flex min-h-[48px] w-full min-w-0 items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12]"
                   >
                     <Play className="h-4 w-4 shrink-0" />
-                    <span className="truncate">Reprendre : {nextRecommendedPiece.title}</span>
+                    <span className="truncate">
+                      {history.length === 0 && completedExercises.length === 0 ? 'Commencer' : 'Reprendre'}
+                      {' : '}
+                      {nextRecommendedPiece.title}
+                    </span>
                   </button>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <button
@@ -534,7 +594,7 @@ export default function App() {
                       className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-white px-4 py-2.5 text-sm font-medium text-[#1C1917] transition-colors hover:bg-[#F2ECE1] whitespace-nowrap"
                     >
                       <Tablet className="h-4 w-4 shrink-0 text-[#9A3412]" />
-                      Mode Pupitre Tablette
+                      Tablette sur le pupitre
                     </button>
                     <PWAInstallButton className="w-full sm:col-span-2" />
                   </div>
@@ -569,11 +629,11 @@ export default function App() {
                 onClick={() => navigateTab('reglages')}
                 className="rounded-2xl border border-[#E4DBCD] bg-white p-4 text-left transition-colors hover:bg-[#F2ECE1]/40"
               >
-                <div className="text-xs text-[#57534E]">Diapason actif</div>
+                <div className="text-xs text-[#57534E]">Note de référence (La)</div>
                 <div className="mt-1 font-mono text-2xl font-semibold text-[#1C1917] tabular-nums">
                   {settings.referenceA4Hz} Hz
                 </div>
-                <div className="mt-0.5 text-[11px] text-[#9A3412]">Réglable au Hz près</div>
+                <div className="mt-0.5 text-[11px] text-[#9A3412]">Modifiable dans Réglages</div>
               </button>
 
               <button
@@ -581,7 +641,7 @@ export default function App() {
                 onClick={() => navigateTab('reglages')}
                 className="rounded-2xl border border-[#E4DBCD] bg-white p-4 text-left transition-colors hover:bg-[#F2ECE1]/40"
               >
-                <div className="text-xs text-[#57534E]">Exigence active</div>
+                <div className="text-xs text-[#57534E]">Niveau d’exigence</div>
                 <div className="mt-1 font-display text-xl font-semibold text-[#1C1917]">
                   {profile.shortLabel}
                 </div>
@@ -643,8 +703,9 @@ export default function App() {
 
                   {openDeskPoints.length === 0 ? (
                     <div className="mt-4 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-5 text-sm text-[#57534E]">
-                      Tous vos points de cours sont maîtrisés. Enregistrez votre prochaine séance
-                      pour mettre à jour votre programme.
+                      {lessons.length === 0
+                        ? 'Vous prenez des cours ? Enregistrez-les dans l’onglet Cours : les conseils de votre professeur apparaîtront ici.'
+                        : 'Tous vos points de cours sont maîtrisés. Enregistrez votre prochaine séance pour mettre à jour votre programme.'}
                     </div>
                   ) : (
                     <div className="mt-4 divide-y divide-[#E4DBCD]">

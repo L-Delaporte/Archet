@@ -148,7 +148,7 @@ describe('createGeminiClients', () => {
 
 describe('describeGeminiFailure', () => {
   it('traduit les erreurs courantes', () => {
-    expect(describeGeminiFailure(new Error('API key not valid. Please pass a valid API key.'))).toContain('refusée');
+    expect(describeGeminiFailure(new Error('API key not valid. Please pass a valid API key.'))).toContain('refusé la clé');
     expect(describeGeminiFailure(new Error('429 RESOURCE_EXHAUSTED'))).toContain('Quota');
     expect(describeGeminiFailure(new TypeError('Failed to fetch'))).toContain('réseau');
     expect(describeGeminiFailure(new GeminiError('Message clair'))).toBe('Message clair');

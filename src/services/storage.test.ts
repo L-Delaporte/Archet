@@ -144,8 +144,8 @@ describe('fichier de sauvegarde', () => {
   it('refuse un fichier non reconnu sans rien modifier', async () => {
     await initLocalDb();
     saveRepertoire([piece('garde')]);
-    expect(() => restoreFromBackupJson('{"foo":1}')).toThrow(/non reconnu/);
-    expect(() => restoreFromBackupJson('pas du json')).toThrow(/illisible/);
+    expect(() => restoreFromBackupJson('{"foo":1}')).toThrow(/pas une copie/);
+    expect(() => restoreFromBackupJson('pas du json')).toThrow(/abîmé/);
     expect(loadRepertoire().map((p) => p.id)).toEqual(['garde']);
   });
 

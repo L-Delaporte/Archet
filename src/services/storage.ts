@@ -178,7 +178,7 @@ export function parseSnapshot(input: unknown): SyncSnapshot {
     !parsed.settings ||
     typeof parsed.settings !== 'object'
   ) {
-    throw new Error('Format de sauvegarde L’Archet non reconnu.');
+    throw new Error('Ce fichier n’est pas une copie de L’Archet. Choisissez le fichier « larchet-sauvegarde-… » enregistré depuis l’app.');
   }
   return {
     schemaVersion: 2,
@@ -203,7 +203,7 @@ export function restoreFromBackupJson(jsonText: string): FullBackupPayload {
   try {
     raw = JSON.parse(jsonText);
   } catch {
-    throw new Error('Ce fichier n’est pas une sauvegarde L’Archet valide (JSON illisible).');
+    throw new Error('Ce fichier est abîmé ou n’est pas une copie de L’Archet. Choisissez le fichier « larchet-sauvegarde-… » enregistré depuis l’app.');
   }
   const snap = parseSnapshot(raw);
   const localDeviceFields = loadSettings();

@@ -90,7 +90,7 @@ function loadGis(): Promise<GisOAuth2> {
     script.onload = () => {
       const oauth2 = window.google?.accounts?.oauth2;
       if (oauth2) resolve(oauth2);
-      else reject(new Error('Le service de connexion Google n’a pas pu être chargé.'));
+      else reject(new Error('La connexion à Google n’a pas pu s’ouvrir. Vérifiez votre connexion Internet et réessayez.'));
     };
     script.onerror = () => {
       gisLoading = null;
@@ -117,7 +117,7 @@ export function preloadGoogleSignIn(): void {
 export async function requestDriveToken(options: {forceConsent?: boolean} = {}): Promise<void> {
   const clientId = getGoogleClientId();
   if (!clientId) {
-    throw new Error('La synchronisation Google Drive n’est pas encore configurée dans cette version.');
+    throw new Error('La copie sur Google Drive n’est pas disponible pour le moment.');
   }
   const oauth2 = await loadGis();
   const meta = loadDriveMeta();
@@ -167,7 +167,7 @@ async function driveFetch(url: string, init: RequestInit = {}): Promise<Response
     throw new Error('Google Drive refuse l’accès pour le moment (quota ou autorisation). Réessayez plus tard.');
   }
   if (!res.ok) {
-    throw new Error(`Google Drive a répondu ${res.status}. Réessayez dans un instant.`);
+    throw new Error('Google Drive ne répond pas pour le moment. Réessayez dans un instant.');
   }
   return res;
 }

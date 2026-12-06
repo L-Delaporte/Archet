@@ -66,7 +66,7 @@ export function looksLikeGeminiApiKey(value: string): boolean {
 export function subscribeGeminiApiKey(listener: () => void): () => void {
   listeners.add(listener);
   const onStorage = (e: StorageEvent) => {
-    if (e.key === GEMINI_KEY_STORAGE_KEY) listener();
+    if (e.key === GEMINI_KEY_STORAGE_KEY || e.key === GEMINI_ENABLED_STORAGE_KEY) listener();
   };
   if (typeof window !== 'undefined') window.addEventListener('storage', onStorage);
   return () => {
@@ -78,4 +78,41 @@ export function subscribeGeminiApiKey(listener: () => void): () => void {
 /** Clé courante, mise à jour en direct quand elle change dans les réglages. */
 export function useGeminiApiKey(): string {
   return useSyncExternalStore(subscribeGeminiApiKey, getGeminiApiKey, () => '');
+}
+
+/**
+ * Interrupteur « Aide de l’IA » : permet de désactiver l’IA sans effacer la clé.
+ * Propre à l’appareil, comme la clé. Activé par défaut (sans clé, l’IA reste inactive).
+ */
+export const GEMINI_ENABLED_STORAGE_KEY = 'larchet_v1_gemini_enabled';
+
+export function isGeminiEnabled(): boolean {
+  try {
+    return storage()?.getItem(GEMINI_ENABLED_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function setGeminiEnabled(enabled: boolean) {
+  try {
+    storage()?.setItem(GEMINI_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Stockage indisponible : on ignore
+  }
+  listeners.forEach((l) => l());
+}
+
+/** Clé à utiliser pour les appels : vide si aucune clé ou si l’IA est désactivée. */
+export function getActiveGeminiApiKey(): string {
+  return isGeminiEnabled() ? getGeminiApiKey() : '';
+}
+
+export function useGeminiEnabled(): boolean {
+  return useSyncExternalStore(subscribeGeminiApiKey, isGeminiEnabled, () => true);
+}
+
+/** Clé active (voir getActiveGeminiApiKey), mise à jour en direct. */
+export function useActiveGeminiApiKey(): string {
+  return useSyncExternalStore(subscribeGeminiApiKey, getActiveGeminiApiKey, () => '');
 }

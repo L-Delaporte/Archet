@@ -99,7 +99,7 @@ export const PWAInstallButton: React.FC<{showFallbackHint?: boolean; className?:
         className={`inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#7C2D12] whitespace-nowrap shrink-0 ${className}`}
       >
         <Download className="h-4 w-4 shrink-0" />
-        Installer sur l’appareil
+        Installer l’application
       </button>
     );
   }
@@ -121,7 +121,7 @@ export const PWAInstallButton: React.FC<{showFallbackHint?: boolean; className?:
             <div className="w-full max-w-sm rounded-2xl border border-[#E4DBCD] bg-white p-6">
               <div className="flex items-start justify-between gap-3">
                 <h3 className="font-display text-lg font-semibold text-[#1C1917]">
-                  Installer L’Archet (PWA)
+                  Mettre L’Archet sur l’écran d’accueil
                 </h3>
                 <button
                   type="button"
@@ -134,13 +134,13 @@ export const PWAInstallButton: React.FC<{showFallbackHint?: boolean; className?:
               </div>
               {isIOS ? (
                 <p className="mt-3 text-sm leading-relaxed text-[#57534E]">
-                  1. Touchez le bouton <strong>Partager</strong> dans Safari.
+                  1. Dans Safari, touchez le bouton <strong>Partager</strong> (le carré avec une flèche vers le haut).
                   <br />
-                  2. Sélectionnez <strong>Sur l’écran d’accueil</strong>.
+                  2. Faites défiler et touchez <strong>Sur l’écran d’accueil</strong>, puis <strong>Ajouter</strong>.
                 </p>
               ) : (
                 <p className="mt-3 text-sm leading-relaxed text-[#57534E]">
-                  Sur Chrome Android (Galaxy S26 Ultra) : ouvrez le menu <strong>⋮</strong> en haut
+                  Sur Android, dans Chrome : ouvrez le menu <strong>⋮</strong> en haut
                   à droite puis touchez <strong>Ajouter à l’écran d’accueil</strong> ou{' '}
                   <strong>Installer l’application</strong>.
                 </p>
@@ -169,7 +169,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div className="fixed bottom-20 left-4 z-50 flex items-center gap-2 rounded-xl border border-[#B45309]/40 bg-[#FFFDF9] px-3.5 py-2 text-xs font-medium text-[#B45309] shadow-sm md:bottom-4">
       <WifiOff className="h-3.5 w-3.5" />
-      Mode hors-ligne · Audio et conversion PDF locaux actifs
+      Hors connexion : l’accordeur, le métronome et les exercices restent disponibles
     </div>
   );
 };
