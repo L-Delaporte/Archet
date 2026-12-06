@@ -10,6 +10,7 @@
  * - Si IndexedDB est indisponible (navigation privée stricte, vieux navigateur), on se
  *   rabat sur localStorage, puis sur la mémoire seule.
  */
+import {reportStorageError} from './storageHealth';
 
 const DB_NAME = 'larchet_data_v1';
 const DB_VERSION = 1;
@@ -192,6 +193,7 @@ function persist(entries: Array<[string, unknown | undefined]>) {
       .then(() => writeEntries(database, entries))
       .catch((err) => {
         console.error('Écriture IndexedDB impossible', err);
+        reportStorageError();
       });
     return;
   }
@@ -202,7 +204,8 @@ function persist(entries: Array<[string, unknown | undefined]>) {
         if (value === undefined) ls?.removeItem(key);
         else ls?.setItem(key, JSON.stringify(value));
       } catch {
-        // QuotaExceededError : ne jamais faire planter l'interface.
+        // QuotaExceededError : ne jamais faire planter l'interface, mais prévenir l'élève.
+        reportStorageError();
       }
     }
   }

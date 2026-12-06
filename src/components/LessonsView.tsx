@@ -36,6 +36,7 @@ import {
   updateLessonForm,
 } from '../services/lessonRecorder';
 import {useWakeLock} from '../hooks/useWakeLock';
+import {setAppBusy} from '../services/appUpdate';
 import {useActiveGeminiApiKey} from '../services/geminiKey';
 import {AiInfoButton} from './AiInfoButton';
 import {describeAiFailure, loadGemini} from '../services/geminiLazy';
@@ -116,6 +117,11 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   const screenKeptOn = useWakeLock('cours-ecran', false);
   const [recoveredDraft, setRecoveredDraft] = useState<LessonDraftRecord | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  // Pas de rechargement pour mise à jour pendant que le compte rendu se prépare.
+  useEffect(() => {
+    setAppBusy('compte-rendu', isAnalyzing);
+    return () => setAppBusy('compte-rendu', false);
+  }, [isAnalyzing]);
   const geminiApiKey = useActiveGeminiApiKey();
   const hasGeminiKey = geminiApiKey.length > 0;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -205,10 +211,18 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   };
 
   const handleStartRecording = async () => {
+    if (
+      recoveredDraft &&
+      !window.confirm(
+        'Un cours interrompu n’a pas encore été gardé. Commencer un nouvel enregistrement l’effacera. Continuer ?',
+      )
+    ) {
+      return;
+    }
     setErrorMsg(null);
-    setRecoveredDraft(null);
     try {
       await startLessonRecording();
+      setRecoveredDraft(null);
     } catch {
       setErrorMsg(
         'Accès au microphone refusé ou indisponible. Vous pouvez importer un mémo audio ou saisir vos notes de cours ci-dessous.',
@@ -239,7 +253,14 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   /** Enregistre le cours (audio sur l’appareil) et remet le formulaire à zéro. */
   const storeLesson = async (report: LessonReport) => {
     if (recordedBlob) {
-      await saveLessonAudioToIdb(report.id, recordedBlob, recordedBlob.type || 'audio/webm');
+      try {
+        await saveLessonAudioToIdb(report.id, recordedBlob, recordedBlob.type || 'audio/webm');
+      } catch {
+        // Le cours n'est pas gardé et l'enregistrement reste dans le formulaire : rien n'est perdu.
+        throw new Error(
+          'L’audio du cours n’a pas pu être enregistré sur cet appareil (espace de stockage plein ?). Rien n’est perdu : libérez de la place, puis réessayez.',
+        );
+      }
       report.hasLocalAudio = true;
     }
     onAddLesson(report);
@@ -274,8 +295,12 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         markers,
         workPoints: [],
       });
-    } catch {
-      setErrorMsg('Le cours n’a pas pu être enregistré sur cet appareil. Réessayez.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message.startsWith('L’audio du cours')
+          ? err.message
+          : 'Le cours n’a pas pu être enregistré sur cet appareil. Réessayez.',
+      );
     } finally {
       setIsAnalyzing(false);
     }
@@ -312,7 +337,11 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       });
       await storeLesson(report);
     } catch (err) {
-      setErrorMsg(`Le compte rendu n’a pas pu être préparé. ${await describeAiFailure(err)}`);
+      setErrorMsg(
+        err instanceof Error && err.message.startsWith('L’audio du cours')
+          ? err.message
+          : `Le compte rendu n’a pas pu être préparé. ${await describeAiFailure(err)}`,
+      );
     } finally {
       setIsAnalyzing(false);
     }

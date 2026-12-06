@@ -37,6 +37,7 @@ import {
   runLocalOmrOnPdfRange,
 } from '../services/localOmr';
 import {loadScorePreviewFromIdb} from '../services/mediaStore';
+import {setAppBusy} from '../services/appUpdate';
 import type {
   ArticulationType,
   DynamicMarking,
@@ -87,6 +88,11 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
   const [search, setSearch] = useState('');
   const [importMode, setImportMode] = useState(false);
   const [busyStep, setBusyStep] = useState<string | null>(null);
+  // Pas de rechargement pour mise à jour pendant une conversion de partition.
+  useEffect(() => {
+    setAppBusy('conversion', busyStep !== null);
+    return () => setAppBusy('conversion', false);
+  }, [busyStep]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [batchSuccessMsg, setBatchSuccessMsg] = useState<string | null>(null);
 

@@ -8,6 +8,7 @@
  */
 import type {LessonMarker} from '../types';
 import {clearLessonDraftFromIdb, saveLessonDraftToIdb} from './mediaStore';
+import {reportStorageError} from './storageHealth';
 import {allowScreenOff, keepScreenOn} from './wakeLock';
 import {setAppBusy} from './appUpdate';
 
@@ -83,16 +84,24 @@ async function flushDraft() {
   if (chunks.length <= savedChunkCount) return;
   const firstNewChunkIndex = savedChunkCount;
   const newChunks = chunks.slice(firstNewChunkIndex);
-  savedChunkCount = chunks.length;
-  await saveLessonDraftToIdb({
-    title: state.title,
-    teacherName: state.teacherName,
-    elapsedSec: state.elapsedSec,
-    markers: state.markers,
-    mimeType: recorder?.mimeType || 'audio/webm',
-    newChunks,
-    firstNewChunkIndex,
-  });
+  try {
+    await saveLessonDraftToIdb({
+      title: state.title,
+      teacherName: state.teacherName,
+      elapsedSec: state.elapsedSec,
+      markers: state.markers,
+      mimeType: recorder?.mimeType || 'audio/webm',
+      newChunks,
+      firstNewChunkIndex,
+    });
+    // On n'avance qu'après une écriture réussie : sinon ces morceaux seront réécrits au
+    // prochain passage, et le brouillon n'aura jamais de trou.
+    savedChunkCount = Math.max(savedChunkCount, firstNewChunkIndex + newChunks.length);
+  } catch {
+    reportStorageError(
+      'Le brouillon du cours en cours d’enregistrement ne peut plus être sauvegardé sur cet appareil (espace plein ?). L’enregistrement continue : gardez l’app ouverte jusqu’à la fin du cours.',
+    );
+  }
 }
 
 function clearTimers() {
@@ -109,7 +118,6 @@ function clearTimers() {
  */
 export async function startLessonRecording(): Promise<void> {
   if (state.isRecording) return;
-  await clearLessonDraftFromIdb();
   const media = await navigator.mediaDevices.getUserMedia({
     audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false},
   });
@@ -119,6 +127,9 @@ export async function startLessonRecording(): Promise<void> {
     ...(mimeType ? {mimeType} : {}),
     audioBitsPerSecond: 48000,
   });
+  // L'ancien brouillon n'est effacé qu'une fois le nouvel enregistrement prêt à démarrer :
+  // un micro refusé ne doit rien faire perdre.
+  await clearLessonDraftFromIdb();
   stream = media;
   recorder = rec;
   chunks = [];

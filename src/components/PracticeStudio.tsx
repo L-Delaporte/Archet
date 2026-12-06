@@ -226,13 +226,14 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     piece.sharpsOrFlats,
   ]);
 
-  // Écran allumé tant que le studio est ouvert ; pas de mise à jour de l'app pendant une prise.
+  // Écran allumé tant que le studio est ouvert. Pas de mise à jour de l'app (qui recharge la
+  // page) tant que l'élève est dans le studio : prise, bilan à lire, tablette jumelée…
+  // Elle s'installera dès qu'il en sortira.
   useWakeLock('studio', true);
   useEffect(() => {
-    const busy = takeInProgress || phase === 'evaluating' || isPlayingRef;
-    setAppBusy('studio', busy);
+    setAppBusy('studio', true);
     return () => setAppBusy('studio', false);
-  }, [takeInProgress, phase, isPlayingRef]);
+  }, []);
 
   // Nuances jugées : proposer de régler le niveau sonore s'il ne l'a jamais été.
   const needsLevelSetup =

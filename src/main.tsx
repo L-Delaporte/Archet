@@ -1,7 +1,7 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import {ErrorBoundary} from './components/ErrorBoundary.tsx';
-import {initLocalDb} from './services/localDb.ts';
+import {flushLocalDb, initLocalDb} from './services/localDb.ts';
 import {registerSW} from 'virtual:pwa-register';
 import './index.css';
 
@@ -13,7 +13,8 @@ import {whenIdleApplyUpdate} from './services/appUpdate.ts';
 const updateSW = registerSW({
   immediate: true,
   onNeedRefresh() {
-    whenIdleApplyUpdate(() => void updateSW(true));
+    // Les dernières écritures sont mises sur disque avant le rechargement.
+    whenIdleApplyUpdate(() => void flushLocalDb().finally(() => updateSW(true)));
   },
   onRegisteredSW(_url, registration) {
     // Vérifie régulièrement s'il y a une nouvelle version quand l'app reste ouverte.

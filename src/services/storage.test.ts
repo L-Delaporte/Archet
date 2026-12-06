@@ -149,6 +149,23 @@ describe('fichier de sauvegarde', () => {
     expect(loadRepertoire().map((p) => p.id)).toEqual(['garde']);
   });
 
+  it('ignore les éléments abîmés au lieu d’échouer à mi-chemin', async () => {
+    await initLocalDb();
+    const good = buildBackupPayload();
+    const json = JSON.stringify({
+      ...good,
+      settings: {...good.settings, referenceA4Hz: 443},
+      repertoire: [null, {title: 'sans id'}, piece('ok')],
+      lessons: [{id: 'l1'}, 42],
+      history: [{id: 'h1', dateIso: '2026-12-01T00:00:00.000Z', pieceId: 'ok'}, {dateIso: 'x'}],
+    });
+    restoreFromBackupJson(json);
+    expect(loadSettings().referenceA4Hz).toBe(443);
+    expect(loadRepertoire().map((p) => p.id)).toEqual(['ok']);
+    expect(loadLessonReports()).toEqual([]);
+    expect(loadPracticeHistory().map((h) => h.id)).toEqual(['h1']);
+  });
+
   it('ne remplace pas la date du dernier export de cet appareil', async () => {
     await initLocalDb();
     saveSettings({...loadSettings(), lastExportIso: '2026-12-05T00:00:00.000Z'});

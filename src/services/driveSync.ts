@@ -190,9 +190,35 @@ async function listSyncFiles(): Promise<DriveFileInfo[]> {
   return body.files ?? [];
 }
 
-async function downloadFile(id: string): Promise<unknown> {
+/** Version de copie la plus récente que cette version de l'app sait lire. */
+const MAX_SCHEMA_VERSION = 2;
+
+/**
+ * Télécharge et lit une copie Drive. Renvoie null seulement si le fichier est réellement
+ * illisible (JSON abîmé, pas une copie de L'Archet) : il pourra alors être remplacé.
+ * Toute erreur de réseau ou d'accès est relancée, pour ne jamais écraser une copie valide
+ * qu'on n'a simplement pas réussi à télécharger.
+ */
+async function readSyncFile(id: string): Promise<SyncSnapshot | null> {
   const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(id)}?alt=media`);
-  return res.json();
+  const text = await res.text();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const version = (raw as {schemaVersion?: unknown} | null)?.schemaVersion;
+  if (typeof version === 'number' && version > MAX_SCHEMA_VERSION) {
+    throw new Error(
+      'La copie sur Google Drive vient d’une version plus récente de L’Archet. Rechargez la page pour mettre l’app à jour, puis synchronisez.',
+    );
+  }
+  try {
+    return parseSnapshot(raw);
+  } catch {
+    return null;
+  }
 }
 
 async function uploadFile(content: string, existingId: string | null): Promise<string> {
@@ -245,7 +271,14 @@ export interface DriveSyncResult {
  * Une synchro complète : télécharge la copie Drive, la fusionne avec cet appareil,
  * enregistre le résultat ici et le renvoie sur Drive si besoin.
  */
-export async function syncWithDrive(): Promise<DriveSyncResult> {
+export async function syncWithDrive(
+  /**
+   * Appelé dès que la fusion est enregistrée sur cet appareil, avant l'envoi vers Drive :
+   * l'interface doit se mettre à jour tout de suite, même si l'envoi échoue ensuite, sinon
+   * la prochaine sauvegarde repartirait de l'ancien état et effacerait ce qui vient d'arriver.
+   */
+  onLocalDataChanged?: (data: RestoredData) => void,
+): Promise<DriveSyncResult> {
   const now = new Date().toISOString();
   const files = await listSyncFiles();
 
@@ -253,18 +286,16 @@ export async function syncWithDrive(): Promise<DriveSyncResult> {
   // temps la première fois), on les fusionne tous puis on ne garde que le plus récent.
   let remote: SyncSnapshot | null = null;
   for (const f of files) {
-    try {
-      const snap = parseSnapshot(await downloadFile(f.id));
-      remote = remote ? mergeSnapshots(remote, snap, now) : snap;
-    } catch {
-      // Fichier illisible : il sera remplacé par la version fusionnée.
-    }
+    const snap = await readSyncFile(f.id);
+    // Fichier illisible : il sera remplacé par la version fusionnée.
+    if (snap) remote = remote ? mergeSnapshots(remote, snap, now) : snap;
   }
 
   const local = getLocalSnapshot();
   const merged = remote ? mergeSnapshots(local, remote, now) : local;
   const changedLocally = !snapshotsEqual(merged, local);
   const data = changedLocally ? applySyncedSnapshot(merged) : null;
+  if (data) onLocalDataChanged?.(data);
 
   const needsUpload = !remote || !snapshotsEqual(merged, remote) || files.length > 1;
   if (needsUpload) {

@@ -141,6 +141,51 @@ describe('synchro Google Drive', () => {
     expect(ids).toEqual(expect.arrayContaining(['a', 'b']));
   });
 
+  it('n’écrase jamais la copie Drive si son téléchargement échoue', async () => {
+    drive.addRaw('distant', {...getLocalSnapshot(), repertoire: [piece('precieux')]}, '2026-12-01T00:00:00.000Z');
+    const realFetch = drive.fetch.getMockImplementation()!;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init: RequestInit = {}) => {
+        if (new URL(input).pathname === '/drive/v3/files/distant' && (init.method ?? 'GET') === 'GET') {
+          return new Response('', {status: 503});
+        }
+        return realFetch(input, init);
+      }),
+    );
+    await expect(syncWithDrive()).rejects.toThrow();
+    expect(drive.only().repertoire.map((p: ScorePiece) => p.id)).toEqual(['precieux']);
+  });
+
+  it('remplace une copie Drive réellement illisible', async () => {
+    drive.files.set('abime', {name: SYNC_FILE_NAME, content: '{pas du json', modifiedTime: '2026-12-01T00:00:00.000Z'});
+    await syncWithDrive();
+    expect(drive.only().schemaVersion).toBe(2);
+  });
+
+  it('refuse de toucher une copie venue d’une version plus récente de l’app', async () => {
+    drive.addRaw('futur', {schemaVersion: 99, settings: {}}, '2026-12-01T00:00:00.000Z');
+    await expect(syncWithDrive()).rejects.toThrow(/plus récente/);
+    expect(drive.only().schemaVersion).toBe(99);
+  });
+
+  it('met l’interface à jour avant l’envoi, même si l’envoi échoue', async () => {
+    drive.addRaw('distant', {...getLocalSnapshot(), repertoire: [piece('venu-dailleurs')]}, '2026-12-01T00:00:00.000Z');
+    const realFetch = drive.fetch.getMockImplementation()!;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init: RequestInit = {}) => {
+        if ((init.method ?? 'GET') === 'PATCH') return new Response('', {status: 500});
+        return realFetch(input, init);
+      }),
+    );
+    saveRepertoire([piece('local')]);
+    const seen: string[][] = [];
+    await expect(syncWithDrive((data) => seen.push(data.repertoire.map((p) => p.id)))).rejects.toThrow();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEqual(expect.arrayContaining(['venu-dailleurs', 'local']));
+  });
+
   it('signale une session expirée pour redemander la connexion', async () => {
     setDriveTokenForTests('jeton-perime');
     await expect(syncWithDrive()).rejects.toBeInstanceOf(DriveAuthError);

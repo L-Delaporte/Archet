@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import {kvGet, kvSet, kvSetMany} from './localDb';
 import {deleteScorePreviewFromIdb, saveScorePreviewToIdb} from './mediaStore';
+import {reportStorageError} from './storageHealth';
 import {
   comparableSettings,
   HISTORY_LIMIT,
@@ -75,7 +76,11 @@ export function loadRepertoire(): ScorePiece[] {
 function toLightPieces(pieces: ScorePiece[]): ScorePiece[] {
   return pieces.map((piece) => {
     if (piece.sourcePreviewDataUrl) {
-      void saveScorePreviewToIdb(piece.id, piece.sourcePreviewDataUrl);
+      saveScorePreviewToIdb(piece.id, piece.sourcePreviewDataUrl).catch(() =>
+        reportStorageError(
+          `L’image de la partition « ${piece.title} » n’a pas pu être enregistrée sur cet appareil (espace plein ?). Les notes du morceau sont gardées.`,
+        ),
+      );
       const {sourcePreviewDataUrl: _stripped, ...rest} = piece;
       return {...rest, hasStoredPreview: true};
     }
@@ -162,6 +167,20 @@ export function buildBackupPayload(): FullBackupPayload {
   return getLocalSnapshot();
 }
 
+function isRecord(x: unknown): x is Record<string, unknown> {
+  return typeof x === 'object' && x !== null;
+}
+
+/** Morceau utilisable : un fichier abîmé ne doit pas faire échouer la restauration à mi-chemin. */
+function isValidPiece(x: unknown): x is ScorePiece {
+  return isRecord(x) && typeof x.id === 'string' && typeof x.title === 'string' && Array.isArray(x.notes);
+}
+
+/** Cours ou séance utilisable (identifiant et date, nécessaires à la fusion et au tri). */
+function isValidDated<T>(x: T): x is T {
+  return isRecord(x) && typeof x.id === 'string' && typeof x.dateIso === 'string';
+}
+
 /**
  * Lit un fichier de sauvegarde (format 1 de l'ancienne version ou format 2) sans rien écrire.
  * Lève une erreur en français si le contenu n'est pas reconnu.
@@ -181,9 +200,9 @@ export function parseSnapshot(input: unknown): SyncSnapshot {
     schemaVersion: 2,
     exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : clockNow(),
     settings: normalizeSettings(parsed.settings),
-    repertoire: Array.isArray(parsed.repertoire) ? parsed.repertoire : STARTER_REPERTOIRE,
-    lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [],
-    history: Array.isArray(parsed.history) ? parsed.history.slice(0, HISTORY_LIMIT) : [],
+    repertoire: Array.isArray(parsed.repertoire) ? parsed.repertoire.filter(isValidPiece) : STARTER_REPERTOIRE,
+    lessons: Array.isArray(parsed.lessons) ? parsed.lessons.filter(isValidDated) : [],
+    history: Array.isArray(parsed.history) ? parsed.history.filter(isValidDated).slice(0, HISTORY_LIMIT) : [],
     completedExercises: Array.isArray(parsed.completedExercises)
       ? parsed.completedExercises.filter((x): x is string => typeof x === 'string')
       : [],

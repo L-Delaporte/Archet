@@ -14,6 +14,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import {setAppBusy} from '../services/appUpdate';
 import {midiToFreq, violinSynth} from '../services/audioEngine';
 import QRCode from 'qrcode';
 import {
@@ -50,6 +51,12 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
   const pedalTimerRef = useRef<number | null>(null);
 
   const isLinked = connectionStatus === 'connected' || connectionStatus === 'reconnecting';
+
+  // Une mise à jour rechargerait la page et casserait le jumelage (il faudrait refaire les QR codes).
+  useEffect(() => {
+    setAppBusy('tablette', isLinked);
+    return () => setAppBusy('tablette', false);
+  }, [isLinked]);
 
   const flashPedalFeedback = useCallback((label: string) => {
     setPedalFeedback(label);

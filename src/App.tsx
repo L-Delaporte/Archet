@@ -82,6 +82,7 @@ import {ProgressAnalytics} from './components/ProgressAnalytics';
 import {SettingsView} from './components/SettingsView';
 import {TechniqueView} from './components/TechniqueView';
 import {lazyWithReload} from './services/lazyWithReload';
+import {clearStorageError, useStorageError} from './services/storageHealth';
 
 // Écrans rarement ouverts : chargés seulement quand on en a besoin.
 const RepertoireView = lazyWithReload(() =>
@@ -124,6 +125,7 @@ function LoadingScreen() {
 }
 
 export default function App() {
+  const storageError = useStorageError();
   const [activeTab, setActiveTab] = useState<AppTab>('pupitre');
   const [activePiece, setActivePiece] = useState<ScorePiece | null>(null);
   const [activeLoopMeasure, setActiveLoopMeasure] = useState<number | null>(null);
@@ -201,8 +203,8 @@ export default function App() {
     setDriveStatus('syncing');
     setDriveError(null);
     try {
-      const result = await syncWithDrive();
-      if (result.changedLocally) applyRestoredData(result.data);
+      // L'interface est mise à jour dès que la fusion est enregistrée ici, avant l'envoi.
+      await syncWithDrive(applyRestoredData);
       setDriveMeta(loadDriveMeta());
       setDriveStatus('synced');
     } catch (err) {
@@ -681,6 +683,21 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 sm:pt-8">
+        {storageError && (
+          <div
+            role="alert"
+            className="mb-4 flex items-start gap-3 rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] px-4 py-3 text-sm text-[#7F1D1D]"
+          >
+            <span className="min-w-0 flex-1">{storageError}</span>
+            <button
+              type="button"
+              onClick={clearStorageError}
+              className="min-h-[44px] shrink-0 rounded-lg px-3 font-medium underline"
+            >
+              Compris
+            </button>
+          </div>
+        )}
         {activePiece ? (
           <PracticeStudio
             piece={activePiece}
