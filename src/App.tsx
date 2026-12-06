@@ -591,6 +591,7 @@ export default function App() {
             onDeleteLesson={handleDeleteLesson}
             onUpdateWorkPointStatus={handleUpdateWorkPointStatus}
             onStartPiece={(p, loopMeasure) => openStudio(p, loopMeasure ?? null)}
+            onOpenSettings={() => navigateTab('reglages')}
           />
         ) : activeTab === 'reglages' ? (
           <SettingsView

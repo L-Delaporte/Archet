@@ -6,6 +6,7 @@ import {
   Circle,
   Clock,
   FileAudio,
+  KeyRound,
   Headphones,
   Mic,
   Play,
@@ -24,6 +25,12 @@ import {
   saveLessonAudioToIdb,
   saveLessonDraftToIdb,
 } from '../services/mediaStore';
+import {useGeminiApiKey} from '../services/geminiKey';
+import {
+  analyzeLessonWithGemini,
+  createGeminiClients,
+  describeGeminiFailure,
+} from '../services/geminiTeacher';
 import type {
   LessonMarker,
   LessonReport,
@@ -44,6 +51,8 @@ interface LessonsViewProps {
     status: WorkPoint['status'],
   ) => void;
   onStartPiece: (piece: ScorePiece, initialLoopMeasure?: number | null) => void;
+  /** Ouvre les réglages (pour ajouter la clé Gemini). */
+  onOpenSettings?: () => void;
 }
 
 const MARKER_CATEGORIES: LessonMarker['category'][] = [
@@ -88,6 +97,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   onDeleteLesson,
   onUpdateWorkPointStatus,
   onStartPiece,
+  onOpenSettings,
 }) => {
   const [title, setTitle] = useState('Cours de violon');
   const [teacherName, setTeacherName] = useState('');
@@ -100,6 +110,8 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   const [uploadedAudioName, setUploadedAudioName] = useState<string | null>(null);
   const [recoveredDraft, setRecoveredDraft] = useState<LessonDraftRecord | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const geminiApiKey = useGeminiApiKey();
+  const hasGeminiKey = geminiApiKey.length > 0;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expandedLessonId, setExpandedLessonId] = useState<string | null>(
     lessons[0]?.id ?? null,
@@ -362,27 +374,17 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         audioMimeType = recordedBlob.type || 'audio/webm';
       }
 
-      const res = await fetch('/api/analyze-lesson', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          title: title.trim() || 'Cours de violon',
-          teacherName: teacherName.trim() || 'Professeur',
-          durationSec: elapsedSec,
-          audioBase64,
-          audioMimeType,
-          rawNotes: rawNotes.trim(),
-          markers,
-          repertoireSummary: repertoire.map((r) => ({id: r.id, title: r.title})),
-          nextStageByPillar,
-        }),
+      const report = await analyzeLessonWithGemini(createGeminiClients(geminiApiKey), {
+        title: title.trim() || 'Cours de violon',
+        teacherName: teacherName.trim() || 'Professeur',
+        durationSec: elapsedSec,
+        audioBase64,
+        audioMimeType,
+        rawNotes: rawNotes.trim(),
+        markers,
+        repertoireSummary: repertoire.map((r) => ({id: r.id, title: r.title})),
+        nextStageByPillar,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || `Erreur serveur (${res.status})`);
-      }
-
-      const report = data as LessonReport;
       if (recordedBlob) {
         await saveLessonAudioToIdb(report.id, recordedBlob, recordedBlob.type || 'audio/webm');
         report.hasLocalAudio = true;
@@ -397,11 +399,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       setMarkers([]);
       setElapsedSec(0);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Impossible de générer le compte rendu de cours.',
-      );
+      setErrorMsg(`Impossible de générer le compte rendu de cours : ${describeGeminiFailure(err)}`);
     } finally {
       setIsAnalyzing(false);
     }
@@ -665,23 +663,44 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
           </div>
         )}
 
-        <div className="mt-4 flex justify-end">
-          <button
-            type="button"
-            disabled={isRecording || isAnalyzing || (!recordedBlob && !rawNotes.trim())}
-            onClick={handleAnalyzeLesson}
-            className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#1C1917] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#292524] disabled:opacity-45"
-          >
-            {isAnalyzing ? (
-              <>
-                <RefreshCw className="h-4 w-4 animate-spin" />
-                Transcription & classement des points…
-              </>
-            ) : (
-              'Générer le compte rendu & intégrer les points'
+        {hasGeminiKey ? (
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              disabled={isRecording || isAnalyzing || (!recordedBlob && !rawNotes.trim())}
+              onClick={handleAnalyzeLesson}
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#1C1917] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#292524] disabled:opacity-45"
+            >
+              {isAnalyzing ? (
+                <>
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                  Transcription & classement des points…
+                </>
+              ) : (
+                'Générer le compte rendu & intégrer les points'
+              )}
+            </button>
+          </div>
+        ) : (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-4">
+            <div className="flex items-start gap-2.5">
+              <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-[#9A3412]" />
+              <p className="text-xs leading-relaxed text-[#57534E]">
+                La transcription et le compte rendu automatique utilisent Gemini avec votre propre
+                clé API. Ajoutez-la dans les réglages pour les activer.
+              </p>
+            </div>
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#E4DBCD] bg-white px-4 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
+              >
+                Ajouter ma clé Gemini
+              </button>
             )}
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Lesson Reports History */}

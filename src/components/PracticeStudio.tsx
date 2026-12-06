@@ -37,6 +37,12 @@ import {
   violinSynth,
 } from '../services/audioEngine';
 import {evaluatePhraseLocallyOffline} from '../services/offlineEvaluator';
+import {getGeminiApiKey} from '../services/geminiKey';
+import {
+  createGeminiClients,
+  describeGeminiFailure,
+  evaluatePhraseWithGemini,
+} from '../services/geminiTeacher';
 import {
   type PupitreLiveState,
   type PupitreRemoteCommand,
@@ -587,26 +593,20 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     setErrorMsg(null);
     setLastMetrics(telemetry.noteMetrics);
 
-    // Offline immediate path: never block practice in an offline rehearsal room
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    // Sans clé Gemini ou hors ligne : évaluation 100 % locale, la pratique n’est jamais bloquée
+    const apiKey = getGeminiApiKey();
+    if (!apiKey || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
       applyTeacherEvaluation(localEval, telemetry);
       return;
     }
 
     try {
-      const res = await fetch('/api/evaluate-phrase', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(telemetry),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || `Erreur serveur (${res.status})`);
-      }
-      applyTeacherEvaluation(data as TeacherEvaluation, telemetry);
-    } catch {
-      // Seamless automatic fallback to 100% local evaluation on network failure
+      const data = await evaluatePhraseWithGemini(createGeminiClients(apiKey), telemetry);
+      applyTeacherEvaluation(data, telemetry);
+    } catch (err) {
+      // Repli automatique sur l’évaluation locale (réseau, quota, clé refusée…)
+      console.warn('Évaluation Gemini indisponible, repli local :', describeGeminiFailure(err));
       const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
       applyTeacherEvaluation(localEval, telemetry);
     }
@@ -1442,7 +1442,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         </span>
                         <span className="inline-flex items-center gap-1 font-normal text-[#57534E]">
                           <WifiOff className="h-3.5 w-3.5" />
-                          Mode hors-ligne local
+                          Évaluation locale (sans IA)
                         </span>
                       </>
                     )}
