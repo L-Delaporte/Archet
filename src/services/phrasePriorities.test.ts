@@ -109,4 +109,22 @@ describe('priorités du bilan', () => {
     expect(first).toMatchObject({kind: 'justesse', noteId: 'b'});
     expect(first.title).toMatch(/trop bas/);
   });
+
+  it('une corde à vide fausse se règle à l’accord, pas au doigt', () => {
+    const [first] = choosePhrasePriorities(
+      telemetry([m('a', 1, 2), m('o', 2, -35, {openString: true})]),
+      15,
+      OK,
+    ).priorities;
+    expect(first.title).toMatch(/corde à vide/);
+    expect(first.action).toMatch(/accord/);
+    expect(first.action).not.toMatch(/doigt/);
+  });
+
+  it('des cordes à vide toutes trop basses : réaccorder le violon', () => {
+    const notes = ['a', 'b', 'c'].map((id) => m(id, 1, -25, {openString: true}));
+    const [first] = choosePhrasePriorities(telemetry(notes), 15, OK).priorities;
+    expect(first.kind).toBe('justesse_globale');
+    expect(first.action).toMatch(/Réaccordez/);
+  });
 });

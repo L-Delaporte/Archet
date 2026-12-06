@@ -1802,7 +1802,6 @@ const NEW_EXERCISES: NewExercise[] = [
         [76, 4, '4'],
       ],
       4,
-      {art: 'legato'},
     ),
   },
   {
@@ -1845,7 +1844,7 @@ const NEW_EXERCISES: NewExercise[] = [
     pedagogicalGoal:
       'Jouer une gamme mineure mélodique : elle monte avec Si et Do#, et redescend avec Do et Si♭.',
     steps: [
-      'Corde de Ré : Ré, Mi, Fa, Sol (0, 1, 2, 3), le 2ème doigt collé au 3ème pour Fa.',
+      'Corde de Ré : Ré, Mi, Fa, Sol (0, 1, 2, 3), le 2ème doigt bas, collé au 1er pour Fa.',
       'En montant sur la corde de La : Si au 1er doigt, Do# au 2ème doigt haut, Ré au 3ème.',
       'En descendant : Do au 2ème doigt bas, Si♭ au 1er doigt reculé tout près du sillet.',
       'Écoutez la différence : la montée est lumineuse, la descente plus sombre.',
@@ -1957,6 +1956,17 @@ if (gammeTroisOctaves) {
     targetBpm: 96,
   });
 }
+
+/**
+ * Exercices ajoutés après la première version du parcours. Un élève qui a déjà dépassé leur
+ * niveau ne recule pas à cause d'eux : ils restent proposés, mais ne bloquent plus le niveau.
+ */
+export const LATER_ADDITIONS = new Set([
+  'path-2-resonance',
+  'path-3-rythmes-pointes',
+  'path-4-re-mineur',
+  'path-5-sol-mineur-2oct',
+]);
 
 /** Tous les exercices du parcours, dans l'ordre : niveau, puis ordre dans le niveau. */
 export const TECHNICAL_EXERCISES: ScorePiece[] = [

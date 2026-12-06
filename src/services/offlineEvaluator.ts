@@ -126,8 +126,9 @@ export function evaluatePhraseLocallyOffline(
     const abs = Math.abs(n.measuredCentsError);
     const amount = abs >= 30 ? 'nettement ' : abs < 12 ? 'un peu ' : '';
     const dir = n.measuredCentsError > 0 ? `${amount}trop haut` : `${amount}trop bas`;
-    const advice =
-      n.measuredCentsError > 0
+    const advice = n.openString
+      ? 'corde à vide : vérifiez son accord'
+      : n.measuredCentsError > 0
         ? 'reculez légèrement le doigt vers le sillet'
         : 'avancez légèrement le doigt vers le chevalet';
     specificTips.push(

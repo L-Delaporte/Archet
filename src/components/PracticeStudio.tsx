@@ -965,6 +965,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         spectralFluxScore: note.articulation === 'martele' ? 0.65 : 0.3,
         detectedSamples: 24,
         status,
+        ...(note.finger === '0' ? {openString: true} : {}),
       };
     });
 
@@ -1675,9 +1676,12 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                       Rien à corriger sur cette prise : gardez ce son et ce placement.
                     </p>
                   ) : null}
-                  <p className="mt-3 text-sm leading-relaxed text-[#57534E]">
-                    {evaluation.teacherFeedback}
-                  </p>
+                  {/* Le texte local répète le score : la carte de priorités le remplace. Celui de l'IA reste. */}
+                  {!(evaluation.isOfflineLocal && focus) && (
+                    <p className="mt-3 text-sm leading-relaxed text-[#57534E]">
+                      {evaluation.teacherFeedback}
+                    </p>
+                  )}
                   {!evaluation.shouldLoopMeasure.decision &&
                     exerciseResult &&
                     exerciseResult.missing.length > 0 && (

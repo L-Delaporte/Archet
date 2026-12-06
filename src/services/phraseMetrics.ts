@@ -86,6 +86,7 @@ export function computeNoteMetric(
     spectralCentroidHz: 0,
     detectedSamples: pitched.length,
     status: 'faux',
+    ...(note.finger === '0' ? {openString: true} : {}),
   };
 
   if (pitched.length === 0) {

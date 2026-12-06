@@ -103,7 +103,15 @@ export function choosePhrasePriorities(
   const globalOffset =
     heard.length >= 3 && Math.abs(meanSigned) > toleranceCents * 0.6 && sameSide / heard.length >= 0.7;
 
-  if (globalOffset) {
+  if (globalOffset && heard.every((n) => n.openString)) {
+    // Que des cordes à vide : c'est l'accord du violon qui est en cause, pas la main.
+    const low = meanSigned < 0;
+    priorities.push({
+      kind: 'justesse_globale',
+      title: `Les cordes à vide sonnent ${amountWord(Math.abs(meanSigned))}trop ${low ? 'bas' : 'haut'}.`,
+      action: `Réaccordez le violon avec l’accordeur de l’app (${low ? 'resserrez' : 'détendez'} un peu les tendeurs), puis rejouez.`,
+    });
+  } else if (globalOffset) {
     const low = meanSigned < 0;
     priorities.push({
       kind: 'justesse_globale',
@@ -167,6 +175,18 @@ export function choosePhrasePriorities(
 function notePriority(worst: NotePerformanceMetric, group: NotePerformanceMetric[]): PhrasePriority {
   const cents = worst.measuredCentsError;
   const dir = cents < 0 ? 'bas' : 'haut';
+  if (worst.openString) {
+    // Une corde à vide ne se corrige pas avec un doigt : on l'accorde, ou on allège l'archet.
+    return {
+      kind: 'justesse',
+      title: `${measureLabel(worst.measure)} : la corde à vide ${worst.expectedNoteLabel} sonne ${amountWord(Math.abs(cents))}trop ${dir}.`,
+      action:
+        'Vérifiez l’accord de cette corde avec l’accordeur. Si elle est juste, gardez l’archet droit, sans écraser la corde : trop de poids fausse le son.',
+      measure: worst.measure,
+      noteId: worst.noteId,
+      expectedMidi: worst.expectedMidi,
+    };
+  }
   // Autres notes de la même mesure, fausses du même côté : on les nomme ensemble.
   const sameMeasure = group.filter(
     (n) => n.measure === worst.measure && n.noteId !== worst.noteId && Math.sign(n.measuredCentsError) === Math.sign(cents),

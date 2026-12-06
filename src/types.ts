@@ -131,6 +131,8 @@ export interface NotePerformanceMetric {
   issue?: 'non_entendue' | 'mauvaise_note';
   /** Note réellement entendue, quand ce n'était pas la bonne. */
   playedNoteLabel?: string;
+  /** Note écrite sur une corde à vide (doigté 0) : sa justesse dépend de l'accord, pas d'un doigt. */
+  openString?: boolean;
 }
 
 export interface PhraseTelemetry {

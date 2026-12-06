@@ -6,7 +6,7 @@
  * - un jeton `identifiant@AAAA-MM-JJ` pour chaque jour où il a été réussi.
  * Un exercice est « maîtrisé » quand il a été réussi sur MASTERY_DAYS jours différents.
  */
-import {MAX_PATH_LEVEL, PATH_LEVELS, TECHNICAL_EXERCISES} from '../data/techniquePath';
+import {LATER_ADDITIONS, MAX_PATH_LEVEL, PATH_LEVELS, TECHNICAL_EXERCISES} from '../data/techniquePath';
 import type {
   ExerciseCheck,
   NotePerformanceMetric,
@@ -94,6 +94,16 @@ export interface LevelProgress {
 }
 
 /**
+ * Exercice ajouté au parcours après coup, dans un niveau que l'élève a déjà dépassé (il a validé
+ * un exercice d'un niveau plus haut) : il ne doit ni rouvrir ce niveau ni devenir « le prochain ».
+ */
+function isSkippedAddition(e: ScorePiece, validated: Set<string>): boolean {
+  if (!LATER_ADDITIONS.has(e.id) || validated.has(e.id)) return false;
+  const level = e.pathLevel ?? 0;
+  return TECHNICAL_EXERCISES.some((o) => (o.pathLevel ?? 0) > level && validated.has(o.id));
+}
+
+/**
  * Statut de chaque niveau. Les niveaux sous le point de départ choisi sont « passés ».
  * Le premier niveau non terminé est « en cours » ; les suivants sont « à venir ».
  */
@@ -107,8 +117,10 @@ export function levelProgress(
   return PATH_LEVELS.map(({level}) => {
     const list = exercisesOfLevel(level, filter);
     const done = list.filter((e) => validated.has(e.id)).length;
+    const required = list.filter((e) => !isSkippedAddition(e, validated)).length;
+    const doneRequired = list.filter((e) => validated.has(e.id) && !isSkippedAddition(e, validated)).length;
     let status: LevelStatus;
-    if (done === list.length) status = 'termine';
+    if (doneRequired === required) status = 'termine';
     else if (level < startLevel) status = 'passe';
     else if (!currentFound) {
       status = 'en_cours';
@@ -135,6 +147,7 @@ export function nextPathExercise(
   const validated = validatedIds(entries);
   const list = TECHNICAL_EXERCISES.filter(filter);
   return (
+    list.find((e) => (e.pathLevel ?? 0) >= startLevel && !validated.has(e.id) && !isSkippedAddition(e, validated)) ??
     list.find((e) => (e.pathLevel ?? 0) >= startLevel && !validated.has(e.id)) ??
     list.find((e) => !validated.has(e.id)) ??
     list[list.length - 1] ??
@@ -151,6 +164,7 @@ export function nextPlayableExercise(
   const validated = validatedIds(entries);
   const playable = TECHNICAL_EXERCISES.filter((e) => e.notes.length > 0 && filter(e));
   return (
+    playable.find((e) => (e.pathLevel ?? 0) >= startLevel && !validated.has(e.id) && !isSkippedAddition(e, validated)) ??
     playable.find((e) => (e.pathLevel ?? 0) >= startLevel && !validated.has(e.id)) ??
     playable.find((e) => !validated.has(e.id))
   );

@@ -284,16 +284,17 @@ export const REPERTOIRE_PATH: ScorePiece[] = [
       pathLevel: 4,
       keySignature: 'La mineur',
       sharpsOrFlats: 0,
-      timeSignature: [6, 8],
+      // Écrit à 3/4, comme dans beaucoup d'éditions : le tempo de l'app se compte en noires.
+      timeSignature: [3, 4],
       targetBpm: 84,
       droneMidi: 57,
       pedagogicalGoal:
-        'Un air en mineur : Sol# et Fa# haut près de La, Fa naturel bas, et le balancement long-court du 6/8.',
+        'Un air en mineur : Sol# et Fa# hauts près de La, Fa naturel bas, et le balancement long-court à trois temps.',
     },
     melody(
       'rn4b',
-      'r/q. r/q A4/e | C5/q D5/e E5/e. F5/s E5/e | D5/q B4/e G4/e. A4/s B4/e | C5/q A4/e A4/e. G#4/s A4/e | B4/q G#4/e E4/q A4/e | C5/q D5/e E5/e. F5/s E5/e | D5/q B4/e G4/e. A4/s B4/e | C5/e. B4/s A4/e G#4/e. F#4/s G#4/e | A4/h.',
-      {timeSignature: [6, 8], articulation: 'legato'},
+      'r/h r/e A4/e | C5/q D5/e E5/e. F5/s E5/e | D5/q B4/e G4/e. A4/s B4/e | C5/q A4/e A4/e. G#4/s A4/e | B4/q G#4/e E4/q A4/e | C5/q D5/e E5/e. F5/s E5/e | D5/q B4/e G4/e. A4/s B4/e | C5/e. B4/s A4/e G#4/e. F#4/s G#4/e | A4/h.',
+      {timeSignature: [3, 4], articulation: 'legato'},
     ),
   ),
   piece(
