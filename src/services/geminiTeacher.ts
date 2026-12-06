@@ -48,6 +48,7 @@ export function createGeminiClients(apiKey: string): GeminiClients {
 /** Traduit une erreur du SDK en message compréhensible (clé invalide, quota…). */
 export function describeGeminiFailure(err: unknown): string {
   if (err instanceof GeminiError) return err.message;
+  if (err instanceof Error && err.name === 'AiTimeoutError') return err.message;
   const raw = err instanceof Error ? err.message : String(err ?? '');
   if (/API[_ ]?KEY[_ ]?INVALID|API key not valid|PERMISSION_DENIED|\b(401|403)\b/i.test(raw)) {
     return 'Google a refusé la clé : elle est peut-être incomplète ou a été supprimée. Recopiez-la dans Réglages, rubrique « Aide de l’intelligence artificielle ».';
@@ -153,10 +154,26 @@ export function buildTeacherFeedbackText(params: {
   dynamicsOk: boolean;
   articulationOk: boolean;
   actionChoice: string;
-  weakNotes: Array<{expectedNoteLabel: string; measuredCentsError: number; measure: number}>;
+  weakNotes: Array<{
+    expectedNoteLabel: string;
+    measuredCentsError: number;
+    measure: number;
+    issue?: 'non_entendue' | 'mauvaise_note';
+    playedNoteLabel?: string;
+  }>;
 }): {teacherFeedback: string; specificTips: string[]} {
   const tips: string[] = [];
   for (const n of params.weakNotes.slice(0, 3)) {
+    if (n.issue === 'mauvaise_note') {
+      tips.push(
+        `Mesure ${n.measure} : ${n.expectedNoteLabel} attendu, ${n.playedNoteLabel ?? 'une autre note'} entendu. Vérifiez l’armure et les altérations.`,
+      );
+      continue;
+    }
+    if (n.issue === 'non_entendue') {
+      tips.push(`Mesure ${n.measure} : le ${n.expectedNoteLabel} n’a pas été entendu. Donnez-lui assez d’archet.`);
+      continue;
+    }
     const dir = n.measuredCentsError > 0 ? 'trop haut' : 'trop bas';
     const sign = n.measuredCentsError > 0 ? '+' : '';
     tips.push(
@@ -234,6 +251,12 @@ export function parseWorkPointMeasure(measureRef?: string): number | undefined {
 export async function evaluatePhraseWithGemini(
   clients: GeminiClients,
   telemetry: PhraseTelemetry,
+  /**
+   * Décisions calculées sur l'appareil (boucle, nuances, coups d'archet). Quand elles sont
+   * fournies, elles remplacent celles de l'IA : la validation d'un exercice ne doit pas
+   * dépendre de la connexion. L'IA apporte les notes détaillées et le texte.
+   */
+  localDecisions?: {shouldLoop: boolean; dynamicsOk: boolean; articulationOk: boolean},
 ): Promise<TeacherEvaluation> {
   if (
     !telemetry ||
@@ -275,7 +298,9 @@ export async function evaluatePhraseWithGemini(
       {
         type: 'text',
         text:
-          'Violin performance telemetry recorded locally on device (Web Audio DSP YIN pitch in cents, RMS relative dB vs mf=0dB, onset attack slope 0..1, inter-note silence ratio 0..1):\n' +
+          'Violin performance telemetry recorded locally on device (Web Audio DSP YIN pitch in cents, RMS relative dB vs mf=0dB, onset attack slope 0..1, inter-note silence ratio 0..1). ' +
+          'Notes with issue "non_entendue" were not picked up by the microphone (their cents are meaningless); notes with issue "mauvaise_note" were a different pitch (see playedNoteLabel), a reading error rather than an intonation error. ' +
+          'aggregate_metrics.dynamicsWritten / articulationWritten false means the score has no such markings: do not judge them.\n' +
           JSON.stringify(inputPayload),
       },
     ],
@@ -385,9 +410,9 @@ export async function evaluatePhraseWithGemini(
     throw new GeminiError('La réponse de l’IA était incomplète. Réessayez dans un instant.');
   }
 
-  const shouldLoop = loopAns.noul >= 0.5;
-  const dynamicsOk = dynAns.noul >= 0.5;
-  const articulationOk = artAns.noul >= 0.5;
+  const shouldLoop = localDecisions?.shouldLoop ?? loopAns.noul >= 0.5;
+  const dynamicsOk = localDecisions?.dynamicsOk ?? dynAns.noul >= 0.5;
+  const articulationOk = localDecisions?.articulationOk ?? artAns.noul >= 0.5;
   const actionChoice: TeacherNextAction =
     actionAns.choice in ACTION_LABELS
       ? (actionAns.choice as TeacherNextAction)
@@ -400,9 +425,15 @@ export async function evaluatePhraseWithGemini(
     expectedNoteLabel: string;
     measuredCentsError: number;
     status: string;
+    issue?: 'non_entendue' | 'mauvaise_note';
+    playedNoteLabel?: string;
   }>)
     .filter((n) => n.status !== 'juste')
-    .sort((a, b) => Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError));
+    .sort(
+      (a, b) =>
+        Number(b.issue === 'mauvaise_note') - Number(a.issue === 'mauvaise_note') ||
+        Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError),
+    );
 
   const {teacherFeedback, specificTips} = buildTeacherFeedbackText({
     profile: telemetry.profile,

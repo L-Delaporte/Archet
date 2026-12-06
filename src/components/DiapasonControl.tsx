@@ -11,6 +11,7 @@ import {
   ViolinAudioMonitor,
   violinSynth,
 } from '../services/audioEngine';
+import {describeMicError} from '../services/micErrors';
 import type {IntonationMode} from '../types';
 import {useWakeLock} from '../hooks/useWakeLock';
 
@@ -94,9 +95,20 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
 
   const guidedTolerance = Math.min(8, Math.max(4, Math.round(centsTolerance * 0.6)));
 
+  // Le micro entend aussi les sons de l'app (bourdon, note de référence) : pendant qu'ils
+  // sonnent, une corde ne doit jamais être marquée « accordée » sans que le violon ait joué.
+  const refToneUntilRef = useRef(0);
+  const appIsSounding = () => activeDroneMidi !== null || performance.now() < refToneUntilRef.current;
+
   // Auto-mark string as tuned when held steadily within tolerance for 650ms
   useEffect(() => {
-    if (!tunerOn || tunerMode !== 'guided' || !detectedString || guidedCentsError === null) {
+    if (
+      !tunerOn ||
+      tunerMode !== 'guided' ||
+      !detectedString ||
+      guidedCentsError === null ||
+      appIsSounding()
+    ) {
       holdStartRef.current = null;
       return;
     }
@@ -133,11 +145,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
       monitorRef.current = monitor;
       setTunerOn(true);
     } catch (err) {
-      setMicError(
-        err instanceof Error
-          ? 'Accès au microphone refusé ou indisponible sur cet appareil.'
-          : 'Impossible d’ouvrir le microphone.',
-      );
+      setMicError(describeMicError(err));
     }
   };
 
@@ -150,6 +158,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
       setActiveDroneMidi(null);
     } else {
       violinSynth.playTone({freq, durationSec: 1.5, dynamic: 'mf', articulation: 'detache'});
+      refToneUntilRef.current = performance.now() + 1900;
     }
   };
 
@@ -410,6 +419,11 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
           </button>
         </div>
 
+        {tunerOn && activeDroneMidi !== null && (
+          <p className="mt-3 rounded-xl bg-[#FEF3C7] px-3 py-2 text-sm text-[#78350F]" role="status">
+            Le bourdon sonne : l’accordeur l’entend aussi. Coupez-le pour accorder une corde.
+          </p>
+        )}
         {micError && (
           <p className="mt-3 rounded-lg border border-[#B91C1C]/30 bg-[#B91C1C]/5 px-3 py-2 text-xs text-[#B91C1C]">
             {micError}

@@ -2,6 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {ChevronLeft, ChevronRight} from 'lucide-react';
 import type {NotePerformanceMetric, ScoreNote, ScorePiece} from '../types';
 import {midiToFrenchLabel} from '../services/audioEngine';
+import {ACCIDENTAL_GLYPH, accidentalsForNotes, spellNote, type Accidental} from '../services/notation';
 
 interface EngravedScoreProps {
   piece: ScorePiece;
@@ -12,30 +13,6 @@ interface EngravedScoreProps {
   onSelectNote?: (note: ScoreNote, index: number) => void;
   compact?: boolean;
   measuresPerSystem?: number;
-}
-
-const PC_TO_DIATONIC_SHARP = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
-const PC_IS_SHARP = [false, true, false, true, false, false, true, false, true, false, true, false];
-const PC_TO_DIATONIC_FLAT = [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6];
-const PC_IS_FLAT = [false, true, false, true, false, false, true, false, true, false, true, false];
-
-function midiToStaffPosition(midi: number, sharpsOrFlats: number) {
-  const pc = ((midi % 12) + 12) % 12;
-  const octave = Math.floor(midi / 12) - 1;
-  const useFlats = sharpsOrFlats < 0;
-  const deg = useFlats ? PC_TO_DIATONIC_FLAT[pc] : PC_TO_DIATONIC_SHARP[pc];
-  const step = (octave - 4) * 7 + (deg - 2);
-
-  const keySharpPcs = [6, 1, 8, 3].slice(0, Math.max(0, sharpsOrFlats));
-  const keyFlatPcs = [10, 3, 8, 1].slice(0, Math.max(0, -sharpsOrFlats));
-
-  let accidental: '#' | 'b' | null = null;
-  if (useFlats) {
-    if (PC_IS_FLAT[pc] && !keyFlatPcs.includes(pc)) accidental = 'b';
-  } else {
-    if (PC_IS_SHARP[pc] && !keySharpPcs.includes(pc)) accidental = '#';
-  }
-  return {step, accidental};
 }
 
 function prefersReducedMotion() {
@@ -109,7 +86,7 @@ interface PositionedNote {
   x: number;
   y: number;
   step: number;
-  accidental: '#' | 'b' | null;
+  accidental: Accidental | null;
   stemUp: boolean;
   stemTipY: number;
   beamed: boolean;
@@ -165,6 +142,12 @@ export const EngravedScore: React.FC<EngravedScoreProps> = ({
   const keySigWidth = Math.abs(piece.sharpsOrFlats) * 10 + (piece.sharpsOrFlats !== 0 ? 8 : 0);
   const timeSigWidth = 26;
 
+  // Altérations à graver (armure, altérations accidentelles et bécarres dans la mesure).
+  const accidentalMap = useMemo(
+    () => accidentalsForNotes(piece.notes, piece.sharpsOrFlats),
+    [piece.notes, piece.sharpsOrFlats],
+  );
+
   // Partition measures into multi-system lines (default 4 measures per system)
   const systems = useMemo<SystemLayout[]>(() => {
     const uniqueMeasures = Array.from(new Set(piece.notes.map((n) => n.measure))).sort(
@@ -205,9 +188,8 @@ export const EngravedScore: React.FC<EngravedScoreProps> = ({
           lastMeasure = note.measure;
         }
 
-        const {step, accidental} = note.isRest
-          ? {step: 4, accidental: null}
-          : midiToStaffPosition(note.midi, piece.sharpsOrFlats);
+        const step = note.isRest ? 4 : spellNote(note.midi, piece.sharpsOrFlats).step;
+        const accidental = note.isRest ? null : (accidentalMap.get(note.id) ?? null);
         const y = bottomLineY - step * halfGap;
         const stemUp = step < 4;
         const stemTipY = stemUp ? y - 28 : y + 28;
@@ -317,7 +299,7 @@ export const EngravedScore: React.FC<EngravedScoreProps> = ({
         width,
       };
     });
-  }, [piece.notes, piece.sharpsOrFlats, measuresPerSystem, keySigWidth, bottomLineY, halfGap, compact]);
+  }, [piece.notes, piece.sharpsOrFlats, accidentalMap, measuresPerSystem, keySigWidth, bottomLineY, halfGap, compact]);
 
   const SYSTEMS_PER_PAGE = 6;
   const totalPages = Math.max(1, Math.ceil(systems.length / SYSTEMS_PER_PAGE));
@@ -404,8 +386,8 @@ export const EngravedScore: React.FC<EngravedScoreProps> = ({
   const pageLastMeasure =
     pageLastSys?.measures[pageLastSys.measures.length - 1] ?? pageFirstMeasure;
 
-  const sharpSteps = [8, 5, 9, 6];
-  const flatSteps = [4, 7, 3, 6];
+  const sharpSteps = [8, 5, 9, 6, 3, 7, 4];
+  const flatSteps = [4, 7, 3, 6, 2, 5, 1];
 
   return (
     <div className="w-full space-y-2 rounded-2xl border border-[#E4DBCD] bg-[#FFFDF9] p-3 sm:p-4">
@@ -785,7 +767,7 @@ export const EngravedScore: React.FC<EngravedScoreProps> = ({
                             fill={noteColor}
                             fontFamily="Georgia, serif"
                           >
-                            {accidental === '#' ? '♯' : '♭'}
+                            {ACCIDENTAL_GLYPH[accidental]}
                           </text>
                         )}
 
@@ -961,8 +943,11 @@ export const EngravedScore: React.FC<EngravedScoreProps> = ({
                             fill={metric.status === 'faux' ? '#B91C1C' : '#B45309'}
                             fontFamily="IBM Plex Mono, monospace"
                           >
-                            {metric.measuredCentsError > 0 ? '+' : ''}
-                            {Math.round(metric.measuredCentsError)}c
+                            {metric.issue === 'non_entendue'
+                              ? '?'
+                              : metric.issue === 'mauvaise_note'
+                                ? (metric.playedNoteLabel ?? '≠').replace(/ \d+$/, '')
+                                : `${metric.measuredCentsError > 0 ? '+' : ''}${Math.round(metric.measuredCentsError)}c`}
                           </text>
                         )}
 

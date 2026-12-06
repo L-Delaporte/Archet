@@ -29,6 +29,7 @@ import {useWakeLock} from '../hooks/useWakeLock';
 import {setAppBusy} from '../services/appUpdate';
 import {
   computeTargetCentsError,
+  isMinorKey,
   type LiveAudioFrame,
   midiToFreq,
   midiToFrenchLabel,
@@ -37,8 +38,10 @@ import {
   violinSynth,
 } from '../services/audioEngine';
 import {evaluatePhraseLocallyOffline, checkPhraseAgainstProfile} from '../services/offlineEvaluator';
+import {buildPhraseTelemetry, computeNoteMetrics} from '../services/phraseMetrics';
+import {describeMicError} from '../services/micErrors';
 import {getActiveGeminiApiKey} from '../services/geminiKey';
-import {describeAiFailure, loadGemini} from '../services/geminiLazy';
+import {describeAiFailure, loadGemini, withTimeout} from '../services/geminiLazy';
 import {
   type PupitreLiveState,
   type PupitreRemoteCommand,
@@ -88,6 +91,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 }) => {
   const profile = PEDAGOGICAL_PROFILES[settings.profile];
   const intonationMode = settings.intonationMode ?? 'equal';
+  const pieceIsMinor = isMinorKey(piece.keySignature);
 
   const [bpm, setBpm] = useState(piece.targetBpm);
   const [playMode, setPlayMode] = useState<PracticePlayMode>(
@@ -365,10 +369,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           setCalibrationMsg('Signal trop faible : rapprochez le micro et réessayez.');
         }
       }, 2000);
-    } catch {
+    } catch (err) {
       setIsCalibrating(false);
       setCalibrationMsg(null);
-      setErrorMsg('Autorisez le micro pour régler votre niveau sonore.');
+      setErrorMsg(describeMicError(err));
     }
   };
 
@@ -376,200 +380,27 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     notes: ScoreNote[],
     samplesMap: Map<string, LiveAudioFrame[]>,
   ): PhraseTelemetry {
-    const tol = profile.centsTolerance;
-    const playableNotes = notes.filter((n) => !n.isRest && n.midi > 0);
-    const noteMetrics: NotePerformanceMetric[] = playableNotes.map((note) => {
-      const frames = samplesMap.get(note.id) ?? [];
-      const pitched = frames.filter((f) => f.frequency !== null && f.midi !== null);
-
-      let measuredCentsError = 0;
-      let pitchStabilityCents = 0;
-      let vibratoRateHz = 0;
-      let vibratoWidthCents = 0;
-      let measuredRelativeDb = -18;
-      let attackSlopeScore = 0.5;
-      let interNoteSilenceRatio = 0.15;
-      let spectralFluxScore = 0.2;
-      let spectralCentroidHz = 0;
-
-      if (pitched.length > 0) {
-        const centsArr = pitched.map((f) =>
-          computeTargetCentsError({
-            measuredFreq: f.frequency as number,
-            expectedMidi: note.midi,
-            referenceA4Hz: settings.referenceA4Hz,
-            intonationMode,
-            sharpsOrFlats: piece.sharpsOrFlats,
-          }),
-        );
-        const clamped = centsArr.map((c) => Math.max(-120, Math.min(120, c))).sort((a, b) => a - b);
-        measuredCentsError = Number(clamped[Math.floor(clamped.length / 2)].toFixed(1));
-
-        const mean = clamped.reduce((a, b) => a + b, 0) / clamped.length;
-        pitchStabilityCents = Number(
-          Math.sqrt(clamped.reduce((a, b) => a + (b - mean) ** 2, 0) / clamped.length).toFixed(1),
-        );
-
-        const vibRates = pitched.map((f) => f.vibratoRateHz).filter((v) => v > 0);
-        if (vibRates.length > 0) {
-          vibratoRateHz = Number((vibRates.reduce((a, b) => a + b, 0) / vibRates.length).toFixed(1));
-        }
-        const vibWidths = pitched.map((f) => f.vibratoWidthCents).filter((v) => v > 0);
-        if (vibWidths.length > 0) {
-          vibratoWidthCents = Math.round(
-            vibWidths.reduce((a, b) => a + b, 0) / vibWidths.length,
-          );
-        }
-
-        const relDbs = frames.map((f) => f.relativeDb).sort((a, b) => a - b);
-        measuredRelativeDb = Number(relDbs[Math.floor(relDbs.length * 0.7)].toFixed(1));
-
-        // Combine RMS attack rise with spectral flux transient crispness
-        const headCount = Math.max(2, Math.floor(frames.length * 0.28));
-        const headFrames = frames.slice(0, headCount);
-        const headDbs = headFrames.map((f) => f.rmsDb);
-        const rise = Math.max(...headDbs) - headDbs[0];
-        const maxHeadFlux = Math.max(0, ...headFrames.map((f) => f.spectralFlux));
-        spectralFluxScore = Number(Math.min(1, maxHeadFlux * 2.2).toFixed(2));
-        const rmsSlope = Math.max(0, Math.min(1, rise / 24));
-        attackSlopeScore = Number(Math.min(1, rmsSlope * 0.6 + spectralFluxScore * 0.4).toFixed(2));
-
-        const centroids = pitched.map((f) => f.spectralCentroidHz).filter((c) => c > 0);
-        if (centroids.length > 0) {
-          spectralCentroidHz = Math.round(
-            centroids.reduce((a, b) => a + b, 0) / centroids.length,
-          );
-        }
-
-        const tailFrames = frames.slice(Math.floor(frames.length * 0.72));
-        const quietTail = tailFrames.filter((f) => f.rmsDb < settings.calibratedMfDb - 14).length;
-        interNoteSilenceRatio =
-          tailFrames.length > 0 ? Number((quietTail / tailFrames.length).toFixed(2)) : 0;
-      } else {
-        measuredCentsError = -45;
-      }
-
-      const absErr = Math.abs(measuredCentsError);
-      const status: NotePerformanceMetric['status'] =
-        pitched.length === 0
-          ? 'faux'
-          : absErr <= tol
-            ? 'juste'
-            : absErr <= tol * 1.7
-              ? 'ajuster'
-              : 'faux';
-
-      return {
-        noteId: note.id,
-        measure: note.measure,
-        expectedMidi: note.midi,
-        expectedNoteLabel: midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0),
-        measuredCentsError,
-        pitchStabilityCents,
-        vibratoRateHz,
-        vibratoWidthCents,
-        expectedDynamic: note.dynamic,
-        measuredRelativeDb,
-        expectedArticulation: note.articulation,
-        attackSlopeScore,
-        interNoteSilenceRatio,
-        spectralFluxScore,
-        spectralCentroidHz,
-        detectedSamples: pitched.length,
-        status,
-      };
+    const noteMetrics = computeNoteMetrics(notes, samplesMap, {
+      toleranceCents: profile.centsTolerance,
+      referenceA4Hz: settings.referenceA4Hz,
+      intonationMode,
+      sharpsOrFlats: piece.sharpsOrFlats,
+      minor: pieceIsMinor,
+      calibratedMfDb: settings.calibratedMfDb,
     });
-
     return buildTelemetryEnvelope(noteMetrics);
   }
 
   function buildTelemetryEnvelope(noteMetrics: NotePerformanceMetric[]): PhraseTelemetry {
-    const absErrors = noteMetrics.map((n) => Math.abs(n.measuredCentsError));
-    const meanAbsCents = Number(
-      (absErrors.reduce((a, b) => a + b, 0) / Math.max(1, absErrors.length)).toFixed(1),
-    );
-    const maxAbsCents = Number(Math.max(0, ...absErrors).toFixed(1));
-    const inTuneRatio = Number(
-      (
-        noteMetrics.filter((n) => n.status === 'juste').length / Math.max(1, noteMetrics.length)
-      ).toFixed(2),
-    );
-
-    const dbs = noteMetrics.map((n) => n.measuredRelativeDb);
-    const dynamicContrastDb =
-      dbs.length > 0 ? Number((Math.max(...dbs) - Math.min(...dbs)).toFixed(1)) : 0;
-
-    const dynMatches = noteMetrics.filter((n) => {
-      if (n.expectedDynamic === 'p') return n.measuredRelativeDb <= -2.5;
-      if (n.expectedDynamic === 'f') return n.measuredRelativeDb >= 2.5;
-      return n.measuredRelativeDb >= -6 && n.measuredRelativeDb <= 6;
-    }).length;
-    const dynamicMatchRatio = Number((dynMatches / Math.max(1, noteMetrics.length)).toFixed(2));
-
-    const artMatches = noteMetrics.filter((n) => {
-      if (n.expectedArticulation === 'legato') return n.interNoteSilenceRatio <= 0.25;
-      if (n.expectedArticulation === 'staccato') {
-        return n.interNoteSilenceRatio >= 0.32 || (n.spectralFluxScore ?? 0) >= 0.35;
-      }
-      if (n.expectedArticulation === 'spiccato') {
-        return n.interNoteSilenceRatio >= 0.35 && n.attackSlopeScore >= 0.4;
-      }
-      if (n.expectedArticulation === 'martele') {
-        return n.attackSlopeScore >= 0.5 || (n.spectralFluxScore ?? 0) >= 0.45;
-      }
-      return true;
-    }).length;
-    const articulationMatchRatio = Number(
-      (artMatches / Math.max(1, noteMetrics.length)).toFixed(2),
-    );
-
-    const vibratoNotes = noteMetrics.filter((n) => n.vibratoRateHz >= 3);
-    const vibratoPresentRatio = Number(
-      (vibratoNotes.length / Math.max(1, noteMetrics.length)).toFixed(2),
-    );
-
-    const byMeasure = new Map<number, number[]>();
-    noteMetrics.forEach((n) => {
-      const arr = byMeasure.get(n.measure) ?? [];
-      arr.push(Math.abs(n.measuredCentsError));
-      byMeasure.set(n.measure, arr);
-    });
-    let weakestMeasure = noteMetrics[0]?.measure ?? 1;
-    let weakestAvg = -1;
-    byMeasure.forEach((errs, m) => {
-      const avg = errs.reduce((a, b) => a + b, 0) / errs.length;
-      if (avg > weakestAvg) {
-        weakestAvg = avg;
-        weakestMeasure = m;
-      }
-    });
-
-    return {
-      pieceId: piece.id,
-      pieceTitle: piece.title,
-      pillar: piece.pillar,
-      level: piece.level,
-      profile: settings.profile,
-      referenceA4Hz: settings.referenceA4Hz,
+    return buildPhraseTelemetry(noteMetrics, {
+      piece,
+      settings,
+      toleranceCents: profile.centsTolerance,
       intonationMode,
       playMode,
-      targetBpm: piece.targetBpm,
       playedBpm: bpm,
-      isLoopAttempt: loopMeasure !== null,
-      loopMeasure: loopMeasure ?? undefined,
-      noteMetrics,
-      aggregate: {
-        meanAbsCents,
-        maxAbsCents,
-        inTuneRatio,
-        dynamicContrastDb,
-        dynamicMatchRatio,
-        articulationMatchRatio,
-        vibratoPresentRatio,
-        weakestMeasure,
-        weakestMeasureAvgCents: Number(Math.max(0, weakestAvg).toFixed(1)),
-      },
-    };
+      loopMeasure,
+    });
   }
 
   function applyTeacherEvaluation(teacherEval: TeacherEvaluation, telemetry: PhraseTelemetry) {
@@ -615,7 +446,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         : Math.max(6, Math.round((activeNotes.reduce((a, n) => a + n.durationBeats, 0) * 60) / bpm));
 
     const weakNotes: WeakNoteEntry[] = telemetry.noteMetrics
-      .filter((n) => n.status !== 'juste' && n.detectedSamples > 0)
+      .filter((n) => n.status !== 'juste' && n.detectedSamples > 0 && !n.issue)
       .sort((a, b) => Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError))
       .slice(0, 4)
       .map((n) => ({
@@ -654,14 +485,23 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       return;
     }
 
+    // La décision de validation reste calculée sur l'appareil : la même prise doit donner le
+    // même résultat avec ou sans connexion. L'IA apporte les notes détaillées et le texte.
+    const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
     try {
       const {createGeminiClients, evaluatePhraseWithGemini} = await loadGemini();
-      const data = await evaluatePhraseWithGemini(createGeminiClients(apiKey), telemetry);
+      const data = await withTimeout(
+        evaluatePhraseWithGemini(createGeminiClients(apiKey), telemetry, {
+          shouldLoop: localEval.shouldLoopMeasure.decision,
+          dynamicsOk: localEval.dynamicsRespected.decision,
+          articulationOk: localEval.articulationRespected.decision,
+        }),
+        15_000,
+      );
       applyTeacherEvaluation(data, telemetry);
     } catch (err) {
       // Repli automatique sur l’évaluation locale (réseau, quota, clé refusée…)
       console.warn('Évaluation Gemini indisponible, repli local :', await describeAiFailure(err));
-      const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
       applyTeacherEvaluation(localEval, telemetry);
     }
   }
@@ -794,6 +634,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 referenceA4Hz: settings.referenceA4Hz,
                 intonationMode,
                 sharpsOrFlats: piece.sharpsOrFlats,
+                minor: pieceIsMinor,
               });
               const waitTol = Math.max(14, tol * 1.25);
               if (Math.abs(err) <= waitTol) {
@@ -831,6 +672,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     referenceA4Hz: settings.referenceA4Hz,
                     intonationMode,
                     sharpsOrFlats: piece.sharpsOrFlats,
+                    minor: pieceIsMinor,
                   }),
                 );
                 if (errNext <= 45) {
@@ -860,9 +702,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         rec.start(stream);
         takeRecorderRef.current = rec;
       }
-    } catch {
+    } catch (err) {
       setErrorMsg(
-        'Microphone inaccessible ou refusé. Autorisez le micro ou utilisez « Essai guidé sans micro » pour tester le bilan du professeur.',
+        `${describeMicError(err)} En attendant, « Essai guidé sans micro » permet de découvrir le bilan.`,
       );
       return;
     }
@@ -1206,12 +1048,16 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     }
   };
 
+  // Nuances et coups d'archet ne sont jugés que s'ils sont écrits sur la partition.
+  const writtenNotes = piece.notes.filter((n) => !n.isRest && n.midi > 0);
+  const dynamicsWritten = writtenNotes.some((n) => n.dynamic !== 'mf');
+  const articulationWritten = writtenNotes.some((n) => n.articulation !== 'detache');
   const rubricItems = evaluation
     ? [
-        {label: 'Justesse', data: evaluation.intonation},
-        {label: 'Nuances', data: evaluation.dynamics},
-        {label: 'Coups d’archet', data: evaluation.articulation},
-        {label: 'Régularité', data: evaluation.stability},
+        {label: 'Justesse', data: evaluation.intonation, evaluated: true},
+        {label: 'Nuances', data: evaluation.dynamics, evaluated: dynamicsWritten},
+        {label: 'Coups d’archet', data: evaluation.articulation, evaluated: articulationWritten},
+        {label: 'Régularité', data: evaluation.stability, evaluated: true},
       ]
     : [];
 
@@ -1380,6 +1226,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     settings.referenceA4Hz,
                     intonationMode,
                     piece.sharpsOrFlats,
+                    pieceIsMinor,
                   ),
                   durationSec: 0.9,
                   dynamic: note.dynamic,
@@ -1642,6 +1489,22 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
               <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {rubricItems.map((item) => {
+                  if (!item.evaluated) {
+                    return (
+                      <div
+                        key={item.label}
+                        className="rounded-xl border border-dashed border-[#E4DBCD] bg-[#F9F6F0] p-3"
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs font-medium text-[#57534E]">{item.label}</span>
+                          <span className="font-mono text-base font-semibold text-[#78716C]">—</span>
+                        </div>
+                        <div className="mt-2 text-[11px] leading-snug text-[#78716C]">
+                          Rien d’indiqué sur la partition
+                        </div>
+                      </div>
+                    );
+                  }
                   const pct = item.data.normalized;
                   const tone =
                     pct >= 75
@@ -1679,7 +1542,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         evaluation.dynamicsRespected.decision ? 'text-[#15803D]' : 'text-[#B45309]'
                       }`}
                     >
-                      {evaluation.dynamicsRespected.decision ? '✓ Respectées' : '▲ À accentuer'}
+                      {!dynamicsWritten
+                        ? 'Non indiquées'
+                        : evaluation.dynamicsRespected.decision
+                          ? '✓ Respectées'
+                          : '▲ À accentuer'}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-sm">
@@ -1691,7 +1558,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                           : 'text-[#B45309]'
                       }`}
                     >
-                      {evaluation.articulationRespected.decision ? '✓ Conforme' : '▲ À préciser'}
+                      {!articulationWritten
+                        ? 'Non indiqué'
+                        : evaluation.articulationRespected.decision
+                          ? '✓ Conforme'
+                          : '▲ À préciser'}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-sm">

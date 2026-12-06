@@ -37,9 +37,10 @@ import {
 } from '../services/lessonRecorder';
 import {useWakeLock} from '../hooks/useWakeLock';
 import {setAppBusy} from '../services/appUpdate';
+import {describeMicError} from '../services/micErrors';
 import {useActiveGeminiApiKey} from '../services/geminiKey';
 import {AiInfoButton} from './AiInfoButton';
-import {describeAiFailure, loadGemini} from '../services/geminiLazy';
+import {describeAiFailure, loadGemini, withTimeout} from '../services/geminiLazy';
 import type {
   LessonMarker,
   LessonReport,
@@ -223,9 +224,9 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     try {
       await startLessonRecording();
       setRecoveredDraft(null);
-    } catch {
+    } catch (err) {
       setErrorMsg(
-        'Accès au microphone refusé ou indisponible. Vous pouvez importer un mémo audio ou saisir vos notes de cours ci-dessous.',
+        `${describeMicError(err)} Vous pouvez aussi importer un mémo audio ou saisir vos notes de cours ci-dessous.`,
       );
     }
   };
@@ -324,7 +325,8 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       }
 
       const {analyzeLessonWithGemini, createGeminiClients} = await loadGemini();
-      const report = await analyzeLessonWithGemini(createGeminiClients(geminiApiKey), {
+      // Un cours long peut demander plusieurs minutes d'écoute ; au-delà, on rend la main.
+      const report = await withTimeout(analyzeLessonWithGemini(createGeminiClients(geminiApiKey), {
         title: title.trim() || 'Cours de violon',
         teacherName: teacherName.trim() || 'Professeur',
         durationSec: elapsedSec,
@@ -334,7 +336,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         markers,
         repertoireSummary: repertoire.map((r) => ({id: r.id, title: r.title})),
         nextStageByPillar,
-      });
+      }), 5 * 60_000);
       await storeLesson(report);
     } catch (err) {
       setErrorMsg(

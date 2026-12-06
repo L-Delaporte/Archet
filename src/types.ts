@@ -123,6 +123,14 @@ export interface NotePerformanceMetric {
   spectralCentroidHz?: number; // average brightness in Hz
   detectedSamples: number;
   status: 'juste' | 'ajuster' | 'faux';
+  /**
+   * Problème qui n'est pas une question de justesse : la note n'a pas été entendue, ou
+   * c'est une autre note qui a été jouée (altération oubliée…). Les cents de ces notes
+   * n'ont pas de sens et sont exclus des moyennes de justesse.
+   */
+  issue?: 'non_entendue' | 'mauvaise_note';
+  /** Note réellement entendue, quand ce n'était pas la bonne. */
+  playedNoteLabel?: string;
 }
 
 export interface PhraseTelemetry {
@@ -149,6 +157,14 @@ export interface PhraseTelemetry {
     vibratoPresentRatio: number;
     weakestMeasure: number;
     weakestMeasureAvgCents: number;
+    /** Notes jouées mais non entendues par le micro. */
+    missedNotes?: number;
+    /** Notes jouées à la place d'une autre (plus d'un quart de ton d'écart). */
+    wrongNotes?: number;
+    /** La partition indique des nuances (p, f, cresc.) : sinon elles ne sont pas évaluées. */
+    dynamicsWritten?: boolean;
+    /** La partition indique des coups d'archet autres que le détaché. */
+    articulationWritten?: boolean;
   };
 }
 
