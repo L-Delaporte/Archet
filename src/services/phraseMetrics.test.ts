@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest';
 import type {ScoreNote} from '../types';
 import {midiToFreq, type LiveAudioFrame} from './audioEngine';
 import {evaluatePhraseLocallyOffline} from './offlineEvaluator';
-import {buildPhraseTelemetry, computeNoteMetric, computeNoteMetrics, pitchDriftCents} from './phraseMetrics';
+import {buildPhraseTelemetry, computeNoteMetric, computeNoteMetrics, measuredBpm, pitchDriftCents} from './phraseMetrics';
 
 const CTX = {
   toleranceCents: 15,
@@ -132,5 +132,45 @@ describe('bilan local à partir des mesures', () => {
     const evaluation = evaluatePhraseLocallyOffline(t, 15);
     expect(evaluation.dynamics.topLevelLabel).toBe('Non évalué');
     expect(evaluation.articulation.topLevelLabel).toBe('Non évalué');
+  });
+});
+
+describe('tempo réellement joué', () => {
+  /** Trames commençant à `startMs`. */
+  const at = (midi: number, startMs: number) =>
+    frames(midi, 10).map((f) => ({...f, timestampMs: f.timestampMs + startMs}));
+
+  it('mesure le tempo à partir du début des notes, même avec des départs imprécis', () => {
+    // Noires à 60 battements/min (1 s), avec ±60 ms de flottement.
+    const notes = [0, 1, 2, 3, 4, 5].map((i) => note(`n${i}`, 69, 1 + Math.floor(i / 4)));
+    const jitter = [0, 60, -40, 50, -60, 20];
+    const samples = new Map(notes.map((n, i) => [n.id, at(69, i * 1000 + jitter[i])]));
+    expect(measuredBpm(notes, samples)).toBeGreaterThanOrEqual(58);
+    expect(measuredBpm(notes, samples)).toBeLessThanOrEqual(62);
+  });
+
+  it('compte les silences et les notes longues dans la position en temps', () => {
+    const notes = [
+      note('a', 69, 1, {durationBeats: 2}),
+      note('r', 0, 1, {isRest: true}),
+      note('b', 71, 1),
+      note('c', 73, 2),
+      note('d', 74, 2, {durationBeats: 2}),
+      note('e', 76, 2),
+    ];
+    // À 120 battements/min : 0,5 s par temps. Débuts aux temps 0, 3, 4, 6.
+    const samples = new Map([
+      ['a', at(69, 0)],
+      ['b', at(71, 1500)],
+      ['c', at(73, 2000)],
+      ['d', at(74, 2500)],
+      ['e', at(76, 3500)],
+    ]);
+    expect(measuredBpm(notes, samples)).toBe(120);
+  });
+
+  it('ne conclut pas avec trop peu de notes entendues', () => {
+    const notes = [note('a', 69), note('b', 71), note('c', 73)];
+    expect(measuredBpm(notes, new Map([['a', at(69, 0)], ['b', at(71, 1000)]]))).toBeNull();
   });
 });

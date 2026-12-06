@@ -39,7 +39,7 @@ import {
   violinSynth,
 } from '../services/audioEngine';
 import {evaluatePhraseLocallyOffline, checkPhraseAgainstProfile} from '../services/offlineEvaluator';
-import {buildPhraseTelemetry, computeNoteMetrics, FORTE_MIN_DB, PIANO_MAX_DB} from '../services/phraseMetrics';
+import {buildPhraseTelemetry, computeNoteMetrics, FORTE_MIN_DB, measuredBpm, PIANO_MAX_DB} from '../services/phraseMetrics';
 import {choosePhrasePriorities} from '../services/phrasePriorities';
 import {
   breakStore,
@@ -490,17 +490,19 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       minor: pieceIsMinor,
       calibratedMfDb: settings.calibratedMfDb,
     });
-    return buildTelemetryEnvelope(noteMetrics);
+    // En mode souple, c'est l'élève qui mène : on retient le tempo vraiment joué, pas le curseur.
+    const played = playMode === 'flexible' ? measuredBpm(notes, samplesMap) : null;
+    return buildTelemetryEnvelope(noteMetrics, played ?? undefined);
   }
 
-  function buildTelemetryEnvelope(noteMetrics: NotePerformanceMetric[]): PhraseTelemetry {
+  function buildTelemetryEnvelope(noteMetrics: NotePerformanceMetric[], playedBpm: number = bpm): PhraseTelemetry {
     return buildPhraseTelemetry(noteMetrics, {
       piece,
       settings,
       toleranceCents: profile.centsTolerance,
       intonationMode,
       playMode,
-      playedBpm: bpm,
+      playedBpm,
       loopMeasure,
     });
   }

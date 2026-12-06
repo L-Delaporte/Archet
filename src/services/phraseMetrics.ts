@@ -270,3 +270,34 @@ export function buildPhraseTelemetry(noteMetrics: NotePerformanceMetric[], ctx: 
     },
   };
 }
+
+/**
+ * Tempo réellement joué (battements par minute), d'après le début de chaque note entendue :
+ * pente de la droite « instant de début ↔ position en temps » (moindres carrés), ce qui
+ * tolère quelques départs imprécis. Null s'il y a trop peu de notes pour conclure.
+ * Sert en mode souple, où c'est l'élève qui mène le tempo.
+ */
+export function measuredBpm(notes: ScoreNote[], samplesMap: Map<string, LiveAudioFrame[]>): number | null {
+  const points: Array<{beat: number; ms: number}> = [];
+  let beat = 0;
+  for (const n of notes) {
+    const frames = samplesMap.get(n.id) ?? [];
+    const first = frames.find((f) => f.frequency !== null);
+    if (!n.isRest && n.midi > 0 && first) points.push({beat, ms: first.timestampMs});
+    beat += n.durationBeats;
+  }
+  if (points.length < 4) return null;
+  const span = points[points.length - 1].beat - points[0].beat;
+  if (span < 3) return null;
+  const mb = points.reduce((s, p) => s + p.beat, 0) / points.length;
+  const mt = points.reduce((s, p) => s + p.ms, 0) / points.length;
+  let num = 0;
+  let den = 0;
+  points.forEach((p) => {
+    num += (p.beat - mb) * (p.ms - mt);
+    den += (p.beat - mb) ** 2;
+  });
+  const msPerBeat = num / den;
+  if (!(msPerBeat > 0)) return null;
+  return Math.round(60_000 / msPerBeat);
+}
