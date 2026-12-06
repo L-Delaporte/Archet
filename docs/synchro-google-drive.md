@@ -45,3 +45,28 @@ heure : ensuite, la synchro attend que l'utilisateur touche « Reconnecter et sy
 `drive.appdata` n'est pas une portée « restreinte » : pour ouvrir l'app à d'autres personnes,
 il suffit de publier l'écran de consentement (vérification de marque Google, sans audit de
 sécurité).
+
+## Sortir du mode Test (ouvrir la connexion Google à tous)
+
+En mode **Test**, seuls les comptes ajoutés dans « Utilisateurs test » peuvent se connecter, et
+l'autorisation expire au bout de 7 jours. La portée `drive.appdata` est classée « non sensible »
+par Google : la publication ne demande pas d'audit de sécurité, seulement la vérification de la
+marque (nom et logo affichés dans la fenêtre Google).
+
+1. **Page d'accueil et règles de confidentialité** : déjà publiées avec l'app.
+   - Page d'accueil : `https://l-delaporte.github.io/Archet/` (lien « Règles de confidentialité »
+     en bas de page).
+   - Règles de confidentialité : `https://l-delaporte.github.io/Archet/confidentialite.html`.
+2. **Prouver que le domaine vous appartient** (Google Search Console,
+   <https://search.google.com/search-console>) : ajouter la propriété « Préfixe de l'URL »
+   `https://l-delaporte.github.io/` et choisir la méthode « Fichier HTML ». Ce fichier doit être à
+   la racine du domaine, pas sous `/Archet/` : créer le dépôt public `L-Delaporte.github.io`
+   (site personnel GitHub Pages), y déposer le fichier `google….html` fourni par Google, activer
+   Pages sur ce dépôt, puis cliquer « Valider ». Le compte Google utilisé doit être propriétaire
+   ou éditeur du projet Google Cloud « larchet ».
+3. **Google Auth Platform → Branding** : nom « L'Archet », e-mail d'assistance, logo facultatif
+   (`public/pwa-512x512.png` redimensionné en 120 × 120), page d'accueil et règles de
+   confidentialité ci-dessus, domaine autorisé `l-delaporte.github.io`, e-mail du développeur.
+4. **Audience → Publier l'application** (passage en « Production »).
+5. **Centre de vérification** : lancer la vérification de la marque. Elle est souvent automatique
+   (quelques minutes) ; sinon Google répond sous 2 à 3 jours ouvrés.

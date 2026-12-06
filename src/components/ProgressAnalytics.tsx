@@ -1,10 +1,22 @@
 import React, {useMemo, useState} from 'react';
 import {Activity, TrendingUp, Volume2} from 'lucide-react';
+import {PILLAR_META} from '../data/curriculum';
 import {midiToFreq, violinSynth} from '../services/audioEngine';
-import type {IntonationMode, PracticeSessionRecord} from '../types';
+import {
+  dailyAverages,
+  exercisesValidatedThisWeek,
+  filterHistory,
+  recentDays,
+  streakDays,
+  weeklyPlayMinutes,
+  type DayPoint,
+  type PillarFilter,
+} from '../services/progressStats';
+import type {IntonationMode, PracticeSessionRecord, SkillPillar} from '../types';
 
 interface ProgressAnalyticsProps {
   history: PracticeSessionRecord[];
+  completedExercises?: string[];
   referenceA4Hz: number;
   intonationMode?: IntonationMode;
 }
@@ -16,90 +28,57 @@ interface AggregatedWeakNote {
   totalOccurrences: number;
 }
 
-function computeStreakDays(history: PracticeSessionRecord[]): number {
-  if (history.length === 0) return 0;
-  const dayKeys = new Set<string>();
-  history.forEach((rec) => {
-    const d = new Date(rec.dateIso);
-    if (!Number.isNaN(d.getTime())) {
-      dayKeys.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
-    }
-  });
-  const cursor = new Date();
-  const keyOf = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-  if (!dayKeys.has(keyOf(cursor))) {
-    cursor.setDate(cursor.getDate() - 1);
-    if (!dayKeys.has(keyOf(cursor))) return 0;
-  }
-  let streak = 0;
-  while (dayKeys.has(keyOf(cursor))) {
-    streak++;
-    cursor.setDate(cursor.getDate() - 1);
-  }
-  return streak;
+function shortDay(day: string): string {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('fr-FR', {day: '2-digit', month: 'short'});
 }
 
 export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
-  history,
+  history: allHistory,
+  completedExercises = [],
   referenceA4Hz,
   intonationMode = 'equal',
 }) => {
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [filter, setFilter] = useState<PillarFilter>('all');
 
-  const chronological = useMemo(
-    () =>
-      [...history]
-        .sort((a, b) => a.dateIso.localeCompare(b.dateIso))
-        .slice(-14),
-    [history],
-  );
+  // Domaines réellement travaillés, pour ne proposer que des filtres utiles
+  const pillarsPlayed = useMemo(() => {
+    const set = new Set<SkillPillar>();
+    allHistory.forEach((r) => set.add(r.pillar));
+    return Array.from(set);
+  }, [allHistory]);
+
+  const history = useMemo(() => filterHistory(allHistory, filter), [allHistory, filter]);
+  // Une valeur par jour : comparer des jours entre eux plutôt que des phrases isolées.
+  const chronological = useMemo<DayPoint[]>(() => dailyAverages(history, 30), [history]);
+  const calendar = useMemo(() => recentDays(allHistory, 28), [allHistory]);
 
   const stats = useMemo(() => {
-    const now = Date.now();
-    const sevenDaysMs = 7 * 24 * 3600 * 1000;
-    let weeklySeconds = 0;
-    let passedCount = 0;
-
-    history.forEach((rec) => {
-      if (rec.passed) passedCount++;
-      const t = new Date(rec.dateIso).getTime();
-      if (!Number.isNaN(t) && now - t <= sevenDaysMs) {
-        weeklySeconds += rec.durationSec && rec.durationSec > 0 ? rec.durationSec : 90;
-      }
-    });
-
-    const recentSlice = chronological.slice(-10);
+    const recent = chronological.slice(-7);
     const avgIntonation =
-      recentSlice.length > 0
-        ? Math.round(
-            recentSlice.reduce((sum, r) => sum + r.intonationPct, 0) / recentSlice.length,
-          )
+      recent.length > 0
+        ? Math.round(recent.reduce((s, d) => s + d.intonationPct, 0) / recent.length)
         : 0;
-
     let intonationDelta: number | null = null;
     if (chronological.length >= 4) {
       const half = Math.floor(chronological.length / 2);
       const early = chronological.slice(0, half);
       const late = chronological.slice(half);
-      const earlyAvg = early.reduce((s, r) => s + r.intonationPct, 0) / early.length;
-      const lateAvg = late.reduce((s, r) => s + r.intonationPct, 0) / late.length;
-      intonationDelta = Math.round(lateAvg - earlyAvg);
+      const mean = (l: DayPoint[]) => l.reduce((s, d) => s + d.intonationPct, 0) / l.length;
+      intonationDelta = Math.round(mean(late) - mean(early));
     }
-
     return {
-      weeklyMinutes: Math.max(0, Math.round(weeklySeconds / 60)),
-      streakDays: computeStreakDays(history),
+      weeklyMinutes: weeklyPlayMinutes(allHistory),
+      streakDays: streakDays(allHistory),
       avgIntonation,
       intonationDelta,
-      passedCount,
+      validatedThisWeek: exercisesValidatedThisWeek(completedExercises),
     };
-  }, [history, chronological]);
+  }, [allHistory, chronological, completedExercises]);
 
   const weakNoteMap = useMemo<AggregatedWeakNote[]>(() => {
-    const bucket = new Map<
-      number,
-      {label: string; weightedCents: number; count: number}
-    >();
+    const bucket = new Map<number, {label: string; weightedCents: number; count: number}>();
     history.forEach((rec) => {
       rec.weakNotes?.forEach((wn) => {
         const existing = bucket.get(wn.midi);
@@ -107,15 +86,10 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
           existing.weightedCents += wn.centsError;
           existing.count += 1;
         } else {
-          bucket.set(wn.midi, {
-            label: wn.noteLabel,
-            weightedCents: wn.centsError,
-            count: 1,
-          });
+          bucket.set(wn.midi, {label: wn.noteLabel, weightedCents: wn.centsError, count: 1});
         }
       });
     });
-
     return Array.from(bucket.entries())
       .map(([midi, data]) => ({
         midi,
@@ -125,8 +99,7 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
       }))
       .sort(
         (a, b) =>
-          b.totalOccurrences * Math.abs(b.avgCents) -
-          a.totalOccurrences * Math.abs(a.avgCents),
+          b.totalOccurrences * Math.abs(b.avgCents) - a.totalOccurrences * Math.abs(a.avgCents),
       )
       .slice(0, 5);
   }, [history]);
@@ -148,7 +121,7 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
   const getY = (pct: number) =>
     padT + innerH - (Math.max(0, Math.min(100, pct)) / 100) * innerH;
 
-  const buildPath = (accessor: (r: PracticeSessionRecord) => number) =>
+  const buildPath = (accessor: (r: DayPoint) => number) =>
     chronological
       .map((rec, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(accessor(rec)).toFixed(1)}`)
       .join(' ');
@@ -164,59 +137,103 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
             <TrendingUp className="h-4 w-4" />
-            Suivi de progression & cartographie de justesse
+            Mes progrès
           </div>
           <h2 className="mt-1 font-display text-xl font-semibold text-[#1C1917]">
-            Votre courbe de travail
+            Votre travail jour après jour
           </h2>
         </div>
         {stats.intonationDelta !== null && (
-          <div className="font-mono text-xs font-semibold tabular-nums text-[#57534E]">
-            Tendance justesse :{' '}
+          <div className="text-xs font-semibold text-[#57534E]">
+            Justesse, début → fin de période :{' '}
             <span
-              className={
+              className={`font-mono tabular-nums ${
                 stats.intonationDelta >= 0 ? 'text-[#15803D]' : 'text-[#B45309]'
-              }
+              }`}
             >
               {stats.intonationDelta >= 0 ? '+' : ''}
-              {stats.intonationDelta}%
+              {stats.intonationDelta} %
             </span>
           </div>
         )}
       </div>
 
-      {/* 4 Compact Progress Metrics */}
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2.5">
-          <div className="text-[11px] text-[#57534E]">Temps (7 jours)</div>
+          <div className="text-xs text-[#57534E]">Joué au micro (7 jours)</div>
           <div className="mt-0.5 font-mono text-lg font-semibold text-[#1C1917] tabular-nums">
             {stats.weeklyMinutes} min
           </div>
         </div>
         <div className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2.5">
-          <div className="text-[11px] text-[#57534E]">Régularité</div>
+          <div className="text-xs text-[#57534E]">Jours de suite</div>
           <div className="mt-0.5 font-mono text-lg font-semibold text-[#1C1917] tabular-nums">
-            {stats.streakDays} j
+            {stats.streakDays}
           </div>
         </div>
         <div className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2.5">
-          <div className="text-[11px] text-[#57534E]">Justesse moyenne</div>
+          <div className="text-xs text-[#57534E]">Justesse (7 derniers jours joués)</div>
           <div className="mt-0.5 font-mono text-lg font-semibold text-[#9A3412] tabular-nums">
-            {history.length > 0 ? `${stats.avgIntonation}%` : '—'}
+            {chronological.length > 0 ? `${stats.avgIntonation} %` : '—'}
           </div>
         </div>
         <div className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2.5">
-          <div className="text-[11px] text-[#57534E]">Phrases validées</div>
+          <div className="text-xs text-[#57534E]">Exercices réussis cette semaine</div>
           <div className="mt-0.5 font-mono text-lg font-semibold text-[#15803D] tabular-nums">
-            {stats.passedCount}
+            {stats.validatedThisWeek}
           </div>
         </div>
       </div>
 
+      {/* Calendrier des 4 dernières semaines */}
+      <div className="mt-4">
+        <div className="text-xs font-medium text-[#57534E]">Les 4 dernières semaines</div>
+        <div className="mt-1.5 grid grid-cols-14 gap-1" role="list" aria-label="Jours joués sur les 4 dernières semaines">
+          {calendar.map((d) => (
+            <div
+              key={d.day}
+              role="listitem"
+              title={`${shortDay(d.day)} : ${d.phrases} phrase${d.phrases > 1 ? 's' : ''}`}
+              aria-label={`${shortDay(d.day)} : ${d.phrases === 0 ? 'pas joué' : `${d.phrases} phrase${d.phrases > 1 ? 's' : ''}`}`}
+              className={`h-5 rounded ${
+                d.phrases === 0
+                  ? 'bg-[#F2ECE1]'
+                  : d.phrases < 5
+                    ? 'bg-[#9A3412]/40'
+                    : d.phrases < 15
+                      ? 'bg-[#9A3412]/70'
+                      : 'bg-[#9A3412]'
+              }`}
+            />
+          ))}
+        </div>
+      </div>
+
+      {pillarsPlayed.length > 1 && (
+        <div className="mt-4 flex flex-wrap gap-1.5" role="group" aria-label="Domaine affiché">
+          {(['all', ...pillarsPlayed] as PillarFilter[]).map((f) => (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={filter === f}
+              onClick={() => {
+                setFilter(f);
+                setSelectedIdx(null);
+              }}
+              className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-medium ${
+                filter === f ? 'bg-[#1C1917] text-white' : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
+              }`}
+            >
+              {f === 'all' ? 'Tout' : PILLAR_META[f].shortLabel}
+            </button>
+          ))}
+        </div>
+      )}
+
       {chronological.length === 0 ? (
         <div className="mt-5 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-5 text-sm text-[#57534E]">
-          Jouez une première phrase au studio pour tracer automatiquement vos courbes de justesse,
-          de nuances et d’archet ainsi que vos notes les plus fragiles.
+          Jouez une première phrase au micro : vos courbes de justesse, de nuances et d’archet
+          apparaîtront ici, jour après jour, avec les notes à surveiller.
         </div>
       ) : (
         <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -238,13 +255,10 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
                 </span>
               </div>
               {activePoint && (
-                <div className="font-mono text-[11px] text-[#57534E] tabular-nums">
-                  {new Date(activePoint.dateIso).toLocaleDateString('fr-FR', {
-                    day: '2-digit',
-                    month: 'short',
-                  })}{' '}
-                  · Just. {activePoint.intonationPct}% · Dyn. {activePoint.dynamicsPct}% · Arch.{' '}
-                  {activePoint.articulationPct}%
+                <div className="text-xs text-[#57534E] tabular-nums">
+                  {shortDay(activePoint.day)} · {activePoint.phrases} phrase
+                  {activePoint.phrases > 1 ? 's' : ''} · justesse {activePoint.intonationPct} % ·
+                  nuances {activePoint.dynamicsPct} % · archet {activePoint.articulationPct} %
                 </div>
               )}
             </div>
@@ -326,7 +340,7 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
                     (selectedIdx === null && i === chronological.length - 1);
                   return (
                     <g
-                      key={rec.id}
+                      key={rec.day}
                       onMouseEnter={() => setSelectedIdx(i)}
                       onClick={() => setSelectedIdx(i)}
                       className="cursor-pointer"
@@ -351,10 +365,7 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
                           fontSize="9.5"
                           fontFamily="ui-monospace, SFMono-Regular, monospace"
                         >
-                          {new Date(rec.dateIso).toLocaleDateString('fr-FR', {
-                            day: '2-digit',
-                            month: '2-digit',
-                          })}
+                          {shortDay(rec.day)}
                         </text>
                       )}
                     </g>
@@ -369,10 +380,10 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
             <div>
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1C1917]">
                 <Activity className="h-3.5 w-3.5 text-[#9A3412]" />
-                Cartographie des notes à consolider
+                Notes à surveiller
               </div>
-              <p className="mt-0.5 text-[11px] text-[#57534E]">
-                Notes détectées le plus souvent trop basses ou trop hautes durant vos séances.
+              <p className="mt-0.5 text-xs text-[#57534E]">
+                Notes souvent trop basses ou trop hautes (écart en centièmes de demi-ton, « c »).
               </p>
 
               {weakNoteMap.length === 0 ? (
@@ -405,9 +416,9 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
                               {item.avgCents} c
                             </span>
                           </div>
-                          <div className="text-[11px] text-[#57534E]">
-                            {isFlat ? 'Tendance trop basse' : 'Tendance trop haute'} ·{' '}
-                            {item.totalOccurrences}× relevé
+                          <div className="text-xs text-[#57534E]">
+                            {isFlat ? 'Souvent trop basse' : 'Souvent trop haute'} ·{' '}
+                            relevée {item.totalOccurrences} fois
                           </div>
                         </div>
                         <button

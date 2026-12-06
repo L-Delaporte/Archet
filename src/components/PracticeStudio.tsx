@@ -1,5 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import QRCode from 'qrcode';
+import React, {Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -26,6 +25,8 @@ import {PEDAGOGICAL_PROFILES, PILLAR_META} from '../data/curriculum';
 import {PATH_LEVELS, TECHNICAL_EXERCISES} from '../data/techniquePath';
 import {checkExerciseRequirements, tempoToValidate} from '../services/techniqueProgress';
 import {GlossaryText} from './GlossaryText';
+import {useWakeLock} from '../hooks/useWakeLock';
+import {setAppBusy} from '../services/appUpdate';
 import {
   computeTargetCentsError,
   type LiveAudioFrame,
@@ -37,18 +38,17 @@ import {
 } from '../services/audioEngine';
 import {evaluatePhraseLocallyOffline, checkPhraseAgainstProfile} from '../services/offlineEvaluator';
 import {getActiveGeminiApiKey} from '../services/geminiKey';
-import {
-  createGeminiClients,
-  describeGeminiFailure,
-  evaluatePhraseWithGemini,
-} from '../services/geminiTeacher';
+import {describeAiFailure, loadGemini} from '../services/geminiLazy';
 import {
   type PupitreLiveState,
   type PupitreRemoteCommand,
   type PupitreStatus,
   PupitreSyncClient,
 } from '../services/pupitreSync';
-import {QrScanner} from './QrScanner';
+import {lazyWithReload} from '../services/lazyWithReload';
+
+// Lecteur de QR code : chargé seulement quand on relie une tablette.
+const QrScanner = lazyWithReload(() => import('./QrScanner').then((m) => ({default: m.QrScanner})));
 import type {
   AppSettings,
   NotePerformanceMetric,
@@ -70,6 +70,8 @@ interface PracticeStudioProps {
   onRecordSession: (record: PracticeSessionRecord) => void;
   onSelectPiece?: (piece: ScorePiece) => void;
   onBack: () => void;
+  /** Libellé du bouton de retour (« Retour au parcours », « Retour au répertoire »…). */
+  backLabel?: string;
 }
 
 type StudioPhase = 'idle' | 'countdown' | 'listening' | 'evaluating' | 'results';
@@ -82,6 +84,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   onRecordSession,
   onSelectPiece,
   onBack,
+  backLabel = 'Retour',
 }) => {
   const profile = PEDAGOGICAL_PROFILES[settings.profile];
   const intonationMode = settings.intonationMode ?? 'equal';
@@ -198,8 +201,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     });
   }, [piece.id, piece.targetBpm, initialLoopMeasure, profile.loopTempoRatio]);
 
+  // Le bourdon se tait pendant la prise : le micro ne doit entendre que le violon.
+  const takeInProgress = phase === 'countdown' || phase === 'listening';
   useEffect(() => {
-    if (droneActive) {
+    if (droneActive && !takeInProgress) {
       violinSynth.startDrone(
         piece.droneMidi ?? 69,
         settings.referenceA4Hz,
@@ -212,7 +217,28 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     return () => {
       violinSynth.stopDrone();
     };
-  }, [droneActive, piece.droneMidi, settings.referenceA4Hz, intonationMode, piece.sharpsOrFlats]);
+  }, [
+    droneActive,
+    takeInProgress,
+    piece.droneMidi,
+    settings.referenceA4Hz,
+    intonationMode,
+    piece.sharpsOrFlats,
+  ]);
+
+  // Écran allumé tant que le studio est ouvert ; pas de mise à jour de l'app pendant une prise.
+  useWakeLock('studio', true);
+  useEffect(() => {
+    const busy = takeInProgress || phase === 'evaluating' || isPlayingRef;
+    setAppBusy('studio', busy);
+    return () => setAppBusy('studio', false);
+  }, [takeInProgress, phase, isPlayingRef]);
+
+  // Nuances jugées : proposer de régler le niveau sonore s'il ne l'a jamais été.
+  const needsLevelSetup =
+    !settings.mfCalibratedIso &&
+    (piece.checks?.includes('dynamics') ||
+      new Set(piece.notes.filter((n) => !n.isRest).map((n) => n.dynamic)).size > 1);
 
   // QR de l'offre WebRTC (correction d'erreur basse : le code reste petit et lisible)
   useEffect(() => {
@@ -220,12 +246,15 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       setPupitreQrDataUrl(null);
       return;
     }
-    void QRCode.toDataURL(pupitreOfferUrl, {
-      width: 320,
-      margin: 2,
-      errorCorrectionLevel: 'L',
-      color: {dark: '#1C1917', light: '#FFFDF9'},
-    })
+    void import('qrcode')
+      .then(({default: QRCode}) =>
+        QRCode.toDataURL(pupitreOfferUrl, {
+          width: 320,
+          margin: 2,
+          errorCorrectionLevel: 'L',
+          color: {dark: '#1C1917', light: '#FFFDF9'},
+        }),
+      )
       .then((dataUrl) => setPupitreQrDataUrl(dataUrl))
       .catch(() => setPupitreQrDataUrl(null));
   }, [pupitreOfferUrl]);
@@ -311,7 +340,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
   const handleCalibrateMf = async () => {
     setErrorMsg(null);
-    setCalibrationMsg('Jouez une corde à vide mezzo-forte (mf) pendant 2 secondes…');
+    setCalibrationMsg('Jouez une corde à vide, ni fort ni doucement, pendant 2 secondes…');
     setIsCalibrating(true);
     const dbSamples: number[] = [];
     try {
@@ -329,8 +358,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         if (dbSamples.length >= 5) {
           dbSamples.sort((a, b) => a - b);
           const medianDb = Number(dbSamples[Math.floor(dbSamples.length / 2)].toFixed(1));
-          onUpdateSettings({calibratedMfDb: medianDb});
-          setCalibrationMsg(`Référence mf calibrée à ${medianDb} dBFS.`);
+          onUpdateSettings({calibratedMfDb: medianDb, mfCalibratedIso: new Date().toISOString()});
+          setCalibrationMsg('C’est réglé : les nuances (piano, forte) seront jugées par rapport à votre son.');
         } else {
           setCalibrationMsg('Signal trop faible : rapprochez le micro et réessayez.');
         }
@@ -338,7 +367,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     } catch {
       setIsCalibrating(false);
       setCalibrationMsg(null);
-      setErrorMsg('Accès au microphone requis pour la calibration mf.');
+      setErrorMsg('Autorisez le micro pour régler votre niveau sonore.');
     }
   };
 
@@ -625,11 +654,12 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     }
 
     try {
+      const {createGeminiClients, evaluatePhraseWithGemini} = await loadGemini();
       const data = await evaluatePhraseWithGemini(createGeminiClients(apiKey), telemetry);
       applyTeacherEvaluation(data, telemetry);
     } catch (err) {
       // Repli automatique sur l’évaluation locale (réseau, quota, clé refusée…)
-      console.warn('Évaluation Gemini indisponible, repli local :', describeGeminiFailure(err));
+      console.warn('Évaluation Gemini indisponible, repli local :', await describeAiFailure(err));
       const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
       applyTeacherEvaluation(localEval, telemetry);
     }
@@ -1178,8 +1208,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const rubricItems = evaluation
     ? [
         {label: 'Justesse', data: evaluation.intonation},
-        {label: 'Dynamiques', data: evaluation.dynamics},
-        {label: 'Articulation', data: evaluation.articulation},
+        {label: 'Nuances', data: evaluation.dynamics},
+        {label: 'Coups d’archet', data: evaluation.articulation},
         {label: 'Régularité', data: evaluation.stability},
       ]
     : [];
@@ -1194,7 +1224,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             className="inline-flex min-h-[40px] items-center gap-1.5 text-sm font-medium text-[#57534E] transition-colors hover:text-[#1C1917]"
           >
             <ArrowLeft className="h-4 w-4" />
-            Retour au parcours
+            {backLabel}
           </button>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1C1917] sm:text-3xl text-balance">
             {piece.title}
@@ -1214,11 +1244,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">La = {settings.referenceA4Hz} Hz</span>
             <span aria-hidden="true">·</span>
-            <span>{intonationMode === 'expressive' ? 'Justesse expressive' : 'Tempérament égal'}</span>
+            <span>{intonationMode === 'expressive' ? 'Justesse « comme un violoniste »' : 'Justesse « comme le piano »'}</span>
             <span aria-hidden="true">·</span>
-            <span>
-              Niveau {profile.shortLabel} (±{profile.centsTolerance} c)
-            </span>
+            <span>Exigence {profile.shortLabel}</span>
           </div>
         </div>
 
@@ -1274,7 +1302,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   </details>
                 )}
                 {piece.source === 'technique' && (
-                  <p className="mt-2 text-[11px] text-[#57534E]">
+                  <p className="mt-2 text-xs text-[#57534E]">
                     Pour valider : jouer l’exercice en entier, au tempo {tempoToValidate(piece)} au moins
                     {piece.checks && piece.checks.length > 0 ? ', en soignant ce qu’il travaille' : ''}.
                   </p>
@@ -1292,7 +1320,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               {loopMeasure !== null && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs font-semibold text-[#9A3412] tabular-nums">
-                    Boucle M.{loopMeasure} · {consecutiveLoopPasses}/
+                    Mesure {loopMeasure} en boucle · {consecutiveLoopPasses}/
                     {profile.requiredConsecutivePasses} validé
                   </span>
                   <button
@@ -1307,7 +1335,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             </div>
 
             <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-[#E4DBCD] pt-3">
-              <span className="mr-1 text-xs text-[#57534E]">Zone travaillée :</span>
+              <span className="mr-1 text-xs text-[#57534E]">Travailler toute la phrase ou une mesure :</span>
               <button
                 type="button"
                 onClick={handleExitLoop}
@@ -1322,6 +1350,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               {measureNumbers.map((m) => (
                 <button
                   key={m}
+                  aria-label={`Mesure ${m}`}
                   type="button"
                   onClick={() => setLoopMeasure(m)}
                   className={`inline-flex min-h-[36px] min-w-[46px] items-center justify-center rounded-lg px-2.5 py-1 font-mono text-xs font-medium transition-colors tabular-nums whitespace-nowrap ${
@@ -1330,7 +1359,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                       : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
                   }`}
                 >
-                  M.{m}
+                  {m}
                 </button>
               ))}
             </div>
@@ -1388,7 +1417,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                             const ws = waitStateRef.current;
                             if (ws) advanceAdaptiveCursor(ws.localIdx + 1);
                           }}
-                          className="underline hover:text-[#7C2D12] whitespace-nowrap"
+                          className="min-h-[36px] rounded-lg px-2 underline hover:text-[#7C2D12] whitespace-nowrap"
                         >
                           Passer cette note
                         </button>
@@ -1399,19 +1428,19 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   {settings.pureListeningMode && playMode !== 'wait' ? (
                     <div className="flex items-center gap-2 text-sm font-medium text-[#1C1917]">
                       <Ear className="h-4 w-4 text-[#9A3412]" />
-                      Mode Écoute pure actif — concentrez-vous sur votre oreille, bilan complet en
-                      fin de phrase.
+                      Aiguille cachée : fiez-vous à votre oreille, le bilan arrive en fin de
+                      phrase.
                     </div>
                   ) : (
                     <div className="grid grid-cols-3 gap-3 text-center">
                       <div className="rounded-xl bg-[#F9F6F0] p-2.5">
-                        <div className="text-[11px] text-[#57534E]">Note perçue</div>
+                        <div className="text-xs text-[#57534E]">Note perçue</div>
                         <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
                           {liveFrame?.frequency ? liveFrame.noteLabel : '—'}
                         </div>
                       </div>
                       <div className="rounded-xl bg-[#F9F6F0] p-2.5">
-                        <div className="text-[11px] text-[#57534E]">Écart</div>
+                        <div className="text-xs text-[#57534E]">Écart</div>
                         <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
                           {liveFrame?.frequency
                             ? `${liveFrame.cents > 0 ? '+' : ''}${liveFrame.cents} c`
@@ -1419,7 +1448,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         </div>
                       </div>
                       <div className="rounded-xl bg-[#F9F6F0] p-2.5">
-                        <div className="text-[11px] text-[#57534E]">Nuance (vs mf)</div>
+                        <div className="text-xs text-[#57534E]">Nuance (vs mf)</div>
                         <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
                           {liveFrame
                             ? `${liveFrame.relativeDb > 0 ? '+' : ''}${liveFrame.relativeDb} dB`
@@ -1555,7 +1584,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#7C2D12] whitespace-nowrap shrink-0 sm:w-auto"
                   >
                     <Repeat className="h-4 w-4 shrink-0" />
-                    Boucle lente M.{evaluation.weakestMeasure}
+                    Répéter lentement la mesure {evaluation.weakestMeasure}
                   </button>
                 ) : onSelectPiece && pillarProgression.next && (exerciseResult?.validates ?? false) ? (
                   <button
@@ -1693,7 +1722,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
             {/* 3 Play Modes: Métronome / Mode Attente / Souple */}
             <div className="mt-3">
-              <div className="text-xs font-medium text-[#57534E]">Suivi du curseur</div>
+              <div className="text-xs font-medium text-[#57534E]">Comment avance la partition</div>
               <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-xl bg-[#F2ECE1] p-1">
                 {(
                   [
@@ -1717,14 +1746,29 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   </button>
                 ))}
               </div>
-              <p className="mt-1.5 text-[11px] leading-snug text-[#57534E]">
+              <p className="mt-1.5 text-xs leading-snug text-[#57534E]">
                 {playMode === 'wait'
                   ? 'Le curseur attend que chaque note soit tenue juste avant d’avancer.'
                   : playMode === 'flexible'
-                    ? 'Suivi souple adapté au rubato : avance dès le changement de note.'
-                    : 'Cadence régulière calée sur le tempo BPM choisi.'}
+                    ? 'Suit votre jeu : avance dès que vous changez de note.'
+                    : 'Avance régulièrement à la vitesse choisie.'}
               </p>
             </div>
+
+            {needsLevelSetup && (
+              <div className="mt-4 rounded-xl border border-[#B45309]/30 bg-[#B45309]/5 p-3 text-xs leading-relaxed text-[#1C1917]">
+                Cet exercice demande des nuances (piano, forte). Pour qu’elles soient bien jugées,
+                réglez d’abord votre niveau sonore : 2 secondes sur une corde à vide.
+                <button
+                  type="button"
+                  disabled={isCalibrating}
+                  onClick={handleCalibrateMf}
+                  className="mt-2 flex min-h-[40px] w-full items-center justify-center rounded-lg bg-[#B45309] px-3 py-2 text-xs font-semibold text-white hover:bg-[#92400E] disabled:opacity-60"
+                >
+                  {isCalibrating ? 'Écoute de votre son…' : 'Régler mon niveau sonore'}
+                </button>
+              </div>
+            )}
 
             <div className="mt-4 space-y-2.5">
               {phase === 'countdown' || phase === 'listening' ? (
@@ -1747,7 +1791,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   {loopMeasure !== null
                     ? `Jouer la mesure ${loopMeasure} au micro`
                     : playMode === 'wait'
-                      ? 'Démarrer en Mode Attente'
+                      ? 'Jouer au micro (la partition attend chaque note)'
                       : 'Jouer la phrase au micro'}
                 </button>
               )}
@@ -1765,7 +1809,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 ) : (
                   <>
                     <Play className="h-4 w-4 text-[#9A3412]" />
-                    Écouter la référence ({bpm} BPM)
+                    Écouter le modèle ({bpm} battements/min)
                   </>
                 )}
               </button>
@@ -1783,10 +1827,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
             <div className="mt-5 border-t border-[#E4DBCD] pt-4">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-[#57534E]">Tempo de travail</span>
+                <span className="font-medium text-[#57534E]">Vitesse (battements par minute)</span>
                 <span className="font-mono text-sm font-semibold text-[#1C1917] tabular-nums">
-                  {bpm} BPM{' '}
-                  <span className="font-normal text-[#57534E]">(cible {piece.targetBpm})</span>
+                  {bpm}{' '}
+                  <span className="font-normal text-[#57534E]">(but : {piece.targetBpm})</span>
                 </span>
               </div>
               <input
@@ -1828,7 +1872,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               >
                 <span className="flex items-center gap-2 font-medium">
                   <Volume2 className="h-4 w-4" />
-                  Bourdon ({midiToFrenchLabel(piece.droneMidi ?? 69)})
+                  Note tenue (bourdon) : {midiToFrenchLabel(piece.droneMidi ?? 69)}
                 </span>
                 <span className="text-xs font-semibold">{droneActive ? 'Actif' : 'Inactif'}</span>
               </button>
@@ -1867,7 +1911,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   ) : (
                     <Eye className="h-4 w-4" />
                   )}
-                  Mode Écoute pure
+                  Jouer à l’oreille (cacher l’aiguille)
                 </span>
                 <span className="text-xs font-semibold">
                   {settings.pureListeningMode ? 'Actif' : 'Inactif'}
@@ -1881,13 +1925,19 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2.5 text-sm text-[#1C1917] hover:bg-[#F9F6F0] disabled:opacity-60"
               >
                 <span className="font-medium">
-                  {isCalibrating ? 'Calibration en cours…' : 'Calibrer niveau mf'}
+                  {isCalibrating ? 'Écoute de votre son…' : 'Régler mon niveau sonore'}
                 </span>
-                <span className="font-mono text-xs text-[#57534E] tabular-nums">
-                  {settings.calibratedMfDb} dB
+                <span className="text-xs text-[#57534E]">
+                  {settings.mfCalibratedIso ? 'Réglé' : 'À faire'}
                 </span>
               </button>
 
+              {droneActive && (
+                <p className="text-[12px] leading-snug text-[#57534E]">
+                  Le bourdon se tait pendant que vous jouez au micro, pour que seul votre violon
+                  soit écouté.
+                </p>
+              )}
               {calibrationMsg && (
                 <p className="text-xs text-[#57534E]">{calibrationMsg}</p>
               )}
@@ -1903,7 +1953,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               </div>
               {pupitreSharing && (
                 <span
-                  className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                  className={`inline-flex items-center gap-1 text-xs font-semibold ${
                     pupitreStatus === 'connected' ? 'text-[#15803D]' : 'text-[#B45309]'
                   }`}
                 >
@@ -1961,17 +2011,19 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               </div>
             ) : scanningTabletAnswer ? (
               <div className="mt-3">
+                <Suspense fallback={<p className="text-xs text-[#57534E]">Ouverture de l’appareil photo…</p>}>
                 <QrScanner
                   title="Étape 2 · Scanner la tablette"
                   hint="Visez le QR code affiché par la tablette."
                   onResult={handleTabletAnswerScanned}
                   onCancel={() => setScanningTabletAnswer(false)}
                 />
+                </Suspense>
               </div>
             ) : (
               <div className="mt-3 space-y-3">
                 <div className="flex flex-col items-center rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3 text-center">
-                  <div className="mb-2 text-[11px] font-semibold text-[#1C1917]">
+                  <div className="mb-2 text-xs font-semibold text-[#1C1917]">
                     Étape 1 · Scannez ce code avec la tablette
                   </div>
                   {pupitreQrDataUrl ? (
@@ -1985,7 +2037,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                       <RefreshCw className="h-6 w-6 animate-spin text-[#9A3412]" />
                     </div>
                   )}
-                  <div className="mt-2 text-[11px] leading-relaxed text-[#57534E]">
+                  <div className="mt-2 text-xs leading-relaxed text-[#57534E]">
                     Sur la tablette, visez ce code avec l’appareil photo, ou ouvrez L’Archet et touchez « Tablette sur le pupitre ».
                   </div>
                 </div>
@@ -2041,6 +2093,34 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           </div>
         </div>
       </div>
+      {/* Téléphone : le bouton principal reste sous le pouce, au-dessus de la barre d'onglets */}
+      <div className="fixed inset-x-0 bottom-16 z-30 border-t border-[#E4DBCD] bg-[#FFFDF9]/95 px-3 py-2 backdrop-blur-md lg:hidden pb-safe">
+        {phase === 'countdown' || phase === 'listening' ? (
+          <button
+            type="button"
+            onClick={handleStopListening}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#1C1917] px-4 py-3 text-sm font-semibold text-white"
+          >
+            <Square className="h-4 w-4" />
+            Arrêter l’écoute
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={phase === 'evaluating'}
+            onClick={handleStartLivePhrase}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-3 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            <Mic className="h-4 w-4" />
+            {phase === 'evaluating'
+              ? 'Analyse de votre jeu…'
+              : loopMeasure !== null
+                ? `Jouer la mesure ${loopMeasure} au micro`
+                : 'Jouer au micro'}
+          </button>
+        )}
+      </div>
+      <div className="h-16 lg:hidden" aria-hidden="true" />
     </div>
   );
 };

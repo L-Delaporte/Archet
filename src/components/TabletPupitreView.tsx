@@ -477,7 +477,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
               {/* Large Countdown / Live Status Indicator for Stand Readability */}
               {liveState.phase === 'countdown' && (
                 <div className="rounded-xl border border-[#9A3412]/40 bg-[#9A3412]/10 px-5 py-2.5 text-right">
-                  <div className="text-[11px] font-semibold text-[#9A3412]">Décompte</div>
+                  <div className="text-xs font-semibold text-[#9A3412]">Décompte</div>
                   <div className="font-mono text-3xl font-bold text-[#9A3412] tabular-nums">
                     {liveState.countdownBeat} / {liveState.piece.timeSignature[0]}
                   </div>
@@ -494,13 +494,13 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                   ) : (
                     <div className="flex items-center gap-5 font-mono text-sm tabular-nums">
                       <div>
-                        <span className="block text-[10px] font-sans text-[#57534E]">Note</span>
+                        <span className="block text-xs font-sans text-[#57534E]">Note</span>
                         <span className="text-lg font-semibold text-[#1C1917]">
                           {liveState.liveTuner?.noteLabel || '—'}
                         </span>
                       </div>
                       <div>
-                        <span className="block text-[10px] font-sans text-[#57534E]">Justesse</span>
+                        <span className="block text-xs font-sans text-[#57534E]">Justesse</span>
                         <span className="text-lg font-semibold text-[#1C1917]">
                           {liveState.liveTuner
                             ? `${liveState.liveTuner.cents > 0 ? '+' : ''}${liveState.liveTuner.cents} c`
@@ -508,7 +508,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                         </span>
                       </div>
                       <div>
-                        <span className="block text-[10px] font-sans text-[#57534E]">Nuance</span>
+                        <span className="block text-xs font-sans text-[#57534E]">Nuance</span>
                         <span className="text-lg font-semibold text-[#1C1917]">
                           {liveState.liveTuner
                             ? `${liveState.liveTuner.relativeDb > 0 ? '+' : ''}${liveState.liveTuner.relativeDb} dB`
@@ -607,25 +607,25 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
 
                   <div className="grid grid-cols-4 gap-3 font-mono text-center tabular-nums">
                     <div className="rounded-xl bg-[#F9F6F0] px-3 py-2">
-                      <div className="font-sans text-[11px] text-[#57534E]">Justesse</div>
+                      <div className="font-sans text-xs text-[#57534E]">Justesse</div>
                       <div className="text-base font-semibold text-[#1C1917]">
                         {liveState.evaluationSummary.intonationPct}%
                       </div>
                     </div>
                     <div className="rounded-xl bg-[#F9F6F0] px-3 py-2">
-                      <div className="font-sans text-[11px] text-[#57534E]">Nuances</div>
+                      <div className="font-sans text-xs text-[#57534E]">Nuances</div>
                       <div className="text-base font-semibold text-[#1C1917]">
                         {liveState.evaluationSummary.dynamicsPct}%
                       </div>
                     </div>
                     <div className="rounded-xl bg-[#F9F6F0] px-3 py-2">
-                      <div className="font-sans text-[11px] text-[#57534E]">Archet</div>
+                      <div className="font-sans text-xs text-[#57534E]">Archet</div>
                       <div className="text-base font-semibold text-[#1C1917]">
                         {liveState.evaluationSummary.articulationPct}%
                       </div>
                     </div>
                     <div className="rounded-xl bg-[#F9F6F0] px-3 py-2">
-                      <div className="font-sans text-[11px] text-[#57534E]">Régul.</div>
+                      <div className="font-sans text-xs text-[#57534E]">Régul.</div>
                       <div className="text-base font-semibold text-[#1C1917]">
                         {liveState.evaluationSummary.stabilityPct}%
                       </div>
@@ -724,7 +724,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
               </button>
             </div>
           </div>
-          <div className="hidden border-t border-[#E4DBCD]/70 bg-[#F9F6F0]/70 px-6 py-1.5 text-center text-[11px] text-[#57534E] sm:block">
+          <div className="hidden border-t border-[#E4DBCD]/70 bg-[#F9F6F0]/70 px-6 py-1.5 text-center text-xs text-[#57534E] sm:block">
             Pédale Bluetooth / Clavier : Espace Lancer ou arrêter · ← Boucle mesure · → Référence · ↑/↓ Tempo · D Bourdon
           </div>
         </div>

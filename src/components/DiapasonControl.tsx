@@ -12,6 +12,7 @@ import {
   violinSynth,
 } from '../services/audioEngine';
 import type {IntonationMode} from '../types';
+import {useWakeLock} from '../hooks/useWakeLock';
 
 interface DiapasonControlProps {
   referenceA4Hz: number;
@@ -37,6 +38,8 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
   onEditDiapason,
 }) => {
   const [tunerOn, setTunerOn] = useState(false);
+  // Écran allumé pendant que l'accordeur écoute.
+  useWakeLock('accordeur', tunerOn);
   const [tunerMode, setTunerMode] = useState<'guided' | 'chromatic'>('guided');
   const [lockedStringMidi, setLockedStringMidi] = useState<number | null>(null); // null = auto-lock
   const [tunedStrings, setTunedStrings] = useState<number[]>([]);
@@ -200,7 +203,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
                     <button
                       type="button"
                       onClick={onEditDiapason}
-                      className="font-semibold text-[#9A3412] hover:underline"
+                      className="inline-flex min-h-[36px] items-center px-1 font-semibold text-[#9A3412] hover:underline"
                     >
                       Changer
                     </button>
@@ -257,7 +260,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
             >
               <span className="font-mono text-sm font-semibold tabular-nums">{preset.label}</span>
               <span
-                className={`w-full truncate text-[11px] ${active ? 'text-white/80' : 'text-[#57534E]'}`}
+                className={`w-full truncate text-xs ${active ? 'text-white/80' : 'text-[#57534E]'}`}
               >
                 {preset.subtitle}
               </span>
@@ -306,7 +309,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
           </div>
         </div>
         <div className="mt-3 flex items-center gap-3">
-          <span className="font-mono text-[11px] text-[#57534E] tabular-nums">{MIN_DIAPASON_HZ}</span>
+          <span className="font-mono text-xs text-[#57534E] tabular-nums">{MIN_DIAPASON_HZ}</span>
           <input
             type="range"
             min={MIN_DIAPASON_HZ}
@@ -317,7 +320,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
             aria-label="Curseur du diapason en Hertz"
             className="h-2 w-full cursor-pointer accent-[#9A3412]"
           />
-          <span className="font-mono text-[11px] text-[#57534E] tabular-nums">{MAX_DIAPASON_HZ}</span>
+          <span className="font-mono text-xs text-[#57534E] tabular-nums">{MAX_DIAPASON_HZ}</span>
         </div>
       </div>
 
@@ -359,7 +362,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
                   {s.freq.toFixed(1)} Hz
                 </div>
                 {isLocked && tunerOn && (
-                  <div className="mt-0.5 text-[10px] font-medium text-[#9A3412]">Verrouillée</div>
+                  <div className="mt-0.5 text-xs font-medium text-[#9A3412]">Verrouillée</div>
                 )}
               </button>
               <button
@@ -388,7 +391,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
             <div className="text-xs text-[#57534E]">
               {tunedStrings.length === 4
                 ? 'Les 4 cordes sont accordées.'
-                : `Tolérance ±${activeTol} cents · ${tunedStrings.length}/4 cordes accordées`}
+                : `${tunedStrings.length}/4 cordes accordées · écart permis : ${activeTol} centièmes de demi-ton`}
             </div>
           </div>
           <button
@@ -514,7 +517,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
                 }}
               />
             </div>
-            <div className="mt-1.5 flex justify-between font-mono text-[10px] text-[#57534E] tabular-nums">
+            <div className="mt-1.5 flex justify-between font-mono text-xs text-[#57534E] tabular-nums">
               <span>-50 c (trop bas)</span>
               <span>0 c (La {referenceA4Hz} Hz)</span>
               <span>+50 c (trop haut)</span>

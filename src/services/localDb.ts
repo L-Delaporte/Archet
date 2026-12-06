@@ -223,6 +223,50 @@ export function kvDelete(key: string) {
   persist([[key, undefined]]);
 }
 
+/**
+ * Efface toutes les données de L'Archet sur cet appareil (base, anciennes clés
+ * localStorage larchet_*). La page doit être rechargée ensuite.
+ */
+export async function eraseAllLocalData(): Promise<void> {
+  const keys = Array.from(cache.keys());
+  cache.clear();
+  await writeChain.catch(() => {});
+  if (db) {
+    const database = db;
+    await new Promise<void>((resolve) => {
+      const tx = database.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  }
+  const ls = getLocalStorage();
+  if (ls) {
+    const toRemove: string[] = [];
+    for (let i = 0; i < ls.length; i++) {
+      const key = ls.key(i);
+      if (key && key.startsWith('larchet_')) toRemove.push(key);
+    }
+    keys.forEach((k) => {
+      if (k.startsWith('larchet_')) toRemove.push(k);
+    });
+    new Set(toRemove).forEach((k) => {
+      try {
+        ls.removeItem(k);
+      } catch {
+        // ignore
+      }
+    });
+    // Sans ce repère, les anciennes clés seraient recopiées au prochain lancement : il n'y en a plus.
+    try {
+      ls.setItem(MIGRATION_FLAG, '1');
+    } catch {
+      // ignore
+    }
+  }
+}
+
 /** Attend que toutes les écritures en attente soient sur disque. */
 export function flushLocalDb(): Promise<void> {
   return writeChain;

@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {
   ArrowRight,
   Bookmark,
@@ -20,20 +20,25 @@ import {TECHNICAL_EXERCISES} from '../data/techniquePath';
 import {validatedIds} from '../services/techniqueProgress';
 import {
   clearLessonDraftFromIdb,
-  deleteLessonAudioFromIdb,
   type LessonDraftRecord,
   loadLessonAudioFromIdb,
   loadLessonDraftFromIdb,
   saveLessonAudioToIdb,
-  saveLessonDraftToIdb,
 } from '../services/mediaStore';
+import {
+  addLessonMarker,
+  getLessonComposer,
+  resetLessonComposer,
+  setLessonAudio,
+  startLessonRecording,
+  stopLessonRecording,
+  subscribeLessonComposer,
+  updateLessonForm,
+} from '../services/lessonRecorder';
+import {useWakeLock} from '../hooks/useWakeLock';
 import {useActiveGeminiApiKey} from '../services/geminiKey';
 import {AiInfoButton} from './AiInfoButton';
-import {
-  analyzeLessonWithGemini,
-  createGeminiClients,
-  describeGeminiFailure,
-} from '../services/geminiTeacher';
+import {describeAiFailure, loadGemini} from '../services/geminiLazy';
 import type {
   LessonMarker,
   LessonReport,
@@ -105,15 +110,10 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   onOpenSettings,
   onOpenHistory,
 }) => {
-  const [title, setTitle] = useState('Cours de violon');
-  const [teacherName, setTeacherName] = useState('');
-  const [rawNotes, setRawNotes] = useState('');
-  const [isRecording, setIsRecording] = useState(false);
-  const [wakeLockActive, setWakeLockActive] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const [markers, setMarkers] = useState<LessonMarker[]>([]);
-  const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
-  const [uploadedAudioName, setUploadedAudioName] = useState<string | null>(null);
+  const composer = useSyncExternalStore(subscribeLessonComposer, getLessonComposer);
+  const {title, teacherName, rawNotes, isRecording, elapsedSec, markers, recordedBlob, uploadedAudioName} =
+    composer;
+  const screenKeptOn = useWakeLock('cours-ecran', false);
   const [recoveredDraft, setRecoveredDraft] = useState<LessonDraftRecord | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const geminiApiKey = useActiveGeminiApiKey();
@@ -128,22 +128,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   const [activeAudioLessonId, setActiveAudioLessonId] = useState<string | null>(null);
   const lessonAudioElRef = useRef<HTMLAudioElement | null>(null);
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const wakeLockRef = useRef<{release: () => Promise<void>} | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<number | null>(null);
-  const draftSaveTimerRef = useRef<number | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Latest values ref for periodic crash-safe IndexedDB flush
-  const draftMetaRef = useRef({title, teacherName, elapsedSec, markers, mimeType: 'audio/webm'});
-  draftMetaRef.current = {
-    title,
-    teacherName,
-    elapsedSec,
-    markers,
-    mimeType: mediaRecorderRef.current?.mimeType || 'audio/webm',
-  };
 
   // Prochain exercice jouable non validé, par domaine, dans l'ordre du parcours
   const nextStageByPillar = useMemo(() => {
@@ -200,54 +185,17 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     };
   }, [expandedLessonId]);
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      if (draftSaveTimerRef.current) window.clearInterval(draftSaveTimerRef.current);
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-      }
-      void wakeLockRef.current?.release().catch(() => {});
-    };
-  }, []);
-
-  const acquireWakeLock = async () => {
-    try {
-      const nav = navigator as Navigator & {
-        wakeLock?: {request: (type: 'screen') => Promise<{release: () => Promise<void>}>};
-      };
-      if (nav.wakeLock) {
-        wakeLockRef.current = await nav.wakeLock.request('screen');
-        setWakeLockActive(true);
-      }
-    } catch {
-      setWakeLockActive(false);
-    }
-  };
-
-  const releaseWakeLock = async () => {
-    if (wakeLockRef.current) {
-      try {
-        await wakeLockRef.current.release();
-      } catch {
-        // ignore
-      }
-      wakeLockRef.current = null;
-    }
-    setWakeLockActive(false);
-  };
-
   const handleRestoreDraft = () => {
     if (!recoveredDraft) return;
     const blob = new Blob(recoveredDraft.chunks, {
       type: recoveredDraft.mimeType || 'audio/webm',
     });
-    setTitle(recoveredDraft.title || 'Cours récupéré');
-    setTeacherName(recoveredDraft.teacherName || '');
-    setElapsedSec(recoveredDraft.elapsedSec || 0);
-    setMarkers(recoveredDraft.markers || []);
-    setRecordedBlob(blob);
-    setUploadedAudioName('Brouillon récupéré');
+    setLessonAudio(blob, 'Brouillon récupéré', {
+      title: recoveredDraft.title || 'Cours récupéré',
+      teacherName: recoveredDraft.teacherName || '',
+      elapsedSec: recoveredDraft.elapsedSec || 0,
+      markers: recoveredDraft.markers || [],
+    });
     setRecoveredDraft(null);
   };
 
@@ -258,71 +206,9 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
 
   const handleStartRecording = async () => {
     setErrorMsg(null);
-    setRecordedBlob(null);
-    setUploadedAudioName(null);
-    setMarkers([]);
-    setElapsedSec(0);
-    await clearLessonDraftFromIdb();
     setRecoveredDraft(null);
-
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : MediaRecorder.isTypeSupported('audio/webm')
-          ? 'audio/webm'
-          : MediaRecorder.isTypeSupported('audio/mp4')
-            ? 'audio/mp4'
-            : '';
-
-      // 32 kbps voice-optimized Opus (~14 MB/hour -> reliable for full 45-60 min violin lessons)
-      const recorder = new MediaRecorder(stream, {
-        ...(mimeType ? {mimeType} : {}),
-        audioBitsPerSecond: 32000,
-      });
-
-      chunksRef.current = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunksRef.current, {
-          type: recorder.mimeType || 'audio/webm',
-        });
-        setRecordedBlob(blob);
-        void releaseWakeLock();
-      };
-
-      recorder.start(2000);
-      mediaRecorderRef.current = recorder;
-      setIsRecording(true);
-      await acquireWakeLock();
-
-      timerRef.current = window.setInterval(() => {
-        setElapsedSec((prev) => prev + 1);
-      }, 1000);
-
-      // Crash-safe incremental backup to IndexedDB every 5 seconds
-      draftSaveTimerRef.current = window.setInterval(() => {
-        if (chunksRef.current.length > 0) {
-          const meta = draftMetaRef.current;
-          void saveLessonDraftToIdb({
-            title: meta.title,
-            teacherName: meta.teacherName,
-            elapsedSec: meta.elapsedSec,
-            markers: meta.markers,
-            mimeType: meta.mimeType,
-            chunks: [...chunksRef.current],
-          });
-        }
-      }, 5000);
+      await startLessonRecording();
     } catch {
       setErrorMsg(
         'Accès au microphone refusé ou indisponible. Vous pouvez importer un mémo audio ou saisir vos notes de cours ci-dessous.',
@@ -331,42 +217,23 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   };
 
   const handleStopRecording = () => {
-    if (timerRef.current) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    if (draftSaveTimerRef.current) {
-      window.clearInterval(draftSaveTimerRef.current);
-      draftSaveTimerRef.current = null;
-    }
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
-    }
-    setIsRecording(false);
+    stopLessonRecording();
   };
 
   const handleAddMarker = (category: LessonMarker['category']) => {
-    setMarkers((prev) => [
-      ...prev,
-      {
-        id: `mk-${Date.now()}`,
-        timeSec: elapsedSec,
-        category,
-      },
-    ]);
+    addLessonMarker(category);
   };
 
   const handleAudioFileUpload = (file: File | undefined) => {
     if (!file) return;
-    if (file.size > 26 * 1024 * 1024) {
+    if (file.size > 70 * 1024 * 1024) {
       setErrorMsg(
-        'Ce fichier audio est trop lourd (plus de 26 Mo). Pour un cours long, utilisez plutôt le bouton « Enregistrer un cours » de L’Archet, qui prend beaucoup moins de place.',
+        'Ce fichier audio est trop lourd (plus de 70 Mo). Pour un cours long, utilisez plutôt le bouton « Enregistrer un cours » de L’Archet, qui prend beaucoup moins de place.',
       );
       return;
     }
     setErrorMsg(null);
-    setRecordedBlob(file);
-    setUploadedAudioName(file.name);
+    setLessonAudio(file, file.name);
   };
 
   /** Enregistre le cours (audio sur l’appareil) et remet le formulaire à zéro. */
@@ -375,15 +242,9 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       await saveLessonAudioToIdb(report.id, recordedBlob, recordedBlob.type || 'audio/webm');
       report.hasLocalAudio = true;
     }
-    await clearLessonDraftFromIdb();
-
     onAddLesson(report);
     setExpandedLessonId(report.id);
-    setRecordedBlob(null);
-    setUploadedAudioName(null);
-    setRawNotes('');
-    setMarkers([]);
-    setElapsedSec(0);
+    await resetLessonComposer();
   };
 
   /** Sans IA : on garde l’enregistrement, les repères et les notes, sans compte rendu. */
@@ -437,6 +298,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         audioMimeType = recordedBlob.type || 'audio/webm';
       }
 
+      const {analyzeLessonWithGemini, createGeminiClients} = await loadGemini();
       const report = await analyzeLessonWithGemini(createGeminiClients(geminiApiKey), {
         title: title.trim() || 'Cours de violon',
         teacherName: teacherName.trim() || 'Professeur',
@@ -450,14 +312,14 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       });
       await storeLesson(report);
     } catch (err) {
-      setErrorMsg(`Le compte rendu n’a pas pu être préparé. ${describeGeminiFailure(err)}`);
+      setErrorMsg(`Le compte rendu n’a pas pu être préparé. ${await describeAiFailure(err)}`);
     } finally {
       setIsAnalyzing(false);
     }
   };
 
   const handleDeleteLessonWithAudio = (lessonId: string) => {
-    void deleteLessonAudioFromIdb(lessonId);
+    // Le cours part à la corbeille : son audio reste sur l'appareil jusqu'à ce qu'elle soit vidée.
     onDeleteLesson(lessonId);
   };
 
@@ -484,7 +346,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         return {
           piece: repPiece,
           loopMeasure,
-          label: loopMeasure ? `Boucler M.${loopMeasure}` : 'Ouvrir le morceau',
+          label: loopMeasure ? `Répéter la mesure ${loopMeasure}` : 'Ouvrir le morceau',
         };
       }
     }
@@ -499,7 +361,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       return {
         piece: matchedRep,
         loopMeasure,
-        label: loopMeasure ? `Boucler M.${loopMeasure}` : 'Ouvrir le morceau',
+        label: loopMeasure ? `Répéter la mesure ${loopMeasure}` : 'Ouvrir le morceau',
       };
     }
 
@@ -536,8 +398,14 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#57534E]">
           Enregistrez votre cours avec votre professeur (jusqu’à une heure). Pendant
-          l’enregistrement, l’écran reste allumé et rien n’est perdu en cas de coupure. Vous
-          pourrez ensuite réécouter les moments importants et travailler les exercices conseillés.
+          l’enregistrement, l’écran reste allumé et rien n’est perdu en cas de coupure ; vous pouvez
+          aller sur un autre onglet (accordeur, exercice) sans l’arrêter. Vous pourrez ensuite
+          réécouter les moments importants et travailler les exercices conseillés.
+        </p>
+        <p className="mt-2 max-w-2xl rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2.5 text-xs leading-relaxed text-[#57534E]">
+          Demandez l’accord de votre professeur avant d’enregistrer. Gardez L’Archet ouvert pendant
+          le cours : sur iPhone et iPad, l’enregistrement s’arrête si vous verrouillez l’écran ou
+          changez d’application.
         </p>
         {onOpenHistory && (
           <button
@@ -551,7 +419,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       </div>
 
       {/* Crash-safe recovered recording draft banner */}
-      {recoveredDraft && !isRecording && (
+      {recoveredDraft && !isRecording && !recordedBlob && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#B45309]/40 bg-[#B45309]/5 p-4">
           <div>
             <div className="text-sm font-semibold text-[#B45309]">
@@ -589,7 +457,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
             <input
               type="text"
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => updateLessonForm({title: e.target.value})}
               placeholder="Ex. Cours hebdomadaire — Concerto de Vivaldi"
               className="mt-1 w-full rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3 py-2.5 text-sm text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
             />
@@ -599,7 +467,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
             <input
               type="text"
               value={teacherName}
-              onChange={(e) => setTeacherName(e.target.value)}
+              onChange={(e) => updateLessonForm({teacherName: e.target.value})}
               placeholder="Ex. Claire Moreau"
               className="mt-1 w-full rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3 py-2.5 text-sm text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
             />
@@ -657,7 +525,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
               {isRecording && (
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-[#15803D]">
                   <ShieldCheck className="h-4 w-4" />
-                  {wakeLockActive ? 'Écran maintenu · Sauvegarde auto' : 'Sauvegarde auto 5 s'}
+                  {screenKeptOn ? 'Écran maintenu allumé · sauvegarde continue' : 'Sauvegarde continue'}
                 </span>
               )}
               <div className="flex items-center gap-2 font-mono text-lg font-semibold text-[#1C1917] tabular-nums">
@@ -714,7 +582,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
             <textarea
               rows={3}
               value={rawNotes}
-              onChange={(e) => setRawNotes(e.target.value)}
+              onChange={(e) => updateLessonForm({rawNotes: e.target.value})}
               placeholder="Ex. Travailler le démanché mesure 12 en gardant le pouce détendu, surveiller le Do# trop bas sur la corde de La, et faire un vrai staccato au milieu de l'archet…"
               className="mt-1.5 w-full rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2.5 text-sm text-[#1C1917] placeholder:text-[#78716C] focus:border-[#9A3412] focus:outline-none"
             />
@@ -869,7 +737,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                           Réécoute ciblée & Repères horodatés
                         </span>
                         {!hasPlayableAudio && (
-                          <span className="text-[11px] text-[#57534E]">
+                          <span className="text-xs text-[#57534E]">
                             Audio non présent sur cet appareil
                           </span>
                         )}
