@@ -950,13 +950,25 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     const improving = loopMeasure !== null;
 
     const playableNotes = activeNotes.filter((n) => !n.isRest && n.midi > 0);
+    // Soufflets simulés : le son monte (ou descend) de note en note, comme un vrai crescendo.
+    let hairpinStep = 0;
     const noteMetrics: NotePerformanceMetric[] = playableNotes.map((note, idx) => {
+      const inHairpin = note.dynamic === 'cresc' || note.dynamic === 'decresc';
+      hairpinStep = inHairpin && playableNotes[idx - 1]?.dynamic === note.dynamic ? hairpinStep + 1 : inHairpin ? 1 : 0;
       const isWeakSpot = !improving && note.measure === targetWeakMeasure && idx % 2 === 0;
       const cents = isWeakSpot
         ? -(tol + 9 + (idx % 5))
         : Number((((idx % 3) - 1) * (improving ? 3.5 : 5.5)).toFixed(1));
       const dynTargetDb =
-        note.dynamic === 'p' ? -6.5 : note.dynamic === 'f' ? 5.8 : note.dynamic === 'cresc' ? 2.8 : 0.4;
+        note.dynamic === 'p'
+          ? -6.5
+          : note.dynamic === 'f'
+            ? 5.8
+            : note.dynamic === 'cresc'
+              ? 0.4 + 2.2 * hairpinStep
+              : note.dynamic === 'decresc'
+                ? 4 - 2.2 * hairpinStep
+                : 0.4;
       const measuredDb = isWeakSpot ? 0.5 : dynTargetDb;
       const silenceRatio =
         note.articulation === 'staccato' || note.articulation === 'spiccato'

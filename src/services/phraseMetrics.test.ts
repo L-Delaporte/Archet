@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest';
 import type {ScoreNote} from '../types';
 import {midiToFreq, type LiveAudioFrame} from './audioEngine';
 import {evaluatePhraseLocallyOffline} from './offlineEvaluator';
-import {buildPhraseTelemetry, computeNoteMetric, computeNoteMetrics, measuredBpm, pitchDriftCents} from './phraseMetrics';
+import {buildPhraseTelemetry, computeNoteMetric, computeNoteMetrics, hairpinResults, measuredBpm, pitchDriftCents} from './phraseMetrics';
 
 const CTX = {
   toleranceCents: 15,
@@ -174,3 +174,23 @@ describe('tempo réellement joué', () => {
     expect(measuredBpm(notes, new Map([['a', at(69, 0)], ['b', at(71, 1000)]]))).toBeNull();
   });
 });
+
+describe('crescendos et decrescendos', () => {
+  const metric = (id: string, dyn: ScoreNote['dynamic'], db: number) =>
+    ({...computeNoteMetric(note(id, 69, 1, {dynamic: dyn}), frames(69, 20), CTX), measuredRelativeDb: db});
+
+  it('un crescendo qui monte est réussi, un crescendo plat ne l’est pas', () => {
+    const monte = [metric('a', 'mf', -2), metric('b', 'cresc', 0), metric('c', 'cresc', 2), metric('d', 'cresc', 4)];
+    const plat = [metric('a', 'mf', 0), metric('b', 'cresc', 0.5), metric('c', 'cresc', 0), metric('d', 'cresc', 1)];
+    expect([...hairpinResults(monte).values()]).toEqual([true, true, true]);
+    expect([...hairpinResults(plat).values()]).toEqual([false, false, false]);
+  });
+
+  it('un decrescendo doit descendre', () => {
+    const descend = [metric('a', 'f', 6), metric('b', 'decresc', 3), metric('c', 'decresc', 0)];
+    expect(hairpinResults(descend).get('c')).toBe(true);
+    const monte = [metric('a', 'f', 0), metric('b', 'decresc', 2), metric('c', 'decresc', 4)];
+    expect(hairpinResults(monte).get('c')).toBe(false);
+  });
+});
+

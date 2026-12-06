@@ -170,9 +170,44 @@ export function computeNoteMetrics(
     .map((note) => computeNoteMetric(note, samplesMap.get(note.id) ?? [], ctx));
 }
 
-function dynamicMatches(n: NotePerformanceMetric): boolean {
+/** Montée (ou descente) minimale, en dB, pour qu'un crescendo (decrescendo) s'entende. */
+export const HAIRPIN_MIN_DB = 3;
+
+/**
+ * Crescendos et decrescendos : jugés sur leur pente, du niveau de la note qui précède le
+ * soufflet jusqu'à sa fin (moyenne des deux premières et des deux dernières notes). Un
+ * crescendo resté plat ne compte pas, même s'il reste dans la bande mf.
+ */
+export function hairpinResults(heard: NotePerformanceMetric[]): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  let i = 0;
+  while (i < heard.length) {
+    const kind = heard[i].expectedDynamic;
+    if (kind !== 'cresc' && kind !== 'decresc') {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < heard.length && heard[j].expectedDynamic === kind) j++;
+    const run = heard.slice(i, j);
+    const points = (i > 0 ? [heard[i - 1], ...run] : run).map((n) => n.measuredRelativeDb);
+    if (points.length >= 2) {
+      const edge = points.length >= 4 ? 2 : 1;
+      const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+      const delta = avg(points.slice(-edge)) - avg(points.slice(0, edge));
+      const ok = kind === 'cresc' ? delta >= HAIRPIN_MIN_DB : delta <= -HAIRPIN_MIN_DB;
+      run.forEach((n) => out.set(n.noteId, ok));
+    }
+    i = j;
+  }
+  return out;
+}
+
+function dynamicMatches(n: NotePerformanceMetric, hairpins: Map<string, boolean>): boolean {
   if (n.expectedDynamic === 'p') return n.measuredRelativeDb <= PIANO_MAX_DB;
   if (n.expectedDynamic === 'f') return n.measuredRelativeDb >= FORTE_MIN_DB;
+  const hairpin = hairpins.get(n.noteId);
+  if (hairpin !== undefined) return hairpin;
   return n.measuredRelativeDb >= -6 && n.measuredRelativeDb <= 6;
 }
 
@@ -216,7 +251,8 @@ export function buildPhraseTelemetry(noteMetrics: NotePerformanceMetric[], ctx: 
 
   const dbs = heard.map((n) => n.measuredRelativeDb);
   const dynamicContrastDb = dbs.length > 0 ? Number((Math.max(...dbs) - Math.min(...dbs)).toFixed(1)) : 0;
-  const dynamicMatchRatio = ratio(heard.filter(dynamicMatches).length, heard.length);
+  const hairpins = hairpinResults(heard);
+  const dynamicMatchRatio = ratio(heard.filter((n) => dynamicMatches(n, hairpins)).length, heard.length);
   const articulationMatchRatio = ratio(heard.filter(articulationMatches).length, heard.length);
   const vibratoPresentRatio = ratio(heard.filter((n) => n.vibratoRateHz >= 3).length, noteMetrics.length);
 
