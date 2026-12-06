@@ -80,8 +80,19 @@ function pickMimeType(): string {
   return '';
 }
 
-async function flushDraft() {
-  if (chunks.length <= savedChunkCount) return;
+/** Écriture du brouillon en cours, pour pouvoir l'attendre avant de tout effacer. */
+let pendingFlush: Promise<void> = Promise.resolve();
+/** Arrêt demandé par « Tout effacer » : rien ne doit plus être écrit. */
+let discarding = false;
+
+function flushDraft(): Promise<void> {
+  if (discarding) return pendingFlush;
+  pendingFlush = pendingFlush.then(writeDraft);
+  return pendingFlush;
+}
+
+async function writeDraft() {
+  if (discarding || chunks.length <= savedChunkCount) return;
   const firstNewChunkIndex = savedChunkCount;
   const newChunks = chunks.slice(firstNewChunkIndex);
   try {
@@ -130,6 +141,7 @@ export async function startLessonRecording(): Promise<void> {
   // L'ancien brouillon n'est effacé qu'une fois le nouvel enregistrement prêt à démarrer :
   // un micro refusé ne doit rien faire perdre.
   await clearLessonDraftFromIdb();
+  discarding = false;
   stream = media;
   recorder = rec;
   chunks = [];
@@ -140,6 +152,14 @@ export async function startLessonRecording(): Promise<void> {
   rec.onstop = () => {
     stream?.getTracks().forEach((t) => t.stop());
     stream = null;
+    if (discarding) {
+      chunks = [];
+      recorder = null;
+      clearTimers();
+      allowScreenOff(WAKE_HOLDER);
+      setState({isRecording: false, recordedBlob: null});
+      return;
+    }
     const blob = new Blob(chunks, {type: rec.mimeType || 'audio/webm'});
     recorder = null;
     clearTimers();
@@ -174,6 +194,29 @@ export function stopLessonRecording() {
   }
 }
 
+/**
+ * Arrête l'enregistrement sans rien garder, et attend la fin des écritures en cours :
+ * à appeler avant d'effacer les données, sinon le brouillon peut être réécrit juste après.
+ */
+export async function discardLessonRecording(): Promise<void> {
+  discarding = true;
+  clearTimers();
+  const rec = recorder;
+  if (rec && rec.state !== 'inactive') {
+    await new Promise<void>((resolve) => {
+      rec.addEventListener('stop', () => resolve(), {once: true});
+      rec.stop();
+    });
+  } else {
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null;
+    recorder = null;
+    allowScreenOff(WAKE_HOLDER);
+    setState({isRecording: false});
+  }
+  await pendingFlush.catch(() => undefined);
+}
+
 export function addLessonMarker(category: LessonMarker['category']) {
   setState({
     markers: [...state.markers, {id: `mk-${Date.now()}`, timeSec: state.elapsedSec, category}],
@@ -202,5 +245,7 @@ export function resetLessonComposerForTests() {
   stream = null;
   chunks = [];
   savedChunkCount = 0;
+  discarding = false;
+  pendingFlush = Promise.resolve();
   state = initialState();
 }

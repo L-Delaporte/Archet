@@ -68,7 +68,7 @@ import {
 } from './services/trash';
 import {
   getLessonComposer,
-  stopLessonRecording,
+  discardLessonRecording,
   subscribeLessonComposer,
 } from './services/lessonRecorder';
 import {DiapasonControl} from './components/DiapasonControl';
@@ -450,7 +450,8 @@ export default function App() {
 
   /** Efface toutes les données de cet appareil puis repart d'une app neuve. */
   const handleEraseDevice = async () => {
-    if (lessonComposer.isRecording) stopLessonRecording();
+    // Attendre que l'enregistreur ait fini d'écrire : sinon le brouillon du cours réapparaît.
+    await discardLessonRecording();
     if (driveMetaRef.current.connected) disconnectDrive();
     await Promise.all([eraseAllLocalData(), clearAllMediaFromIdb()]);
     window.location.reload();
