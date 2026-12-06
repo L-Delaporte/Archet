@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Service worker généré par vite-plugin-pwa en développement
+dev-dist/
