@@ -57,6 +57,7 @@ import {kvGet, kvSet} from './services/localDb';
 import {DiapasonControl} from './components/DiapasonControl';
 import {LevelPicker, settingsForProfile} from './components/LevelPicker';
 import {Modal} from './components/Modal';
+import {WorkPointsHistory} from './components/WorkPointsHistory';
 import {LessonsView} from './components/LessonsView';
 import {OfflineIndicator, PWAInstallButton} from './components/PWAInstall';
 import {PracticeStudio} from './components/PracticeStudio';
@@ -80,7 +81,15 @@ export default function App() {
   const [activePiece, setActivePiece] = useState<ScorePiece | null>(null);
   const [activeLoopMeasure, setActiveLoopMeasure] = useState<number | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
-  const [homeDialog, setHomeDialog] = useState<'diapason' | 'level' | null>(null);
+  const [homeDialog, setHomeDialog] = useState<'diapason' | 'level' | 'points' | null>(null);
+  // Bandeau « Annuler » après la validation d'un point à retravailler
+  const [undoToast, setUndoToast] = useState<{
+    lessonId: string;
+    workPointId: string;
+    title: string;
+    previous: WorkPoint;
+  } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
   const [welcomeDismissed, setWelcomeDismissed] = useState<boolean>(
     () => kvGet<boolean>(WELCOME_DISMISSED_KEY) === true,
   );
@@ -271,23 +280,48 @@ export default function App() {
     scheduleDriveSync();
   };
 
+  /** Remplace un point à retravailler (même identifiant) dans son compte rendu. */
+  const replaceWorkPoint = (lessonId: string, updated: WorkPoint) => {
+    setLessons((prev) => {
+      const next = prev.map((l) =>
+        l.id !== lessonId
+          ? l
+          : {...l, workPoints: l.workPoints.map((wp) => (wp.id === updated.id ? updated : wp))},
+      );
+      saveLessonReports(next);
+      return next;
+    });
+    scheduleDriveSync();
+  };
+
   const handleUpdateWorkPointStatus = (
     lessonId: string,
     workPointId: string,
     status: WorkPoint['status'],
   ) => {
-    setLessons((prev) => {
-      const next = prev.map((l) => {
-        if (l.id !== lessonId) return l;
-        const nextWps = l.workPoints.map((wp) =>
-          wp.id === workPointId ? {...wp, status} : wp,
-        );
-        return {...l, workPoints: nextWps};
-      });
-      saveLessonReports(next);
-      return next;
-    });
-    scheduleDriveSync();
+    const current = lessons
+      .find((l) => l.id === lessonId)
+      ?.workPoints.find((wp) => wp.id === workPointId);
+    if (!current || current.status === status) return;
+    const updated: WorkPoint = {...current, status};
+    if (status === 'maitrise') updated.validatedIso = new Date().toISOString();
+    else delete updated.validatedIso;
+    replaceWorkPoint(lessonId, updated);
+
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    if (status === 'maitrise') {
+      setUndoToast({lessonId, workPointId, title: current.title, previous: current});
+      undoTimerRef.current = window.setTimeout(() => setUndoToast(null), 7000);
+    } else {
+      setUndoToast(null);
+    }
+  };
+
+  const handleUndoWorkPoint = () => {
+    if (!undoToast) return;
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    replaceWorkPoint(undoToast.lessonId, undoToast.previous);
+    setUndoToast(null);
   };
 
   const handleRecordSession = (record: PracticeSessionRecord) => {
@@ -506,6 +540,7 @@ export default function App() {
             onAddLesson={handleAddLesson}
             onDeleteLesson={handleDeleteLesson}
             onUpdateWorkPointStatus={handleUpdateWorkPointStatus}
+            onOpenHistory={() => setHomeDialog('points')}
             onStartPiece={(p, loopMeasure) => openStudio(p, loopMeasure ?? null)}
             onOpenSettings={() => navigateTab('reglages')}
           />
@@ -723,13 +758,22 @@ export default function App() {
                         Classés automatiquement par priorité et reliés aux exercices correspondants
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => navigateTab('cours')}
-                      className="text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
-                    >
-                      Voir mes cours
-                    </button>
+                    <div className="flex flex-col items-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setHomeDialog('points')}
+                        className="text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
+                      >
+                        Historique
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigateTab('cours')}
+                        className="text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
+                      >
+                        Voir mes cours
+                      </button>
+                    </div>
                   </div>
 
                   {openDeskPoints.length === 0 ? (
@@ -891,6 +935,29 @@ export default function App() {
       </nav>
 
       <OfflineIndicator />
+
+      {homeDialog === 'points' && (
+        <Modal title="Mes points à retravailler" onClose={() => setHomeDialog(null)} wide>
+          <WorkPointsHistory lessons={lessons} onSetStatus={handleUpdateWorkPointStatus} />
+        </Modal>
+      )}
+
+      {undoToast && (
+        <div
+          role="status"
+          className="fixed inset-x-3 bottom-20 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl bg-[#1C1917] px-4 py-3 text-sm text-white shadow-lg md:bottom-6"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#86EFAC]" />
+          <span className="min-w-0 flex-1 truncate">« {undoToast.title} » validé</span>
+          <button
+            type="button"
+            onClick={handleUndoWorkPoint}
+            className="min-h-[36px] shrink-0 rounded-lg px-3 font-semibold text-[#FDBA74] hover:bg-white/10"
+          >
+            Annuler
+          </button>
+        </div>
+      )}
 
       {homeDialog === 'diapason' && (
         <Modal title="Diapason" onClose={() => setHomeDialog(null)}>

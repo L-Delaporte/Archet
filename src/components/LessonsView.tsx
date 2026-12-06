@@ -56,6 +56,8 @@ interface LessonsViewProps {
   onStartPiece: (piece: ScorePiece, initialLoopMeasure?: number | null) => void;
   /** Ouvre les réglages (pour ajouter la clé Gemini). */
   onOpenSettings?: () => void;
+  /** Ouvre l'historique des points à retravailler (à faire / validés). */
+  onOpenHistory?: () => void;
 }
 
 const MARKER_CATEGORIES: LessonMarker['category'][] = [
@@ -101,6 +103,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   onUpdateWorkPointStatus,
   onStartPiece,
   onOpenSettings,
+  onOpenHistory,
 }) => {
   const [title, setTitle] = useState('Cours de violon');
   const [teacherName, setTeacherName] = useState('');
@@ -145,7 +148,14 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   // Prochain exercice jouable non validé, par domaine, dans l'ordre du parcours
   const nextStageByPillar = useMemo(() => {
     const map: Record<string, string> = {};
-    const pillars: SkillPillar[] = ['justesse', 'demanche', 'vibrato', 'archet_dynamiques'];
+    const pillars: SkillPillar[] = [
+      'justesse',
+      'demanche',
+      'vibrato',
+      'archet_dynamiques',
+      'gammes',
+      'main_gauche',
+    ];
     pillars.forEach((pillar) => {
       const done = validatedIds(completedExercises);
       const list = TECHNICAL_EXERCISES.filter((e) => e.pillar === pillar && e.notes.length > 0);
@@ -529,6 +539,15 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
           l’enregistrement, l’écran reste allumé et rien n’est perdu en cas de coupure. Vous
           pourrez ensuite réécouter les moments importants et travailler les exercices conseillés.
         </p>
+        {onOpenHistory && (
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="mt-2 text-sm font-semibold text-[#9A3412] hover:underline"
+          >
+            Voir tous mes points à retravailler (à faire et validés)
+          </button>
+        )}
       </div>
 
       {/* Crash-safe recovered recording draft banner */}

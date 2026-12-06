@@ -3,6 +3,8 @@ export type SkillPillar =
   | 'demanche'
   | 'vibrato'
   | 'archet_dynamiques'
+  | 'gammes'
+  | 'main_gauche'
   | 'repertoire';
 
 export type SkillLevel = 'debutant' | 'intermediaire' | 'avance';
@@ -240,6 +242,8 @@ export interface WorkPoint {
   pinnedToDesk: boolean;
   recommendedExerciseId?: string;
   status: 'a_travailler' | 'en_cours' | 'maitrise';
+  /** Date ISO à laquelle le point a été marqué comme maîtrisé. */
+  validatedIso?: string;
 }
 
 export interface LessonReport {
