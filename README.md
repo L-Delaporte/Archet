@@ -2,21 +2,32 @@
 
 L'Archet est une application web installable (PWA) qui joue le rôle de professeur virtuel de violon. Elle analyse le jeu en temps réel dans le navigateur (justesse au hertz près, vibrato, dynamiques, articulation), propose des parcours techniques, convertit localement des partitions PDF ou photo, et rédige des comptes rendus de cours à l'aide de Gemini.
 
+Version en ligne : <https://l-delaporte.github.io/Archet/>
+
 Le projet a été créé avec Google AI Studio puis exporté dans ce dépôt.
+
+## Fonctionnement
+
+Tout se passe dans le navigateur : il n'y a ni compte, ni serveur de données.
+
+- **Données** : enregistrées sur l'appareil (IndexedDB), utilisables hors ligne. Sauvegarde possible dans un fichier `.json` (Réglages) et synchronisation facultative avec Google Drive, voir [docs/synchro-google-drive.md](docs/synchro-google-drive.md).
+- **IA (Gemini)** : chaque utilisateur colle sa propre clé API dans Réglages → Intelligence artificielle. La clé reste sur l'appareil et les appels partent directement du navigateur. Sans clé (ou hors ligne), les phrases jouées sont évaluées localement ; seuls les comptes rendus de cours rédigés par l'IA demandent une clé.
+- **Partitions** : la conversion des PDF et photos se fait entièrement sur l'appareil (pdf.js, y compris les scans JBIG2 d'IMSLP).
+- **Mode pupitre** : le téléphone pilote une tablette en WebRTC direct sur le Wi-Fi local, jumelés par deux QR codes, sans serveur.
 
 ## Stack
 
 - **Front-end** : React 19, Vite, Tailwind CSS, `vite-plugin-pwa`
-- **Serveur** : Express (`server.ts`), qui sert l'application, expose les routes `/api/evaluate-phrase` et `/api/analyze-lesson` (appels à Gemini) et gère la synchronisation « pupitre » par WebSocket entre téléphone et tablette
-- **Données** : Firebase Authentication (connexion Google) et Firestore (règles dans `firestore.rules`, spécification dans `security_spec.md`)
+- **Serveur de développement** : Express (`server.ts`), qui sert l'application (Vite en développement, `dist/` en production) et une route `/api/health`
+- **Hébergement** : GitHub Pages (site statique)
 
 ## Installation
 
-Prérequis : Node.js 22 ou plus récent.
+Prérequis : Node.js 22 ou plus récent. Les dépendances s'installent avec [bun](https://bun.sh) (`bun.lock`) ; `npm install` échoue sur un conflit de version d'esbuild.
 
 ```bash
-npm install
-cp .env.example .env.local   # puis renseigner les variables ci-dessous
+npx --yes bun install
+cp .env.example .env.local   # facultatif, voir ci-dessous
 npm run dev                  # http://localhost:3000
 ```
 
@@ -24,30 +35,23 @@ Autres commandes :
 
 | Commande | Effet |
 | --- | --- |
-| `npm run build` | Construit le front-end dans `dist/` |
-| `NODE_ENV=production npm start` | Lance le serveur Express qui sert `dist/` |
+| `npm test` | Lance les tests (Vitest) |
 | `npm run lint` | Vérifie les types TypeScript |
+| `npm run build` | Construit le front-end dans `dist/` (`BASE_PATH=/Archet/` pour le chemin de GitHub Pages) |
+| `NODE_ENV=production npm start` | Lance le serveur Express qui sert `dist/` |
 
 ## Variables d'environnement
 
-À placer dans `.env.local` (ignoré par git) :
+À placer dans `.env.local` (ignoré par git). Aucune n'est obligatoire.
 
-| Variable | Obligatoire | Rôle |
-| --- | --- | --- |
-| `GEMINI_API_KEY` | Oui, pour les fonctions IA | Clé de l'API Gemini, utilisée uniquement côté serveur. À créer sur [Google AI Studio](https://aistudio.google.com/apikey). Sans elle, l'app fonctionne mais l'évaluation de phrases et l'analyse de cours renvoient une erreur. |
-| `APP_URL` | Non | Héritée d'AI Studio (URL publique de l'app). Le code ne la lit pas actuellement. |
-| `PORT` | Non | Port du serveur (3000 par défaut). |
-| `DISABLE_HMR` | Non | Mettre `true` pour désactiver le rechargement à chaud en développement. |
+| Variable | Rôle |
+| --- | --- |
+| `VITE_GOOGLE_CLIENT_ID` | ID client OAuth Google (public) pour la synchro Google Drive. Vide : la synchro est désactivée. Création : [docs/synchro-google-drive.md](docs/synchro-google-drive.md). |
+| `PORT` | Port du serveur (3000 par défaut). |
+| `DISABLE_HMR` | Mettre `true` pour désactiver le rechargement à chaud en développement. |
 
-## Configuration Firebase
+La clé Gemini n'est plus lue côté serveur : elle se saisit dans l'app.
 
-La configuration Firebase n'est pas lue depuis les variables d'environnement : elle est dans `firebase-applet-config.json`, importé par `src/firebase.ts`. Ce fichier pointe vers le projet Firebase créé par AI Studio, avec une base Firestore nommée (`firestoreDatabaseId`).
+## Publication
 
-Pour utiliser votre propre projet Firebase :
-
-1. Créez un projet sur la [console Firebase](https://console.firebase.google.com/) et ajoutez-y une application web.
-2. Activez Authentication avec le fournisseur Google, et ajoutez votre domaine (et `localhost`) aux domaines autorisés.
-3. Créez une base Firestore et déployez les règles : `firebase deploy --only firestore:rules`.
-4. Remplacez les valeurs de `firebase-applet-config.json` par celles de votre application web (et l'identifiant de la base Firestore si elle n'est pas `(default)`).
-
-Les clés de configuration web Firebase ne sont pas secrètes : la sécurité repose sur les règles Firestore et sur les domaines autorisés.
+Le workflow `.github/workflows/pages.yml` publie `main` sur GitHub Pages à chaque push. Il construit aussi un aperçu de chaque PR ouverte du dépôt sous `/Archet/pr-<N>/`, listé sur `/Archet/apercus.html`. Pour la synchro Drive en ligne, l'ID client se règle dans la variable de dépôt `GOOGLE_CLIENT_ID` (Settings → Secrets and variables → Actions → Variables).
