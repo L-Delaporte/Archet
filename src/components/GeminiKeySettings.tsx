@@ -14,15 +14,20 @@ import {
   looksLikeGeminiApiKey,
   maskGeminiApiKey,
   setGeminiApiKey,
+  setGeminiEnabled,
   useGeminiApiKey,
+  useGeminiEnabled,
 } from '../services/geminiKey';
 import {createGeminiClients, describeGeminiFailure} from '../services/geminiTeacher';
+import {AiInfoButton} from './AiInfoButton';
 
 const GEMINI_TERMS_URL = 'https://ai.google.dev/gemini-api/terms';
 
 /** Réglage de la clé API Gemini personnelle (stockée uniquement sur cet appareil). */
 export const GeminiKeySettings: React.FC = () => {
   const savedKey = useGeminiApiKey();
+  const enabled = useGeminiEnabled();
+  const active = savedKey.length > 0 && enabled;
   const [draft, setDraft] = useState('');
   const [showDraft, setShowDraft] = useState(false);
   const [testState, setTestState] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle');
@@ -51,6 +56,7 @@ export const GeminiKeySettings: React.FC = () => {
     const value = draft.trim();
     if (!value) return;
     setGeminiApiKey(value);
+    setGeminiEnabled(true);
     setDraft('');
     setShowDraft(false);
     setOpen(false);
@@ -86,9 +92,9 @@ export const GeminiKeySettings: React.FC = () => {
           Facultatif
         </div>
         <span
-          className={`text-xs font-medium ${savedKey ? 'text-[#15803D]' : 'text-[#57534E]'}`}
+          className={`text-xs font-medium ${active ? 'text-[#15803D]' : 'text-[#57534E]'}`}
         >
-          {savedKey ? 'IA activée' : 'IA non activée'}
+          {active ? 'IA activée' : savedKey ? 'IA désactivée' : 'IA non activée'}
         </span>
       </div>
 
@@ -100,9 +106,46 @@ export const GeminiKeySettings: React.FC = () => {
         phrase sont calculés sur votre appareil. Si vous le souhaitez, l’IA de Google (Gemini)
         peut en plus commenter votre jeu plus finement et résumer les cours que vous enregistrez.
       </p>
+      <AiInfoButton className="mt-1" />
+
+      {savedKey && (
+        <label className="mt-4 flex min-h-[48px] cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E4DBCD] bg-white p-3">
+          <span>
+            <span className="block text-sm font-semibold text-[#1C1917]">Utiliser l’IA</span>
+            <span className="block text-xs text-[#57534E]">
+              {enabled
+                ? 'Activée : conseils détaillés et comptes rendus de cours.'
+                : 'Désactivée : rien n’est envoyé à Google. Votre clé reste enregistrée.'}
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={enabled}
+            onChange={(e) => {
+              setGeminiEnabled(e.target.checked);
+              setTestState('idle');
+              setMessage(null);
+            }}
+            className="peer sr-only"
+          />
+          <span
+            aria-hidden="true"
+            className={`relative h-7 w-12 shrink-0 rounded-full transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-[#9A3412] ${
+              enabled ? 'bg-[#15803D]' : 'bg-[#D6CFC4]'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform ${
+                enabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+              }`}
+            />
+          </span>
+        </label>
+      )}
 
       {savedKey ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3">
           <span className="text-sm text-[#1C1917]">
             Clé enregistrée{' '}
             <span className="font-mono text-xs text-[#57534E]">{maskGeminiApiKey(savedKey)}</span>

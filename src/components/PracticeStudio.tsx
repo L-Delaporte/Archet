@@ -38,7 +38,7 @@ import {
   violinSynth,
 } from '../services/audioEngine';
 import {evaluatePhraseLocallyOffline} from '../services/offlineEvaluator';
-import {getGeminiApiKey} from '../services/geminiKey';
+import {getActiveGeminiApiKey} from '../services/geminiKey';
 import {
   createGeminiClients,
   describeGeminiFailure,
@@ -598,7 +598,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     setLastMetrics(telemetry.noteMetrics);
 
     // Sans clé Gemini ou hors ligne : évaluation 100 % locale, la pratique n’est jamais bloquée
-    const apiKey = getGeminiApiKey();
+    const apiKey = getActiveGeminiApiKey();
     if (!apiKey || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
       applyTeacherEvaluation(localEval, telemetry);

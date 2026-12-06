@@ -6,7 +6,7 @@ import {
   Circle,
   Clock,
   FileAudio,
-  KeyRound,
+  Sparkles,
   Headphones,
   Mic,
   Play,
@@ -25,7 +25,8 @@ import {
   saveLessonAudioToIdb,
   saveLessonDraftToIdb,
 } from '../services/mediaStore';
-import {useGeminiApiKey} from '../services/geminiKey';
+import {useActiveGeminiApiKey} from '../services/geminiKey';
+import {AiInfoButton} from './AiInfoButton';
 import {
   analyzeLessonWithGemini,
   createGeminiClients,
@@ -110,7 +111,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   const [uploadedAudioName, setUploadedAudioName] = useState<string | null>(null);
   const [recoveredDraft, setRecoveredDraft] = useState<LessonDraftRecord | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const geminiApiKey = useGeminiApiKey();
+  const geminiApiKey = useActiveGeminiApiKey();
   const hasGeminiKey = geminiApiKey.length > 0;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expandedLessonId, setExpandedLessonId] = useState<string | null>(
@@ -357,6 +358,57 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     setUploadedAudioName(file.name);
   };
 
+  /** Enregistre le cours (audio sur l’appareil) et remet le formulaire à zéro. */
+  const storeLesson = async (report: LessonReport) => {
+    if (recordedBlob) {
+      await saveLessonAudioToIdb(report.id, recordedBlob, recordedBlob.type || 'audio/webm');
+      report.hasLocalAudio = true;
+    }
+    await clearLessonDraftFromIdb();
+
+    onAddLesson(report);
+    setExpandedLessonId(report.id);
+    setRecordedBlob(null);
+    setUploadedAudioName(null);
+    setRawNotes('');
+    setMarkers([]);
+    setElapsedSec(0);
+  };
+
+  /** Sans IA : on garde l’enregistrement, les repères et les notes, sans compte rendu. */
+  const handleSaveLessonWithoutAi = async () => {
+    if (!recordedBlob && !rawNotes.trim()) {
+      setErrorMsg('Enregistrez un cours, importez un fichier audio ou saisissez quelques notes.');
+      return;
+    }
+    setIsAnalyzing(true);
+    setErrorMsg(null);
+    const notes = rawNotes.trim();
+    try {
+      await storeLesson({
+        id: `lesson-${Date.now()}`,
+        title: title.trim() || 'Cours de violon',
+        teacherName: teacherName.trim() || 'Professeur',
+        dateIso: new Date().toISOString(),
+        durationSec: elapsedSec,
+        transcript: notes,
+        summary: notes
+          ? notes.length > 220
+            ? `${notes.slice(0, 220).trimEnd()}…`
+            : notes
+          : 'Cours enregistré. Réécoutez-le et vos repères ci-dessous.',
+        piecesWorked: [],
+        strengths: [],
+        markers,
+        workPoints: [],
+      });
+    } catch {
+      setErrorMsg('Le cours n’a pas pu être enregistré sur cet appareil. Réessayez.');
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
   const handleAnalyzeLesson = async () => {
     if (!recordedBlob && !rawNotes.trim()) {
       setErrorMsg('Enregistrez un cours, importez un fichier audio ou saisissez quelques notes.');
@@ -385,19 +437,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         repertoireSummary: repertoire.map((r) => ({id: r.id, title: r.title})),
         nextStageByPillar,
       });
-      if (recordedBlob) {
-        await saveLessonAudioToIdb(report.id, recordedBlob, recordedBlob.type || 'audio/webm');
-        report.hasLocalAudio = true;
-      }
-      await clearLessonDraftFromIdb();
-
-      onAddLesson(report);
-      setExpandedLessonId(report.id);
-      setRecordedBlob(null);
-      setUploadedAudioName(null);
-      setRawNotes('');
-      setMarkers([]);
-      setElapsedSec(0);
+      await storeLesson(report);
     } catch (err) {
       setErrorMsg(`Le compte rendu n’a pas pu être préparé. ${describeGeminiFailure(err)}`);
     } finally {
@@ -668,7 +708,15 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         )}
 
         {hasGeminiKey ? (
-          <div className="mt-4 flex justify-end">
+          <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={isRecording || isAnalyzing || (!recordedBlob && !rawNotes.trim())}
+              onClick={() => void handleSaveLessonWithoutAi()}
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-[#E4DBCD] bg-white px-4 py-2.5 text-sm font-medium text-[#1C1917] transition-colors hover:bg-[#F2ECE1] disabled:opacity-45"
+            >
+              Garder sans compte rendu
+            </button>
             <button
               type="button"
               disabled={isRecording || isAnalyzing || (!recordedBlob && !rawNotes.trim())}
@@ -686,23 +734,32 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
             </button>
           </div>
         ) : (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-4">
-            <div className="flex items-start gap-2.5">
-              <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-[#9A3412]" />
-              <p className="text-xs leading-relaxed text-[#57534E]">
-                Le compte rendu automatique du cours est préparé par l’IA, qui est facultative.
-                Activez-la gratuitement dans les réglages pour l’obtenir.
-              </p>
-            </div>
-            {onOpenSettings && (
+          <div className="mt-4 space-y-3">
+            <div className="flex justify-end">
               <button
                 type="button"
-                onClick={onOpenSettings}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#E4DBCD] bg-white px-4 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
+                disabled={isRecording || isAnalyzing || (!recordedBlob && !rawNotes.trim())}
+                onClick={() => void handleSaveLessonWithoutAi()}
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#1C1917] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#292524] disabled:opacity-45"
               >
-                Activer l’IA
+                {isAnalyzing ? (
+                  <>
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                    Enregistrement…
+                  </>
+                ) : (
+                  'Garder ce cours'
+                )}
               </button>
-            )}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3.5">
+              <p className="flex items-start gap-2 text-xs leading-relaxed text-[#57534E]">
+                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#9A3412]" />
+                Avec l’aide de l’IA (facultative), vous obtiendriez aussi un résumé du cours et la
+                liste des points à retravailler.
+              </p>
+              <AiInfoButton onOpenSettings={onOpenSettings} />
+            </div>
           </div>
         )}
       </div>
@@ -746,11 +803,15 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                         </span>
                       </>
                     )}
-                    <span aria-hidden="true">·</span>
-                    <span className="font-medium text-[#9A3412]">
-                      {openPointsCount} point{openPointsCount > 1 ? 's' : ''} actif
-                      {openPointsCount > 1 ? 's' : ''}
-                    </span>
+                    {lesson.workPoints.length > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-[#9A3412]">
+                          {openPointsCount} point{openPointsCount > 1 ? 's' : ''} actif
+                          {openPointsCount > 1 ? 's' : ''}
+                        </span>
+                      </>
+                    )}
                     {lesson.hasLocalAudio && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -826,7 +887,8 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                     </div>
                   )}
 
-                  {/* Pieces worked & Strengths */}
+                  {/* Pieces worked & Strengths (absents d’un cours gardé sans IA) */}
+                  {(lesson.piecesWorked.length > 0 || lesson.strengths.length > 0) && (
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
                       <div className="text-xs font-semibold text-[#57534E]">Morceaux abordés</div>
@@ -845,8 +907,10 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                       </ul>
                     </div>
                   </div>
+                  )}
 
                   {/* Work Points classified & smartly linked */}
+                  {lesson.workPoints.length > 0 && (
                   <div>
                     <div className="text-xs font-semibold text-[#9A3412]">
                       Points à retravailler intégrés à votre pratique
@@ -927,12 +991,13 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                       })}
                     </div>
                   </div>
+                  )}
 
                   {/* Transcript excerpt */}
                   {lesson.transcript && (
                     <details className="rounded-xl border border-[#E4DBCD] bg-[#FFFDF9] p-3.5">
                       <summary className="cursor-pointer text-xs font-medium text-[#57534E]">
-                        Voir la transcription / notes brutes du cours
+                        Voir la transcription et les notes du cours
                       </summary>
                       <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#57534E]">
                         {lesson.transcript}

@@ -5,7 +5,7 @@ import {
   BookOpen,
   CheckCircle2,
   Circle,
-  Compass,
+  House,
   Mic,
   Music,
   Play,
@@ -367,7 +367,7 @@ export default function App() {
   };
 
   const navItems: Array<{id: AppTab; label: string; icon: React.ComponentType<{className?: string}>}> = [
-    {id: 'pupitre', label: 'Pupitre', icon: Compass},
+    {id: 'pupitre', label: 'Accueil', icon: House},
     {id: 'technique', label: 'Technique', icon: Music},
     {id: 'repertoire', label: 'Répertoire', icon: BookOpen},
     {id: 'cours', label: 'Cours', icon: Mic},
