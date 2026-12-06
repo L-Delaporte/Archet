@@ -88,19 +88,6 @@ function parseMeasureNumber(measureRef?: string): number | null {
   return Number.isFinite(num) && num >= 1 ? num : null;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const res = typeof reader.result === 'string' ? reader.result : '';
-      const comma = res.indexOf(',');
-      resolve(comma >= 0 ? res.slice(comma + 1) : res);
-    };
-    reader.onerror = () => reject(new Error('Impossible de lire le fichier audio.'));
-    reader.readAsDataURL(blob);
-  });
-}
-
 export const LessonsView: React.FC<LessonsViewProps> = ({
   lessons,
   repertoire,
@@ -322,22 +309,14 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     setErrorMsg(null);
 
     try {
-      let audioBase64: string | undefined;
-      let audioMimeType: string | undefined;
-
-      if (recordedBlob) {
-        audioBase64 = await blobToBase64(recordedBlob);
-        audioMimeType = recordedBlob.type || 'audio/webm';
-      }
-
       const {analyzeLessonWithGemini, createGeminiClients} = await loadGemini();
       // Un cours long peut demander plusieurs minutes d'écoute ; au-delà, on rend la main.
       const report = await withTimeout(analyzeLessonWithGemini(createGeminiClients(geminiApiKey), {
         title: title.trim() || 'Cours de violon',
         teacherName: teacherName.trim() || 'Professeur',
         durationSec: elapsedSec,
-        audioBase64,
-        audioMimeType,
+        audioBlob: recordedBlob ?? undefined,
+        audioMimeType: recordedBlob?.type || undefined,
         rawNotes: rawNotes.trim(),
         markers,
         repertoireSummary: repertoire.map((r) => ({id: r.id, title: r.title})),

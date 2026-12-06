@@ -8,6 +8,7 @@ import {
   extractScoreRubric,
   GeminiError,
   type GeminiClients,
+  INLINE_AUDIO_MAX_BYTES,
   getExerciseIdForPillar,
   parseWorkPointMeasure,
 } from './geminiTeacher';
@@ -262,5 +263,43 @@ describe('analyzeLessonWithGemini', () => {
     expect(generateContent).toHaveBeenCalledTimes(1);
     expect(report.summary).toBe('Ok');
     expect(report.workPoints).toEqual([]);
+  });
+  const EMPTY_SUMMARY = JSON.stringify({summary: 'Ok', piecesWorked: [], strengths: [], workPoints: []});
+
+  it('un cours court part dans la requête, encodé en base64', async () => {
+    const {clients, generateContent} = fakeClients({generate: ['Bonjour', EMPTY_SUMMARY]});
+    const blob = new Blob([new Uint8Array([1, 2, 3])], {type: 'audio/webm;codecs=opus'});
+    await analyzeLessonWithGemini(clients, {audioBlob: blob});
+    const calls = generateContent.mock.calls as unknown as Array<[{contents: any}]>;
+    expect(calls[0][0].contents.parts[0].inlineData).toEqual({mimeType: 'audio/webm', data: 'AQID'});
+  });
+
+  it('un long cours est téléversé, attendu, transcrit puis effacé chez Google', async () => {
+    const {clients, generateContent} = fakeClients({generate: ['Bonjour', EMPTY_SUMMARY]});
+    const upload = vi.fn(async () => ({name: 'files/abc', state: 'PROCESSING'}));
+    const get = vi.fn(async () => ({name: 'files/abc', state: 'ACTIVE', uri: 'https://g/files/abc', mimeType: 'audio/mp4'}));
+    const del = vi.fn(async () => ({}));
+    (clients.ai as any).files = {upload, get, delete: del};
+    const blob = new Blob([new Uint8Array(INLINE_AUDIO_MAX_BYTES + 1)], {type: 'audio/mp4'});
+    await analyzeLessonWithGemini(clients, {audioBlob: blob}, async () => {});
+    expect(upload).toHaveBeenCalledWith({file: blob, config: {mimeType: 'audio/mp4'}});
+    expect(get).toHaveBeenCalledWith({name: 'files/abc'});
+    const calls = generateContent.mock.calls as unknown as Array<[{contents: any}]>;
+    expect(calls[0][0].contents.parts[0].fileData).toEqual({mimeType: 'audio/mp4', fileUri: 'https://g/files/abc'});
+    expect(del).toHaveBeenCalledWith({name: 'files/abc'});
+  });
+
+  it('un téléversement que Google ne peut pas préparer donne un message clair', async () => {
+    const {clients, generateContent} = fakeClients({});
+    const del = vi.fn(async () => ({}));
+    (clients.ai as any).files = {
+      upload: vi.fn(async () => ({name: 'files/x', state: 'FAILED'})),
+      get: vi.fn(),
+      delete: del,
+    };
+    const blob = new Blob([new Uint8Array(INLINE_AUDIO_MAX_BYTES + 1)], {type: 'audio/webm'});
+    await expect(analyzeLessonWithGemini(clients, {audioBlob: blob}, async () => {})).rejects.toThrow(/préparer/);
+    expect(generateContent).not.toHaveBeenCalled();
+    expect(del).toHaveBeenCalled();
   });
 });

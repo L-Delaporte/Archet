@@ -28,7 +28,7 @@ export class GeminiError extends Error {
 
 /** Sous-ensemble des clients @google/genai utilisé ici (permet de les simuler en test). */
 export interface GeminiClients {
-  ai: Pick<GoogleGenAI, 'models'>;
+  ai: Pick<GoogleGenAI, 'models'> & Partial<Pick<GoogleGenAI, 'files'>>;
   decisionsAi: Pick<GoogleGenAI, 'decisions'>;
 }
 
@@ -485,6 +485,9 @@ export interface AnalyzeLessonInput {
   title?: string;
   teacherName?: string;
   durationSec?: number;
+  /** Enregistrement du cours : envoyé dans la requête s'il est petit, sinon téléversé. */
+  audioBlob?: Blob;
+  /** Ancienne forme, déjà encodée (toujours envoyée dans la requête). */
   audioBase64?: string;
   audioMimeType?: string;
   rawNotes?: string;
@@ -493,15 +496,74 @@ export interface AnalyzeLessonInput {
   nextStageByPillar?: Record<string, string>;
 }
 
+/**
+ * Au-delà, l'audio passe par l'API Fichiers de Gemini : une requête ne peut pas dépasser
+ * 20 Mo, et le base64 grossit le fichier d'un tiers (12 Mo → 16 Mo). À 32 kbit/s, cela
+ * laisse environ 50 minutes de cours dans la requête elle-même.
+ */
+export const INLINE_AUDIO_MAX_BYTES = 12 * 1024 * 1024;
+const FILE_READY_TIMEOUT_MS = 2 * 60_000;
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+type AudioPart =
+  | {inlineData: {mimeType: string; data: string}}
+  | {fileData: {mimeType: string; fileUri: string}};
+
+/** Prépare l'audio pour la transcription ; `cleanup` efface le fichier téléversé, s'il y en a un. */
+async function prepareAudioPart(
+  clients: GeminiClients,
+  blob: Blob | undefined,
+  base64: string | undefined,
+  mimeType: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<{part: AudioPart; cleanup: () => Promise<void>} | null> {
+  const none = async () => {};
+  if (blob && blob.size > INLINE_AUDIO_MAX_BYTES) {
+    const files = clients.ai.files;
+    if (!files) throw new GeminiError('Cet enregistrement est trop long pour être envoyé à l’IA.');
+    let uploaded = await files.upload({file: blob, config: {mimeType}});
+    const name = uploaded.name;
+    const cleanup = async () => {
+      if (name) await files.delete({name}).catch(() => undefined);
+    };
+    // Google prépare le fichier avant qu'on puisse s'en servir.
+    const deadline = Date.now() + FILE_READY_TIMEOUT_MS;
+    while (uploaded.state === 'PROCESSING' && name && Date.now() < deadline) {
+      await sleep(2000);
+      uploaded = await files.get({name});
+    }
+    if (uploaded.state === 'FAILED' || uploaded.state === 'PROCESSING' || !uploaded.uri) {
+      await cleanup();
+      throw new GeminiError(
+        'Google n’a pas pu préparer l’enregistrement du cours. Réessayez plus tard, ou écrivez quelques notes du cours.',
+      );
+    }
+    return {part: {fileData: {mimeType: uploaded.mimeType ?? mimeType, fileUri: uploaded.uri}}, cleanup};
+  }
+  const data = blob ? await blobToBase64(blob) : base64;
+  return data ? {part: {inlineData: {mimeType, data}}, cleanup: none} : null;
+}
+
 /** Cours enregistré → transcription, compte rendu structuré et points à retravailler classés. */
 export async function analyzeLessonWithGemini(
   clients: GeminiClients,
   input: AnalyzeLessonInput,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
 ): Promise<LessonReport> {
   const {
     title = 'Cours de violon',
     teacherName = 'Professeur',
     durationSec = 0,
+    audioBlob,
     audioBase64,
     audioMimeType,
     rawNotes,
@@ -510,7 +572,8 @@ export async function analyzeLessonWithGemini(
     nextStageByPillar = {},
   } = input ?? {};
 
-  if (!audioBase64 && (!rawNotes || typeof rawNotes !== 'string' || !rawNotes.trim())) {
+  const hasAudio = (audioBlob && audioBlob.size > 0) || (typeof audioBase64 === 'string' && audioBase64.length > 0);
+  if (!hasAudio && (!rawNotes || typeof rawNotes !== 'string' || !rawNotes.trim())) {
     throw new GeminiError(
       'Enregistrez le cours ou écrivez quelques notes pour obtenir le compte rendu.',
     );
@@ -519,29 +582,34 @@ export async function analyzeLessonWithGemini(
   let transcript = typeof rawNotes === 'string' ? rawNotes.trim() : '';
 
   // Step A: Transcribe audio if provided using gemini-3.5-transcribe
-  if (audioBase64 && typeof audioBase64 === 'string') {
+  if (hasAudio) {
+    const rawMime = audioMimeType ?? audioBlob?.type;
     const cleanMime =
-      typeof audioMimeType === 'string' && audioMimeType.startsWith('audio/')
-        ? audioMimeType.split(';')[0]
-        : 'audio/webm';
-    const transcribeRes = await clients.ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: cleanMime,
-              data: audioBase64,
-            },
+      typeof rawMime === 'string' && rawMime.startsWith('audio/') ? rawMime.split(';')[0] : 'audio/webm';
+    const audio = await prepareAudioPart(clients, audioBlob, audioBase64, cleanMime, sleep);
+    if (audio) {
+      try {
+        const transcribeRes = await clients.ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              audio.part,
+              {
+                text: 'Transcris fidèlement cet enregistrement d’un cours de violon en français. Préserve les termes techniques musicaux (noms de notes, positions, démanché, vibrato, coups d’archet, nuances, mesures).',
+              },
+            ],
           },
-          {
-            text: 'Transcris fidèlement cet enregistrement d’un cours de violon en français. Préserve les termes techniques musicaux (noms de notes, positions, démanché, vibrato, coups d’archet, nuances, mesures).',
-          },
-        ],
-      },
-    });
-    const audioText = (transcribeRes.text ?? '').trim();
-    transcript = transcript ? `${audioText}\n\nNotes complémentaires :\n${transcript}` : audioText;
+        });
+        const audioText = (transcribeRes.text ?? '').trim();
+        transcript = transcript ? `${audioText}
+
+Notes complémentaires :
+${transcript}` : audioText;
+      } finally {
+        // L'enregistrement ne reste pas chez Google une fois transcrit.
+        await audio.cleanup();
+      }
+    }
   }
 
   if (!transcript) {
