@@ -60,6 +60,55 @@ export function streakDays(history: PracticeSessionRecord[], now: Date = new Dat
   return n;
 }
 
+/** Nombre de jours joués par semaine visé par la série (3 jours : régulier sans être punitif). */
+export const WEEKLY_TARGET_DAYS = 3;
+
+/** Lundi (local) de la semaine de `d`, à minuit. */
+function mondayOf(d: Date): Date {
+  const m = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  m.setDate(m.getDate() - ((m.getDay() + 6) % 7));
+  return m;
+}
+
+export interface WeeklyStreak {
+  /** Semaines de suite où l'objectif a été atteint (la semaine en cours compte si elle l'est déjà). */
+  weeks: number;
+  /** Jours joués depuis lundi. */
+  daysThisWeek: number;
+  target: number;
+}
+
+/**
+ * Série en semaines plutôt qu'en jours : manquer un jour ne casse rien, et la semaine en cours,
+ * tant qu'elle n'est pas finie, ne fait jamais perdre la série. Une série quotidienne qui
+ * retombe à zéro décourage plus qu'elle ne motive.
+ * (L'historique est limité aux dernières phrases : une très longue série peut être sous-estimée.)
+ */
+export function weeklyStreak(
+  history: PracticeSessionRecord[],
+  now: Date = new Date(),
+  target: number = WEEKLY_TARGET_DAYS,
+): WeeklyStreak {
+  const daysPerWeek = new Map<string, Set<string>>();
+  history.forEach((r) => {
+    const d = new Date(r.dateIso);
+    if (Number.isNaN(d.getTime())) return;
+    const week = localDayKey(mondayOf(d));
+    const set = daysPerWeek.get(week) ?? new Set<string>();
+    set.add(localDayKey(d));
+    daysPerWeek.set(week, set);
+  });
+  const cursor = mondayOf(now);
+  const daysThisWeek = daysPerWeek.get(localDayKey(cursor))?.size ?? 0;
+  let weeks = daysThisWeek >= target ? 1 : 0;
+  for (;;) {
+    cursor.setDate(cursor.getDate() - 7);
+    if ((daysPerWeek.get(localDayKey(cursor))?.size ?? 0) < target) break;
+    weeks++;
+  }
+  return {weeks, daysThisWeek, target};
+}
+
 /** Les `count` derniers jours (le plus ancien d'abord) avec le nombre de phrases jouées. */
 export function recentDays(
   history: PracticeSessionRecord[],

@@ -41,6 +41,14 @@ import {
 import {evaluatePhraseLocallyOffline, checkPhraseAgainstProfile} from '../services/offlineEvaluator';
 import {buildPhraseTelemetry, computeNoteMetrics} from '../services/phraseMetrics';
 import {choosePhrasePriorities} from '../services/phrasePriorities';
+import {
+  breakStore,
+  practiceMinutes,
+  recordPractice,
+  shouldSuggestBreak,
+  snoozeBreak,
+  takeBreak,
+} from '../services/practiceBreak';
 import {describeMicError} from '../services/micErrors';
 import {getActiveGeminiApiKey} from '../services/geminiKey';
 import {describeAiFailure, loadGemini, withTimeout} from '../services/geminiLazy';
@@ -123,6 +131,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const [lastTelemetry, setLastTelemetry] = useState<PhraseTelemetry | null>(null);
   /** Réponse de l'élève avant le bilan : mesure jugée la moins juste, « aucune », ou passé. */
   const [selfAnswer, setSelfAnswer] = useState<number | 'aucune' | 'passe' | null>(null);
+  /** Minutes de pratique quand une pause est conseillée (affichée dans le bilan, jamais pendant une prise). */
+  const [breakMinutes, setBreakMinutes] = useState<number | null>(null);
   const focus = useMemo(
     () =>
       evaluation && lastTelemetry
@@ -515,6 +525,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         ? Math.max(4, Math.round((performance.now() - phraseStartTimeRef.current) / 1000))
         : Math.max(6, Math.round((activeNotes.reduce((a, n) => a + n.durationBeats, 0) * 60) / bpm));
 
+    if (!simulatedTakeRef.current) {
+      const now = Date.now();
+      const next = recordPractice(breakStore.get(), durationSec, now);
+      breakStore.set(next);
+      setBreakMinutes(shouldSuggestBreak(next, now) ? practiceMinutes(next, now) : null);
+    }
+
     const weakNotes: WeakNoteEntry[] = telemetry.noteMetrics
       .filter((n) => n.status !== 'juste' && n.detectedSamples > 0 && !n.issue)
       .sort((a, b) => Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError))
@@ -525,6 +542,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         centsError: Math.round(n.measuredCentsError),
       }));
 
+    // Un essai sans micro sert à découvrir le bilan : il n'entre ni dans l'historique ni dans les séries.
+    if (simulatedTakeRef.current) return;
     onRecordSession({
       id: `sess-${Date.now()}`,
       pieceId: piece.id,
@@ -1464,6 +1483,40 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     Enchaîner sur toute la phrase
                     <ArrowRight className="h-4 w-4" />
                   </button>
+                </div>
+              )}
+
+              {breakMinutes !== null && (
+                <div className="mb-4 rounded-xl border border-[#1D4ED8]/25 bg-[#1D4ED8]/5 px-4 py-3" role="status">
+                  <div className="text-sm font-semibold text-[#1E3A8A]">
+                    Vous jouez depuis {breakMinutes} minutes : c’est le moment d’une pause.
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-[#1C1917]">
+                    Posez le violon 3 à 5 minutes, relâchez les épaules, ouvrez et fermez la main
+                    gauche. Le geste se fixe aussi pendant le repos, et les pauses évitent les tensions.
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        breakStore.set(takeBreak(breakStore.get()));
+                        setBreakMinutes(null);
+                      }}
+                      className="min-h-[38px] rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF]"
+                    >
+                      Je fais une pause
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        breakStore.set(snoozeBreak(breakStore.get(), Date.now()));
+                        setBreakMinutes(null);
+                      }}
+                      className="min-h-[38px] rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                    >
+                      Plus tard
+                    </button>
+                  </div>
                 </div>
               )}
 
