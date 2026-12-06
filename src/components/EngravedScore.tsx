@@ -114,7 +114,7 @@ interface SystemLayout {
   width: number;
 }
 
-export const EngravedScore: React.FC<EngravedScoreProps> = ({
+const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
   piece,
   activeNoteIndex = -1,
   loopMeasure = null,
@@ -967,3 +967,6 @@ export const EngravedScore: React.FC<EngravedScoreProps> = ({
     </div>
   );
 };
+
+/** Mémorisée : le studio se redessine ~15 fois par seconde pendant une prise, la partition non. */
+export const EngravedScore = React.memo(EngravedScoreImpl);

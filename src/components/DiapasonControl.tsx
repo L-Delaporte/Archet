@@ -70,6 +70,17 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
   const clampHz = (val: number) =>
     Math.max(MIN_DIAPASON_HZ, Math.min(MAX_DIAPASON_HZ, Math.round(val)));
 
+  const [hzDraft, setHzDraft] = useState<string | null>(null);
+  const commitHzDraft = () => {
+    if (hzDraft === null) return;
+    const v = Number(hzDraft);
+    if (hzDraft.trim() !== '' && !Number.isNaN(v)) {
+      const next = clampHz(v);
+      if (next !== referenceA4Hz) onChangeA4Hz(next);
+    }
+    setHzDraft(null);
+  };
+
   // Determine active target string for guided 4-string tuning
   const detectedString = (() => {
     if (lockedStringMidi !== null) {
@@ -291,16 +302,21 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
             >
               <Minus className="h-4 w-4" />
             </button>
-            <div className="flex items-center rounded-lg border border-[#E4DBCD] bg-white px-2.5 py-1.5">
+            <div className="flex items-center rounded-lg border border-[#E4DBCD] bg-white px-2.5 py-1.5 focus-within:ring-2 focus-within:ring-[#9A3412]">
               <input
                 type="number"
+                inputMode="numeric"
                 min={MIN_DIAPASON_HZ}
                 max={MAX_DIAPASON_HZ}
                 step={1}
-                value={referenceA4Hz}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (!Number.isNaN(v)) onChangeA4Hz(clampHz(v));
+                value={hzDraft ?? String(referenceA4Hz)}
+                // La saisie reste libre pendant la frappe (taper « 442 » passe par « 4 » et « 44 ») ;
+                // la valeur n'est bornée et enregistrée qu'à la validation.
+                onChange={(e) => setHzDraft(e.target.value)}
+                onBlur={commitHzDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitHzDraft();
+                  if (e.key === 'Escape') setHzDraft(null);
                 }}
                 aria-label="Fréquence du La de référence en Hertz"
                 className="w-14 bg-transparent text-center font-mono text-base font-semibold text-[#1C1917] tabular-nums focus:outline-none"

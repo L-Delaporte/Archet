@@ -18,7 +18,9 @@ export function usePWAInstall() {
     setIsInstalled(isStandalone);
 
     const ua = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(ua));
+    // Les iPad récents se présentent comme un Mac : on les reconnaît à leur écran tactile.
+    const isIpad = window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1;
+    setIsIOS(/iphone|ipad|ipod/.test(ua) || isIpad);
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();

@@ -106,6 +106,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const [consecutiveLoopPasses, setConsecutiveLoopPasses] = useState(0);
   const [loopReadyToChain, setLoopReadyToChain] = useState(false);
   const [liveFrame, setLiveFrame] = useState<LiveAudioFrame | null>(null);
+  /** Dernière trame reçue, même quand l'affichage n'est pas rafraîchi (limité à ~15 Hz). */
+  const liveFrameRef = useRef<LiveAudioFrame | null>(null);
+  const lastLiveFrameRenderRef = useRef(0);
   const [waitHintText, setWaitHintText] = useState<string | null>(null);
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [calibrationMsg, setCalibrationMsg] = useState<string | null>(null);
@@ -137,6 +140,15 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const tabletConnected = pupitreStatus === 'connected' || pupitreStatus === 'reconnecting';
 
   const monitorRef = useRef<ViolinAudioMonitor | null>(null);
+  /**
+   * Numéro de la prise en cours. Il change à chaque arrêt, changement d'exercice ou sortie
+   * du studio : une prise dont le micro s'ouvre après coup (autorisation lente) est abandonnée.
+   */
+  const takeTokenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const [isStartingTake, setIsStartingTake] = useState(false);
+  // Garde synchrone : deux touchers dans la même image lisent encore l'ancien état React.
+  const startingTakeRef = useRef(false);
   const takeRecorderRef = useRef<PhraseTakeRecorder | null>(null);
   const timersRef = useRef<number[]>([]);
   const capturedSamplesRef = useRef<Map<string, LiveAudioFrame[]>>(new Map());
@@ -185,6 +197,20 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   }, [piece.id, piece.source]);
 
   useEffect(() => {
+    // Changer d'exercice arrête la prise en cours : micro, minuteurs, curseur.
+    takeTokenRef.current++;
+    clearAllTimers();
+    waitStateRef.current = null;
+    void takeRecorderRef.current?.stop();
+    takeRecorderRef.current = null;
+    monitorRef.current?.stop();
+    monitorRef.current = null;
+    currentNoteIdRef.current = null;
+    setActiveNoteIndex(-1);
+    liveFrameRef.current = null;
+    setLiveFrame(null);
+    startingTakeRef.current = false;
+    setIsStartingTake(false);
     setBpm(
       initialLoopMeasure !== null
         ? Math.max(44, Math.round(piece.targetBpm * profile.loopTempoRatio))
@@ -265,7 +291,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   }, [pupitreOfferUrl]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      takeTokenRef.current++;
       clearAllTimers();
       monitorRef.current?.stop();
       violinSynth.stopSequence();
@@ -513,6 +542,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       setWaitHintText(null);
       currentNoteIdRef.current = null;
       setActiveNoteIndex(-1);
+      liveFrameRef.current = null;
       setLiveFrame(null);
 
       // Finalize student take audio recording
@@ -537,6 +567,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   );
 
   const handleStopListening = () => {
+    takeTokenRef.current++;
     clearAllTimers();
     waitStateRef.current = null;
     setWaitHintText(null);
@@ -546,6 +577,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     monitorRef.current = null;
     currentNoteIdRef.current = null;
     setActiveNoteIndex(-1);
+    liveFrameRef.current = null;
     setLiveFrame(null);
     setPhase('idle');
   };
@@ -588,6 +620,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   );
 
   const handleStartLivePhrase = async () => {
+    // Un double toucher pendant que le navigateur demande le micro ne doit pas ouvrir deux micros.
+    if (startingTakeRef.current || takeInProgress) return;
+    const token = ++takeTokenRef.current;
     setErrorMsg(null);
     setEvaluation(null);
     setLastMetrics([]);
@@ -610,7 +645,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         referenceA4Hz: settings.referenceA4Hz,
         calibratedMfDb: settings.calibratedMfDb,
         onFrame: (frame) => {
-          setLiveFrame(frame);
+          // Le micro envoie ~60 trames/s : on garde tout pour l'analyse, mais on ne redessine
+          // le studio que ~15 fois par seconde (sinon la partition entière est recalculée à chaque trame).
+          liveFrameRef.current = frame;
+          if (frame.timestampMs - lastLiveFrameRenderRef.current >= 66 || frame.onsetDetected) {
+            lastLiveFrameRenderRef.current = frame.timestampMs;
+            setLiveFrame(frame);
+          }
           const nid = currentNoteIdRef.current;
           if (nid) {
             capturedSamplesRef.current.get(nid)?.push(frame);
@@ -692,7 +733,19 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           }
         },
       });
-      await monitor.start();
+      startingTakeRef.current = true;
+      setIsStartingTake(true);
+      try {
+        await monitor.start();
+      } finally {
+        startingTakeRef.current = false;
+        if (mountedRef.current) setIsStartingTake(false);
+      }
+      // Entre-temps, l'élève a arrêté, changé d'exercice ou quitté le studio : on referme le micro.
+      if (token !== takeTokenRef.current || !mountedRef.current) {
+        monitor.stop();
+        return;
+      }
       monitorRef.current = monitor;
 
       // Start recording the violinist's own audio take on the same mic stream
@@ -703,6 +756,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         takeRecorderRef.current = rec;
       }
     } catch (err) {
+      if (token !== takeTokenRef.current || !mountedRef.current) return;
       setErrorMsg(
         `${describeMicError(err)} En attendant, « Essai guidé sans micro » permet de découvrir le bilan.`,
       );
@@ -875,9 +929,24 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     handlePlayReference(piece.notes, returnTempo);
   };
 
+  // Stable entre deux rendus : la partition (mémorisée) ne se redessine pas à chaque trame du micro.
+  const handleSelectScoreNote = useCallback(
+    (note: ScoreNote) => {
+      if (note.isRest || note.midi <= 0) return;
+      violinSynth.playTone({
+        freq: midiToFreq(note.midi, settings.referenceA4Hz, intonationMode, piece.sharpsOrFlats, pieceIsMinor),
+        durationSec: 0.9,
+        dynamic: note.dynamic,
+        articulation: note.articulation,
+        vibrato: note.vibratoTarget,
+      });
+    },
+    [settings.referenceA4Hz, intonationMode, piece.sharpsOrFlats, pieceIsMinor],
+  );
+
   const buildPupitreLiveState = useCallback(
     (frameOverride?: LiveAudioFrame | null): PupitreLiveState => {
-      const f = frameOverride !== undefined ? frameOverride : liveFrame;
+      const f = frameOverride !== undefined ? frameOverride : liveFrameRef.current;
       const {sourcePreviewDataUrl: _ignored, ...cleanPiece} = piece;
       return {
         piece: cleanPiece,
@@ -926,7 +995,6 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       isPlayingRef,
       lastMetrics,
       evaluation,
-      liveFrame,
     ],
   );
 
@@ -1218,22 +1286,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               activeNoteIndex={activeNoteIndex}
               loopMeasure={loopMeasure}
               noteMetrics={lastMetrics}
-              onSelectNote={(note) => {
-                if (note.isRest || note.midi <= 0) return;
-                violinSynth.playTone({
-                  freq: midiToFreq(
-                    note.midi,
-                    settings.referenceA4Hz,
-                    intonationMode,
-                    piece.sharpsOrFlats,
-                    pieceIsMinor,
-                  ),
-                  durationSec: 0.9,
-                  dynamic: note.dynamic,
-                  articulation: note.articulation,
-                  vibrato: note.vibratoTarget,
-                });
-              }}
+              onSelectNote={handleSelectScoreNote}
             />
             <p className="mt-2 text-xs text-[#57534E]">
               Astuce : touchez n’importe quelle note sur la portée pour entendre sa hauteur juste au
@@ -1633,7 +1686,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 réglez d’abord votre niveau sonore : 2 secondes sur une corde à vide.
                 <button
                   type="button"
-                  disabled={isCalibrating}
+                  disabled={isCalibrating || takeInProgress}
                   onClick={handleCalibrateMf}
                   className="mt-2 flex min-h-[40px] w-full items-center justify-center rounded-lg bg-[#B45309] px-3 py-2 text-xs font-semibold text-white hover:bg-[#92400E] disabled:opacity-60"
                 >
@@ -1655,7 +1708,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={phase === 'evaluating'}
+                  disabled={phase === 'evaluating' || isStartingTake}
                   onClick={handleStartLivePhrase}
                   className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
                 >
@@ -1792,7 +1845,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
               <button
                 type="button"
-                disabled={isCalibrating}
+                disabled={isCalibrating || takeInProgress}
                 onClick={handleCalibrateMf}
                 className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2.5 text-sm text-[#1C1917] hover:bg-[#F9F6F0] disabled:opacity-60"
               >
@@ -1979,7 +2032,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         ) : (
           <button
             type="button"
-            disabled={phase === 'evaluating'}
+            disabled={phase === 'evaluating' || isStartingTake}
             onClick={handleStartLivePhrase}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-3 text-sm font-semibold text-white disabled:opacity-50"
           >
