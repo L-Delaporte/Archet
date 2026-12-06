@@ -5,8 +5,13 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+// Chemin de publication : « / » en local, « /Archet/ » sur GitHub Pages
+// (fixé par le workflow .github/workflows/pages.yml via BASE_PATH).
+const base = process.env.BASE_PATH || '/';
+
 export default defineConfig(() => {
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -14,7 +19,9 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
-          id: '/',
+          // Chemins relatifs au manifeste : l'app s'installe aussi bien à la
+          // racine qu'à /Archet/ sur GitHub Pages.
+          id: './',
           name: "L'Archet — Compagnon de Violon",
           short_name: "L'Archet",
           description:
@@ -22,24 +29,24 @@ export default defineConfig(() => {
           theme_color: '#F9F6F0',
           background_color: '#F9F6F0',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           lang: 'fr',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -80,6 +87,10 @@ export default defineConfig(() => {
               },
             },
           ],
+          // Les aperçus de PR sont publiés sous <base>pr-N/ avec leur propre
+          // service worker : celui de l'app principale ne doit pas leur
+          // servir sa page index.html.
+          navigateFallbackAllowlist: [new RegExp(`^${base}(?!pr-\\d+/)`)],
         },
         devOptions: {
           enabled: true,
