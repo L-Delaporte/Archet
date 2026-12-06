@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Règles de confidentialité — L'Archet</title>
+    <meta name="description" content="Comment L'Archet, application d'apprentissage du violon, traite vos données." />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <style>
+      body { margin: 0; background: #F9F6F0; color: #1C1917; font: 16px/1.6 Georgia, "Times New Roman", serif; }
+      main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+      h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; }
+      h2 { font-size: 1.25rem; margin: 2rem 0 .5rem; }
+      p, li { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 1rem; }
+      .muted { color: #57534E; font-size: .9rem; }
+      a { color: #9A3412; }
+      table { border-collapse: collapse; width: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: .95rem; }
+      th, td { text-align: left; vertical-align: top; border-bottom: 1px solid #E4DBCD; padding: .5rem .5rem .5rem 0; }
+      .back { display: inline-block; margin-bottom: 1.5rem; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <a class="back" href="./">← Retour à L'Archet</a>
+      <h1>Règles de confidentialité</h1>
+      <p class="muted">Dernière mise à jour : 6 décembre 2026</p>
+
+      <p>
+        L'Archet est une application gratuite pour apprendre et travailler le violon. Elle
+        s'utilise dans le navigateur, sans compte, à l'adresse
+        <a href="https://l-delaporte.github.io/Archet/">l-delaporte.github.io/Archet</a>.
+        L'Archet n'a <strong>aucun serveur</strong> : l'équipe de L'Archet ne reçoit, ne voit et ne
+        stocke aucune de vos données.
+      </p>
+
+      <h2>Ce qui reste sur votre appareil</h2>
+      <p>
+        Vos réglages, votre progression dans le parcours, vos partitions, l'historique de vos
+        phrases jouées, vos cours (enregistrements audio, notes, repères) et la corbeille sont
+        enregistrés uniquement dans le stockage de votre navigateur, sur votre appareil. Le son de
+        votre micro est analysé sur place pour juger la justesse : il n'est envoyé nulle part, sauf
+        si vous activez l'aide de l'intelligence artificielle (voir plus bas).
+      </p>
+
+      <h2>Google Drive (facultatif)</h2>
+      <p>
+        Si vous choisissez « Se connecter avec Google », L'Archet demande une seule autorisation :
+        <em>gérer ses propres données de configuration dans votre Google Drive</em>
+        (portée <code>drive.appdata</code>). L'app enregistre alors une copie de vos données
+        (fichier <code>larchet-sync.json</code>) dans un dossier caché de votre Drive, réservé à
+        L'Archet. Elle ne peut ni voir ni modifier vos autres fichiers. Elle lit aussi votre nom et
+        votre adresse e-mail Google pour vous montrer quel compte est relié ; ils restent sur votre
+        appareil.
+      </p>
+      <p>
+        Ces informations servent uniquement à retrouver vos données sur vos autres appareils. Elles
+        ne sont ni vendues, ni partagées, ni utilisées pour de la publicité, et aucune personne n'y a
+        accès en dehors de vous. L'utilisation et le transfert vers toute autre application des
+        informations reçues des API Google respectent la
+        <a href="https://developers.google.com/terms/api-services-user-data-policy">Règle sur les
+        données utilisateur des services d'API Google</a>, y compris les exigences d'utilisation
+        limitée.
+      </p>
+      <p>
+        Les enregistrements audio des cours et les images des partitions ne sont pas copiés sur
+        Drive.
+      </p>
+
+      <h2>Aide de l'intelligence artificielle (facultative)</h2>
+      <p>
+        Si vous ajoutez votre propre clé Google AI Studio dans les Réglages, les mesures de vos
+        phrases jouées et, quand vous le demandez, l'enregistrement d'un cours sont envoyés
+        directement depuis votre appareil au service Gemini de Google pour être analysés. Ces envois
+        se font avec votre clé et relèvent des
+        <a href="https://ai.google.dev/gemini-api/terms">conditions du service Gemini</a> :
+        avec la version gratuite, Google peut utiliser ces contenus pour améliorer ses services.
+        Demandez l'accord de votre professeur avant d'enregistrer un cours.
+      </p>
+
+      <h2>Résumé</h2>
+      <table>
+        <tr><th>Donnée</th><th>Où elle va</th></tr>
+        <tr><td>Progrès, partitions, cours, réglages</td><td>Votre appareil ; votre Google Drive si vous l'avez relié</td></tr>
+        <tr><td>Audio des cours, images des partitions</td><td>Votre appareil seulement (et Gemini si vous demandez un compte rendu)</td></tr>
+        <tr><td>Son du micro pendant les exercices</td><td>Analysé sur l'appareil ; mesures envoyées à Gemini seulement si l'IA est activée</td></tr>
+        <tr><td>Clé de l'IA</td><td>Votre appareil seulement</td></tr>
+      </table>
+
+      <h2>Effacer vos données</h2>
+      <p>
+        Dans L'Archet, ouvrez <strong>Réglages</strong> puis <strong>Confidentialité</strong> :
+        « Effacer toutes mes données de cet appareil » supprime tout ce que l'app garde sur
+        l'appareil, et « Supprimer ma copie sur Google Drive » supprime le fichier de votre Drive et
+        retire l'autorisation donnée à L'Archet. Vous pouvez aussi retirer cette autorisation à tout
+        moment depuis
+        <a href="https://myaccount.google.com/permissions">votre compte Google</a>.
+      </p>
+
+      <h2>Cookies et mesure d'audience</h2>
+      <p>
+        L'Archet n'utilise ni cookie publicitaire, ni outil de mesure d'audience. Les polices et
+        tous les fichiers de l'app sont servis depuis le site lui-même (hébergé par GitHub Pages,
+        qui peut enregistrer des journaux techniques de connexion).
+      </p>
+
+      <h2>Contact</h2>
+      <p>
+        Pour toute question, ouvrez un message sur la
+        <a href="https://github.com/L-Delaporte/Archet/issues">page du projet</a>.
+      </p>
+    </main>
+  </body>
+</html>

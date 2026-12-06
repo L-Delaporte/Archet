@@ -270,6 +270,8 @@ export interface AppSettings {
   intonationMode?: IntonationMode; // 'equal' (12-TET) or 'expressive' (Pythagorean violin)
   defaultPlayMode?: PracticePlayMode; // 'metronome' | 'wait' | 'flexible'
   calibratedMfDb: number; // Reference RMS in dBFS for mf
+  /** Date du réglage du niveau sonore (absent : valeur par défaut, jamais réglée). */
+  mfCalibratedIso?: string;
   pureListeningMode: boolean; // Hide live needle during phrase to train the ear
   metronomeEnabled: boolean;
   droneEnabled: boolean;

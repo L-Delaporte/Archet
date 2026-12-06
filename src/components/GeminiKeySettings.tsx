@@ -18,7 +18,7 @@ import {
   useGeminiApiKey,
   useGeminiEnabled,
 } from '../services/geminiKey';
-import {createGeminiClients, describeGeminiFailure} from '../services/geminiTeacher';
+import {describeAiFailure, loadGemini} from '../services/geminiLazy';
 import {AiInfoButton} from './AiInfoButton';
 
 const GEMINI_TERMS_URL = 'https://ai.google.dev/gemini-api/terms';
@@ -38,6 +38,7 @@ export const GeminiKeySettings: React.FC = () => {
     setTestState('testing');
     setMessage('Vérification de la clé…');
     try {
+      const {createGeminiClients} = await loadGemini();
       const {ai} = createGeminiClients(key);
       // Lecture des métadonnées d’un modèle : vérifie la clé sans consommer de jetons.
       await ai.models.get({model: 'gemini-4-hydrogen'});
@@ -48,7 +49,7 @@ export const GeminiKeySettings: React.FC = () => {
       const hint = looksLikeGeminiApiKey(key)
         ? ''
         : ' Vérifiez aussi que la clé a été copiée en entier.';
-      setMessage(describeGeminiFailure(err) + hint);
+      setMessage((await describeAiFailure(err)) + hint);
     }
   };
 

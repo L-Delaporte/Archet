@@ -146,23 +146,58 @@ export async function deleteLessonAudioFromIdb(lessonId: string): Promise<void> 
   }
 }
 
-// === Crash-Safe Incremental Lesson Drafts ===
+// === Brouillon de cours, sauvegardé au fil de l'enregistrement ===
+//
+// Le brouillon tient en un petit enregistrement de description (titre, repères, nombre de
+// morceaux) et un enregistrement par morceau d'audio. Chaque sauvegarde n'écrit que les
+// nouveaux morceaux : l'audio déjà sauvegardé n'est jamais réécrit.
 
 const ACTIVE_DRAFT_ID = 'active-lesson-draft';
+const DRAFT_CHUNK_PREFIX = 'draft-chunk-';
 
+function draftChunkId(index: number): string {
+  return `${DRAFT_CHUNK_PREFIX}${String(index).padStart(6, '0')}`;
+}
+
+interface DraftChunkRecord {
+  id: string;
+  index: number;
+  blob: Blob;
+}
+
+type DraftMetaRecord = Omit<LessonDraftRecord, 'chunks'> & {chunkCount: number; chunks?: Blob[]};
+
+/**
+ * Sauvegarde le brouillon : la description, et seulement les morceaux d'audio à partir de
+ * `firstNewChunkIndex` (ceux d'avant sont déjà sur l'appareil).
+ */
 export async function saveLessonDraftToIdb(
-  draft: Omit<LessonDraftRecord, 'id' | 'updatedAt'>,
+  draft: Omit<LessonDraftRecord, 'id' | 'updatedAt' | 'chunks'> & {
+    newChunks: Blob[];
+    firstNewChunkIndex: number;
+  },
 ): Promise<void> {
   try {
     const db = await openMediaDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_LESSON_DRAFTS, 'readwrite');
-      const record: LessonDraftRecord = {
-        ...draft,
+      const store = tx.objectStore(STORE_LESSON_DRAFTS);
+      draft.newChunks.forEach((blob, i) => {
+        const index = draft.firstNewChunkIndex + i;
+        const rec: DraftChunkRecord = {id: draftChunkId(index), index, blob};
+        store.put(rec);
+      });
+      const meta: DraftMetaRecord = {
         id: ACTIVE_DRAFT_ID,
+        title: draft.title,
+        teacherName: draft.teacherName,
+        elapsedSec: draft.elapsedSec,
+        markers: draft.markers,
+        mimeType: draft.mimeType,
+        chunkCount: draft.firstNewChunkIndex + draft.newChunks.length,
         updatedAt: Date.now(),
       };
-      tx.objectStore(STORE_LESSON_DRAFTS).put(record);
+      store.put(meta);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -174,12 +209,31 @@ export async function saveLessonDraftToIdb(
 export async function loadLessonDraftFromIdb(): Promise<LessonDraftRecord | null> {
   try {
     const db = await openMediaDb();
-    return await new Promise<LessonDraftRecord | null>((resolve, reject) => {
+    const all = await new Promise<unknown[]>((resolve, reject) => {
       const tx = db.transaction(STORE_LESSON_DRAFTS, 'readonly');
-      const req = tx.objectStore(STORE_LESSON_DRAFTS).get(ACTIVE_DRAFT_ID);
-      req.onsuccess = () => resolve((req.result as LessonDraftRecord | undefined) ?? null);
+      const req = tx.objectStore(STORE_LESSON_DRAFTS).getAll();
+      req.onsuccess = () => resolve((req.result as unknown[]) ?? []);
       req.onerror = () => reject(req.error);
     });
+    const meta = all.find(
+      (r): r is DraftMetaRecord => (r as {id?: string})?.id === ACTIVE_DRAFT_ID,
+    );
+    if (!meta) return null;
+    // Ancien format : tout l'audio dans la description.
+    if (Array.isArray(meta.chunks) && meta.chunks.length > 0) {
+      const {chunkCount: _c, ...rest} = meta;
+      return {...rest, chunks: meta.chunks};
+    }
+    const chunks = all
+      .filter((r): r is DraftChunkRecord =>
+        typeof (r as {id?: string})?.id === 'string' &&
+        (r as {id: string}).id.startsWith(DRAFT_CHUNK_PREFIX),
+      )
+      .filter((r) => r.index < meta.chunkCount)
+      .sort((a, b) => a.index - b.index)
+      .map((r) => r.blob);
+    const {chunkCount: _c, chunks: _old, ...rest} = meta;
+    return {...rest, chunks};
   } catch {
     return null;
   }
@@ -190,7 +244,27 @@ export async function clearLessonDraftFromIdb(): Promise<void> {
     const db = await openMediaDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_LESSON_DRAFTS, 'readwrite');
-      tx.objectStore(STORE_LESSON_DRAFTS).delete(ACTIVE_DRAFT_ID);
+      tx.objectStore(STORE_LESSON_DRAFTS).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore
+  }
+}
+
+/** Efface toute la base média (aperçus, audio des cours, brouillon). */
+export async function clearAllMediaFromIdb(): Promise<void> {
+  try {
+    const db = await openMediaDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(
+        [STORE_PREVIEWS, STORE_LESSON_AUDIO, STORE_LESSON_DRAFTS],
+        'readwrite',
+      );
+      tx.objectStore(STORE_PREVIEWS).clear();
+      tx.objectStore(STORE_LESSON_AUDIO).clear();
+      tx.objectStore(STORE_LESSON_DRAFTS).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

@@ -28,6 +28,8 @@ import {DiapasonControl} from './DiapasonControl';
 import {GeminiKeySettings} from './GeminiKeySettings';
 import {LevelPicker, settingsForProfile} from './LevelPicker';
 import {PWAInstallButton} from './PWAInstall';
+import {PrivacySection, TrashSection} from './TrashAndPrivacy';
+import type {TrashEntry} from '../services/trash';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -43,6 +45,12 @@ interface SettingsViewProps {
   onOpenTabletPupitre: () => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onRestoreBackup: (data: RestoredData) => void;
+  trash: TrashEntry[];
+  onRestoreFromTrash: (entryId: string) => void;
+  onPurgeTrashEntry: (entryId: string) => void;
+  onEmptyTrash: () => void;
+  onEraseDevice: () => Promise<void>;
+  onDeleteDriveCopy: () => Promise<void>;
 }
 
 const DRIVE_STATUS_LABEL: Record<DriveSyncStatus, string> = {
@@ -71,6 +79,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenTabletPupitre,
   onUpdateSettings,
   onRestoreBackup,
+  trash,
+  onRestoreFromTrash,
+  onPurgeTrashEntry,
+  onEmptyTrash,
+  onEraseDevice,
+  onDeleteDriveCopy,
 }) => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -109,8 +123,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     );
   };
 
-  const handleExportBackup = () => {
-    setErrorMsg(null);
+  /** Télécharge une copie de toutes les données (fichier .json). */
+  const downloadBackup = (prefix: string) => {
     const payload = buildBackupPayload();
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
@@ -119,9 +133,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const a = document.createElement('a');
     a.href = url;
     const dateStamp = new Date().toISOString().slice(0, 10);
-    a.download = `larchet-sauvegarde-${dateStamp}.json`;
+    a.download = `${prefix}-${dateStamp}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleExportBackup = () => {
+    setErrorMsg(null);
+    downloadBackup('larchet-sauvegarde');
     onUpdateSettings({lastExportIso: new Date().toISOString()});
     setStatusMessage('Copie enregistrée dans vos téléchargements. Gardez ce fichier en lieu sûr.');
   };
@@ -133,12 +152,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const text = await file.text();
       const confirmed = window.confirm(
-        'Remplacer les données de cet appareil par celles de ce fichier ? Ce qui est actuellement sur cet appareil sera effacé.',
+        'Remplacer les données de cet appareil par celles de ce fichier ? Par sécurité, une copie de ce qui est actuellement sur cet appareil sera d’abord enregistrée dans vos téléchargements.',
       );
       if (!confirmed) return;
+      downloadBackup('larchet-avant-ouverture');
       const restored = restoreFromBackupJson(text);
       onRestoreBackup(restored);
-      setStatusMessage('C’est fait : vos données ont été récupérées sur cet appareil.');
+      setStatusMessage(
+        'C’est fait : vos données ont été récupérées sur cet appareil. L’ancienne version est dans vos téléchargements (fichier « larchet-avant-ouverture »).',
+      );
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Ce fichier n’a pas pu être ouvert.',
@@ -208,6 +230,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             perdre ou pour continuer sur un autre appareil, enregistrez de temps en temps une copie
             de vos données dans un fichier, puis ouvrez ce fichier sur l’autre appareil.
           </p>
+          <p className="mt-2 text-xs leading-relaxed text-[#57534E]">
+            La copie contient vos progrès, partitions, cours et réglages, mais pas les
+            enregistrements audio des cours ni les photos des partitions : ceux-ci restent sur cet
+            appareil.
+          </p>
           {getLocalBackend() !== 'indexeddb' && (
             <p className="mt-2 flex items-start gap-1.5 text-xs text-[#B45309]">
               <CloudOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -247,7 +274,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {settings.lastExportIso && (
-            <p className="mt-2 text-[11px] text-[#57534E]">
+            <p className="mt-2 text-xs text-[#57534E]">
               Dernière copie enregistrée : {new Date(settings.lastExportIso).toLocaleString('fr-FR')}
             </p>
           )}
@@ -358,7 +385,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {drive.status === 'needs_auth' ? 'Se reconnecter' : 'Copier maintenant'}
               </button>
               {drive.status === 'needs_auth' && (
-                <p className="text-[11px] text-[#57534E]">
+                <p className="text-xs text-[#57534E]">
                   Par sécurité, Google demande de se reconnecter de temps en temps. Vos changements
                   sont gardés sur cet appareil en attendant.
                 </p>
@@ -413,6 +440,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <TrashSection
+          trash={trash}
+          onRestore={onRestoreFromTrash}
+          onPurge={onPurgeTrashEntry}
+          onEmpty={onEmptyTrash}
+        />
+        <PrivacySection
+          driveConnected={drive.configured && drive.meta.connected}
+          onSaveCopy={handleExportBackup}
+          onEraseDevice={onEraseDevice}
+          onDeleteDriveCopy={onDeleteDriveCopy}
+        />
+      </div>
+
       {/* Réglages avancés : repliés par défaut */}
       <details className="group rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
         <summary className="flex min-h-[40px] cursor-pointer select-none items-center justify-between gap-2">
@@ -456,6 +498,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   key={opt.id}
                   type="button"
+                  aria-pressed={selected}
                   onClick={() => onUpdateSettings({intonationMode: opt.id})}
                   className={`flex min-h-[48px] flex-col justify-between rounded-xl border p-3.5 text-left transition-colors ${
                     selected
@@ -467,7 +510,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="text-sm font-semibold text-[#1C1917]">{opt.title}</span>
                     {selected && <CheckCircle2 className="h-4 w-4 shrink-0 text-[#9A3412]" />}
                   </div>
-                  <span className="mt-1 text-[11px] text-[#57534E]">{opt.desc}</span>
+                  <span className="mt-1 text-xs text-[#57534E]">{opt.desc}</span>
                 </button>
               );
             })}
@@ -507,6 +550,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   key={opt.id}
                   type="button"
+                  aria-pressed={selected}
                   onClick={() => onUpdateSettings({defaultPlayMode: opt.id})}
                   className={`flex min-h-[48px] flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
                     selected
@@ -518,7 +562,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="text-sm font-semibold text-[#1C1917]">{opt.title}</span>
                     {selected && <CheckCircle2 className="h-4 w-4 shrink-0 text-[#9A3412]" />}
                   </div>
-                  <span className="mt-1 text-[11px] text-[#57534E]">{opt.desc}</span>
+                  <span className="mt-1 text-xs text-[#57534E]">{opt.desc}</span>
                 </button>
               );
             })}

@@ -298,6 +298,28 @@ export function disconnectDrive() {
   saveDriveMeta({connected: false});
 }
 
+/**
+ * Supprime la copie L'Archet du Google Drive (le fichier caché de l'app), retire
+ * l'autorisation donnée à L'Archet, puis coupe la synchro sur cet appareil.
+ */
+export async function deleteDriveCopy(): Promise<void> {
+  if (!hasValidDriveToken()) await requestDriveToken();
+  const files = await listSyncFiles();
+  for (const f of files) {
+    await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(f.id)}`, {method: 'DELETE'});
+  }
+  const token = accessToken;
+  if (token) {
+    try {
+      const gis = await loadGis();
+      gis.revoke(token);
+    } catch {
+      // L'autorisation pourra être retirée depuis le compte Google.
+    }
+  }
+  disconnectDrive();
+}
+
 /** Réservé aux tests. */
 export function setDriveTokenForTests(token: string | null, expiresInSec = 3600) {
   accessToken = token;

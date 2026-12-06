@@ -2,6 +2,7 @@ import {describe, expect, it} from 'vitest';
 import {DEFAULT_SETTINGS, INITIAL_LESSON_REPORTS, STARTER_REPERTOIRE} from '../data/curriculum';
 import type {PracticeSessionRecord, ScorePiece} from '../types';
 import {
+  HISTORY_LIMIT,
   lessonKey,
   mergeSnapshots,
   scoreKey,
@@ -126,16 +127,17 @@ describe('mergeSnapshots', () => {
     expect(merged.settings.cloudProvider).toBe('google_drive');
   });
 
-  it('fait l’union de l’historique (sans doublon, du plus récent au plus ancien, 120 max)', () => {
-    const many = Array.from({length: 130}, (_, i) =>
+  it('fait l’union de l’historique (sans doublon, du plus récent au plus ancien, HISTORY_LIMIT max)', () => {
+    const total = HISTORY_LIMIT + 10;
+    const many = Array.from({length: total}, (_, i) =>
       session(`s${i}`, new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString()),
     );
-    const local = snap({history: many.slice(0, 70)});
-    const remote = snap({history: many.slice(60)});
+    const local = snap({history: many.slice(0, 600)});
+    const remote = snap({history: many.slice(550)});
     const merged = mergeSnapshots(local, remote, NOW);
-    expect(merged.history).toHaveLength(120);
-    expect(new Set(merged.history.map((h) => h.id)).size).toBe(120);
-    expect(merged.history[0].id).toBe('s129');
+    expect(merged.history).toHaveLength(HISTORY_LIMIT);
+    expect(new Set(merged.history.map((h) => h.id)).size).toBe(HISTORY_LIMIT);
+    expect(merged.history[0].id).toBe(`s${total - 1}`);
   });
 
   it('fait l’union des exercices validés', () => {

@@ -306,7 +306,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                   />
                 </div>
                 {openPoints > 0 && (
-                  <div className={`mt-1.5 text-[11px] font-medium ${active ? 'text-white' : 'text-[#9A3412]'}`}>
+                  <div className={`mt-1.5 text-xs font-medium ${active ? 'text-white' : 'text-[#9A3412]'}`}>
                     {openPoints} point{openPoints > 1 ? 's' : ''} de vos cours
                   </div>
                 )}
@@ -456,7 +456,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                             </div>
                           </div>
                           <span
-                            className={`shrink-0 text-[11px] font-semibold ${
+                            className={`shrink-0 text-xs font-semibold ${
                               state === 'a_faire'
                                 ? isNext
                                   ? 'text-[#9A3412]'

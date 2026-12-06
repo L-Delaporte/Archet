@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {
   ArrowRight,
   X,
@@ -12,7 +12,7 @@ import {
   Sliders,
   Tablet,
 } from 'lucide-react';
-import {PEDAGOGICAL_PROFILES, PILLAR_META} from './data/curriculum';
+import {PEDAGOGICAL_PROFILES, PILLAR_META, withBuiltInRepertoire} from './data/curriculum';
 import {TECHNICAL_EXERCISES} from './data/techniquePath';
 import {
   clampStartLevel,
@@ -23,6 +23,7 @@ import {
 } from './services/techniqueProgress';
 import {
   DriveAuthError,
+  deleteDriveCopy,
   disconnectDrive,
   hasValidDriveToken,
   isDriveConfigured,
@@ -38,7 +39,6 @@ import {
   loadPracticeHistory,
   loadRepertoire,
   loadSettings,
-  removeStoredPieceMedia,
   saveCompletedExercises,
   saveLessonReports,
   savePracticeHistory,
@@ -53,7 +53,24 @@ import type {
   ScorePiece,
   WorkPoint,
 } from './types';
-import {kvGet, kvSet} from './services/localDb';
+import {eraseAllLocalData, kvGet, kvSet} from './services/localDb';
+import {HISTORY_LIMIT} from './services/syncMerge';
+import {privacyPageUrl} from './services/privacy';
+import {clearAllMediaFromIdb} from './services/mediaStore';
+import {
+  emptyTrash,
+  loadTrash,
+  purgeTrashEntry,
+  takeFromTrash,
+  trashLesson,
+  trashPiece,
+  type TrashEntry,
+} from './services/trash';
+import {
+  getLessonComposer,
+  stopLessonRecording,
+  subscribeLessonComposer,
+} from './services/lessonRecorder';
 import {DiapasonControl} from './components/DiapasonControl';
 import {LevelPicker, settingsForProfile} from './components/LevelPicker';
 import {Modal} from './components/Modal';
@@ -62,10 +79,17 @@ import {LessonsView} from './components/LessonsView';
 import {OfflineIndicator, PWAInstallButton} from './components/PWAInstall';
 import {PracticeStudio} from './components/PracticeStudio';
 import {ProgressAnalytics} from './components/ProgressAnalytics';
-import {RepertoireView} from './components/RepertoireView';
 import {SettingsView} from './components/SettingsView';
-import {TabletPupitreView} from './components/TabletPupitreView';
 import {TechniqueView} from './components/TechniqueView';
+import {lazyWithReload} from './services/lazyWithReload';
+
+// Écrans rarement ouverts : chargés seulement quand on en a besoin.
+const RepertoireView = lazyWithReload(() =>
+  import('./components/RepertoireView').then((m) => ({default: m.RepertoireView})),
+);
+const TabletPupitreView = lazyWithReload(() =>
+  import('./components/TabletPupitreView').then((m) => ({default: m.TabletPupitreView})),
+);
 
 export type DriveSyncStatus = 'idle' | 'needs_auth' | 'syncing' | 'synced' | 'offline' | 'error';
 
@@ -74,7 +98,30 @@ type AppTab = 'pupitre' | 'technique' | 'repertoire' | 'cours' | 'reglages';
 /** Carte de bienvenue du premier lancement, masquée une fois fermée (sur cet appareil). */
 const WELCOME_DISMISSED_KEY = 'larchet_v1_welcome_dismissed';
 
-const HERO_IMAGE_PATH = `${import.meta.env.BASE_URL}src/assets/images/luthier_violin_hero_1796549061062.jpg`;
+import heroImageUrl from './assets/images/hero-violon.webp';
+import heroImageSmallUrl from './assets/images/hero-violon-640.webp';
+
+/** Remonte en haut de page (sans animation si l'utilisateur a demandé moins de mouvement). */
+function scrollToTop() {
+  const reduce =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  window.scrollTo({top: 0, behavior: reduce ? 'auto' : 'smooth'});
+}
+
+function formatClock(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function LoadingScreen() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#F9F6F0] text-sm text-[#57534E]">
+      Chargement…
+    </div>
+  );
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('pupitre');
@@ -82,13 +129,8 @@ export default function App() {
   const [activeLoopMeasure, setActiveLoopMeasure] = useState<number | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [homeDialog, setHomeDialog] = useState<'diapason' | 'level' | 'points' | null>(null);
-  // Bandeau « Annuler » après la validation d'un point à retravailler
-  const [undoToast, setUndoToast] = useState<{
-    lessonId: string;
-    workPointId: string;
-    title: string;
-    previous: WorkPoint;
-  } | null>(null);
+  // Bandeau « Annuler » après une validation ou une suppression
+  const [undoToast, setUndoToast] = useState<{message: string; onUndo: () => void} | null>(null);
   const undoTimerRef = useRef<number | null>(null);
   const [welcomeDismissed, setWelcomeDismissed] = useState<boolean>(
     () => kvGet<boolean>(WELCOME_DISMISSED_KEY) === true,
@@ -116,6 +158,10 @@ export default function App() {
   const [completedExercises, setCompletedExercises] = useState<string[]>(() =>
     loadCompletedExercises(),
   );
+  const [trash, setTrash] = useState<TrashEntry[]>(() => loadTrash());
+  // Répertoire affiché : celui de l'élève + les airs progressifs fournis avec l'app
+  const fullRepertoire = useMemo(() => withBuiltInRepertoire(repertoire), [repertoire]);
+  const lessonComposer = useSyncExternalStore(subscribeLessonComposer, getLessonComposer);
 
   // Synchro Google Drive (optionnelle). Les données vivent d'abord sur l'appareil.
   const [driveMeta, setDriveMeta] = useState<DriveMeta>(() => loadDriveMeta());
@@ -252,14 +298,62 @@ export default function App() {
     scheduleDriveSync();
   };
 
+  /** Affiche le bandeau « Annuler » pendant 7 s. */
+  const showUndo = (message: string, onUndo: () => void) => {
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    setUndoToast({message, onUndo});
+    undoTimerRef.current = window.setTimeout(() => setUndoToast(null), 7000);
+  };
+
   const handleDeletePiece = (id: string) => {
+    const piece = repertoire.find((p) => p.id === id);
+    if (!piece) return;
+    const entry = trashPiece(piece);
+    setTrash(loadTrash());
     setRepertoire((prev) => {
       const next = prev.filter((p) => p.id !== id);
       saveRepertoire(next);
       return next;
     });
-    removeStoredPieceMedia(id);
     scheduleDriveSync();
+    showUndo(`« ${piece.title} » mis à la corbeille`, () => handleRestoreFromTrash(entry.id));
+  };
+
+  /** Remet un élément de la corbeille à sa place. */
+  const handleRestoreFromTrash = (entryId: string) => {
+    const entry = takeFromTrash(entryId);
+    setTrash(loadTrash());
+    if (!entry) return;
+    if (entry.kind === 'lesson') {
+      setLessons((prev) => {
+        if (prev.some((l) => l.id === entry.lesson.id)) return prev;
+        const next = [entry.lesson, ...prev].sort((a, b) => b.dateIso.localeCompare(a.dateIso));
+        saveLessonReports(next);
+        return next;
+      });
+    } else {
+      setRepertoire((prev) => {
+        if (prev.some((p) => p.id === entry.piece.id)) return prev;
+        const next = [entry.piece, ...prev];
+        saveRepertoire(next);
+        return next;
+      });
+    }
+    setUndoToast(null);
+    scheduleDriveSync();
+  };
+
+  const usedItemIds = () =>
+    new Set<string>([...lessons.map((l) => l.id), ...repertoire.map((p) => p.id)]);
+
+  const handlePurgeTrashEntry = (entryId: string) => {
+    purgeTrashEntry(entryId, usedItemIds());
+    setTrash(loadTrash());
+  };
+
+  const handleEmptyTrash = () => {
+    emptyTrash(usedItemIds());
+    setTrash(loadTrash());
   };
 
   const handleAddLesson = (report: LessonReport) => {
@@ -272,12 +366,17 @@ export default function App() {
   };
 
   const handleDeleteLesson = (lessonId: string) => {
+    const lesson = lessons.find((l) => l.id === lessonId);
+    if (!lesson) return;
+    const entry = trashLesson(lesson);
+    setTrash(loadTrash());
     setLessons((prev) => {
       const next = prev.filter((l) => l.id !== lessonId);
       saveLessonReports(next);
       return next;
     });
     scheduleDriveSync();
+    showUndo(`« ${lesson.title} » mis à la corbeille`, () => handleRestoreFromTrash(entry.id));
   };
 
   /** Remplace un point à retravailler (même identifiant) dans son compte rendu. */
@@ -308,25 +407,20 @@ export default function App() {
     else delete updated.validatedIso;
     replaceWorkPoint(lessonId, updated);
 
-    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
     if (status === 'maitrise') {
-      setUndoToast({lessonId, workPointId, title: current.title, previous: current});
-      undoTimerRef.current = window.setTimeout(() => setUndoToast(null), 7000);
+      showUndo(`« ${current.title} » validé`, () => {
+        replaceWorkPoint(lessonId, current);
+        setUndoToast(null);
+      });
     } else {
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
       setUndoToast(null);
     }
   };
 
-  const handleUndoWorkPoint = () => {
-    if (!undoToast) return;
-    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
-    replaceWorkPoint(undoToast.lessonId, undoToast.previous);
-    setUndoToast(null);
-  };
-
   const handleRecordSession = (record: PracticeSessionRecord) => {
     setHistory((prev) => {
-      const next = [record, ...prev].slice(0, 120);
+      const next = [record, ...prev].slice(0, HISTORY_LIMIT);
       savePracticeHistory(next);
       return next;
     });
@@ -343,6 +437,23 @@ export default function App() {
       return next;
     });
     scheduleDriveSync();
+  };
+
+  /** Efface toutes les données de cet appareil puis repart d'une app neuve. */
+  const handleEraseDevice = async () => {
+    if (lessonComposer.isRecording) stopLessonRecording();
+    if (driveMetaRef.current.connected) disconnectDrive();
+    await Promise.all([eraseAllLocalData(), clearAllMediaFromIdb()]);
+    window.location.reload();
+  };
+
+  const handleDeleteDriveCopy = async () => {
+    await deleteDriveCopy();
+    const meta = loadDriveMeta();
+    driveMetaRef.current = meta;
+    setDriveMeta(meta);
+    setDriveStatus('idle');
+    setDriveError(null);
   };
 
   const handleRestoreBackup = (data: RestoredData) => {
@@ -367,7 +478,7 @@ export default function App() {
     wp: WorkPoint,
   ): {piece: ScorePiece | undefined; loopMeasure: number | null} => {
     if (wp.targetPieceId) {
-      const repPiece = repertoire.find((p) => p.id === wp.targetPieceId);
+      const repPiece = fullRepertoire.find((p) => p.id === wp.targetPieceId);
       if (repPiece) {
         return {piece: repPiece, loopMeasure: wp.targetMeasure ?? null};
       }
@@ -387,7 +498,7 @@ export default function App() {
       (directRecommended && !completedExercises.includes(directRecommended.id)
         ? directRecommended
         : nextUncompletedInPillar ?? directRecommended ?? pillarExercises[0]) ??
-      repertoire[0];
+      fullRepertoire[0];
     return {piece: chosen, loopMeasure: wp.targetMeasure ?? null};
   };
 
@@ -401,30 +512,81 @@ export default function App() {
     }
     return {piece: nextPathExercise(completedExercises, pathStartLevel), loopMeasure: null};
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openDeskPoints, completedExercises, repertoire, pathStartLevel]);
+  }, [openDeskPoints, completedExercises, fullRepertoire, pathStartLevel]);
 
   const nextRecommendedPiece = nextRecommendedTarget.piece;
+
+  // --- Bouton Retour du téléphone : chaque écran (onglet, studio) est une étape de l'historique ---
+  const lastStudioPieceRef = useRef<{piece: ScorePiece; loop: number | null} | null>(null);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  const pushScreen = (tab: AppTab, studio: boolean) => {
+    window.history.pushState({larchet: true, tab, studio}, '');
+  };
+
+  useEffect(() => {
+    window.history.replaceState({larchet: true, tab: 'pupitre', studio: false}, '');
+    const onPop = (e: PopStateEvent) => {
+      const st = e.state as {larchet?: boolean; tab?: AppTab; studio?: boolean} | null;
+      setHomeDialog(null);
+      if (!st?.larchet) {
+        setActivePiece(null);
+        setActiveTab('pupitre');
+        return;
+      }
+      setActiveTab(st.tab ?? 'pupitre');
+      if (st.studio && lastStudioPieceRef.current) {
+        setActivePiece(lastStudioPieceRef.current.piece);
+        setActiveLoopMeasure(lastStudioPieceRef.current.loop);
+      } else {
+        setActivePiece(null);
+        setActiveLoopMeasure(null);
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const leaveStudio = () => {
+    const st = window.history.state as {studio?: boolean} | null;
+    if (st?.studio) {
+      window.history.back();
+    } else {
+      setActivePiece(null);
+      setActiveLoopMeasure(null);
+    }
+  };
 
   const openStudio = (piece: ScorePiece, initialLoopMeasure: number | null = null) => {
     // Exercice à cocher soi-même (tenue, doubles cordes…) : sa fiche s'ouvre dans le parcours.
     if (piece.notes.length === 0) {
       setActivePiece(null);
       setActiveLoopMeasure(null);
+      if (activeTabRef.current !== 'technique') pushScreen('technique', false);
       setActiveTab('technique');
       setFocusExerciseId(piece.id);
-      window.scrollTo({top: 0, behavior: 'smooth'});
+      scrollToTop();
       return;
+    }
+    const alreadyInStudio = (window.history.state as {studio?: boolean} | null)?.studio === true;
+    lastStudioPieceRef.current = {piece, loop: initialLoopMeasure};
+    if (alreadyInStudio) {
+      window.history.replaceState({larchet: true, tab: activeTabRef.current, studio: true}, '');
+    } else {
+      pushScreen(activeTabRef.current, true);
     }
     setActiveLoopMeasure(initialLoopMeasure);
     setActivePiece(piece);
-    window.scrollTo({top: 0, behavior: 'smooth'});
+    scrollToTop();
   };
 
   const navigateTab = (tab: AppTab) => {
+    if (tab !== activeTabRef.current || activePiece) pushScreen(tab, false);
     setActivePiece(null);
     setActiveLoopMeasure(null);
     setActiveTab(tab);
-    window.scrollTo({top: 0, behavior: 'smooth'});
+    scrollToTop();
   };
 
   const navItems: Array<{id: AppTab; label: string; icon: React.ComponentType<{className?: string}>}> = [
@@ -438,13 +600,15 @@ export default function App() {
   // Full-screen Tablet Pupitre Mode (iPad Safari / Android Tablet)
   if (tabletPupitreOpen) {
     return (
-      <TabletPupitreView
-        initialOffer={tabletPupitreCode}
-        onExit={() => {
-          setTabletPupitreOpen(false);
-          setTabletPupitreCode('');
-        }}
-      />
+      <Suspense fallback={<LoadingScreen />}>
+        <TabletPupitreView
+          initialOffer={tabletPupitreCode}
+          onExit={() => {
+            setTabletPupitreOpen(false);
+            setTabletPupitreCode('');
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -497,6 +661,24 @@ export default function App() {
         </div>
       </header>
 
+      {lessonComposer.isRecording && (activeTab !== 'cours' || activePiece) && (
+        <div className="sticky top-14 z-20 border-b border-[#B91C1C]/30 bg-[#FEF2F2]">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2 sm:px-6">
+            <span className="flex items-center gap-2 text-sm font-medium text-[#B91C1C]">
+              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#B91C1C]" aria-hidden="true" />
+              Cours en cours d’enregistrement · {formatClock(lessonComposer.elapsedSec)}
+            </span>
+            <button
+              type="button"
+              onClick={() => navigateTab('cours')}
+              className="min-h-[36px] shrink-0 rounded-lg px-3 text-xs font-semibold text-[#B91C1C] underline"
+            >
+              Revenir au cours
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content Container */}
       <main className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 sm:pt-8">
         {activePiece ? (
@@ -507,10 +689,16 @@ export default function App() {
             onUpdateSettings={handleUpdateSettings}
             onRecordSession={handleRecordSession}
             onSelectPiece={(p) => openStudio(p, null)}
-            onBack={() => {
-              setActivePiece(null);
-              setActiveLoopMeasure(null);
-            }}
+            onBack={leaveStudio}
+            backLabel={
+              activeTab === 'technique'
+                ? 'Retour au parcours'
+                : activeTab === 'repertoire'
+                  ? 'Retour au répertoire'
+                  : activeTab === 'cours'
+                    ? 'Retour aux cours'
+                    : 'Retour à l’accueil'
+            }
           />
         ) : activeTab === 'technique' ? (
           <TechniqueView
@@ -525,17 +713,21 @@ export default function App() {
             onFocusHandled={() => setFocusExerciseId(null)}
           />
         ) : activeTab === 'repertoire' ? (
+          <Suspense fallback={<p className="text-sm text-[#57534E]">Chargement du répertoire…</p>}>
           <RepertoireView
-            repertoire={repertoire}
+            repertoire={fullRepertoire}
+            pathStartLevel={pathStartLevel}
+            completedExercises={completedExercises}
             referenceA4Hz={settings.referenceA4Hz}
             onSavePiece={handleSavePiece}
             onDeletePiece={handleDeletePiece}
             onStartPiece={(p) => openStudio(p, null)}
           />
+          </Suspense>
         ) : activeTab === 'cours' ? (
           <LessonsView
             lessons={lessons}
-            repertoire={repertoire}
+            repertoire={fullRepertoire}
             completedExercises={completedExercises}
             onAddLesson={handleAddLesson}
             onDeleteLesson={handleDeleteLesson}
@@ -559,6 +751,12 @@ export default function App() {
             onOpenTabletPupitre={() => setTabletPupitreOpen(true)}
             onUpdateSettings={handleUpdateSettings}
             onRestoreBackup={handleRestoreBackup}
+            trash={trash}
+            onRestoreFromTrash={handleRestoreFromTrash}
+            onPurgeTrashEntry={handlePurgeTrashEntry}
+            onEmptyTrash={handleEmptyTrash}
+            onEraseDevice={handleEraseDevice}
+            onDeleteDriveCopy={handleDeleteDriveCopy}
           />
         ) : (
           /* PUPITRE DU JOUR (Home Dashboard) */
@@ -587,6 +785,16 @@ export default function App() {
                     <X className="h-4 w-4" />
                   </button>
                 </div>
+                <p className="mt-2 text-sm text-[#57534E]">
+                  Vous commencez au niveau d’exigence <strong className="text-[#1C1917]">{profile.shortLabel}</strong>.{' '}
+                  <button
+                    type="button"
+                    onClick={() => setHomeDialog('level')}
+                    className="min-h-[32px] font-semibold text-[#9A3412] underline"
+                  >
+                    Changer
+                  </button>
+                </p>
                 <ol className="mt-3 grid grid-cols-1 gap-3 text-sm text-[#1C1917] sm:grid-cols-3">
                   <li className="rounded-xl border border-[#E4DBCD] bg-white p-3.5">
                     <span className="font-semibold">1. Accordez votre violon.</span>{' '}
@@ -623,12 +831,13 @@ export default function App() {
                     <span>Niveau {profile.label}</span>
                   </div>
                   <h1 className="mt-3 font-display text-3xl font-semibold tracking-tight text-[#1C1917] sm:text-4xl text-balance">
-                    Travaillez votre violon avec la précision d’un professeur.
+                    Progressez au violon, pas à pas, avec une oreille qui vous écoute.
                   </h1>
                   <p className="mt-3 max-w-xl text-sm leading-relaxed text-[#57534E] sm:text-base">
-                    L’Archet écoute votre jeu et vous dit si vos notes sont justes, répète au ralenti
-                    les passages difficiles et vous guide pas à pas, du premier coup d’archet
-                    jusqu’aux morceaux.
+                    L’Archet écoute votre jeu et vous dit si vos notes sont justes, fait répéter au
+                    ralenti les passages difficiles et vous guide du premier coup d’archet jusqu’aux
+                    morceaux. Il ne remplace pas un professeur : il vous aide à bien travailler entre
+                    deux cours.
                   </p>
                 </div>
 
@@ -672,7 +881,13 @@ export default function App() {
               <div className="overflow-hidden rounded-2xl border border-[#E4DBCD] bg-[#F2ECE1] lg:col-span-5">
                 {!heroImgFailed ? (
                   <img
-                    src={HERO_IMAGE_PATH}
+                    src={heroImageUrl}
+                    srcSet={`${heroImageSmallUrl} 640w, ${heroImageUrl} 1100w`}
+                    sizes="(min-width: 1024px) 40vw, 100vw"
+                    width={1100}
+                    height={614}
+                    loading="lazy"
+                    decoding="async"
                     alt="Violon artisanal, archet en pernambouc et partition de Bach sur un établi de luthier"
                     referrerPolicy="no-referrer"
                     onError={() => setHeroImgFailed(true)}
@@ -701,7 +916,7 @@ export default function App() {
                 <div className="mt-1 font-mono text-2xl font-semibold text-[#1C1917] tabular-nums">
                   {settings.referenceA4Hz} Hz
                 </div>
-                <div className="mt-0.5 text-[11px] text-[#9A3412]">Toucher pour changer</div>
+                <div className="mt-0.5 text-xs text-[#9A3412]">Toucher pour changer</div>
               </button>
 
               <button
@@ -713,7 +928,7 @@ export default function App() {
                 <div className="mt-1 font-display text-xl font-semibold text-[#1C1917]">
                   {profile.shortLabel}
                 </div>
-                <div className="mt-0.5 text-[11px] text-[#9A3412]">Toucher pour changer</div>
+                <div className="mt-0.5 text-xs text-[#9A3412]">Toucher pour changer</div>
               </button>
 
               <button
@@ -725,7 +940,7 @@ export default function App() {
                 <div className="mt-1 font-mono text-2xl font-semibold text-[#1C1917] tabular-nums">
                   {openDeskPoints.length}
                 </div>
-                <div className="mt-0.5 text-[11px] text-[#57534E]">
+                <div className="mt-0.5 text-xs text-[#57534E]">
                   Issus de {lessons.length} compte{lessons.length > 1 ? 's' : ''} rendu
                   {lessons.length > 1 ? 's' : ''}
                 </div>
@@ -740,7 +955,7 @@ export default function App() {
                 <div className="mt-1 font-mono text-2xl font-semibold text-[#1C1917] tabular-nums">
                   {validatedCount}/{TECHNICAL_EXERCISES.length}
                 </div>
-                <div className="mt-0.5 text-[11px] text-[#57534E]">Exercices validés</div>
+                <div className="mt-0.5 text-xs text-[#57534E]">Exercices validés</div>
               </button>
             </section>
 
@@ -762,14 +977,14 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setHomeDialog('points')}
-                        className="text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
+                        className="min-h-[36px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
                       >
                         Historique
                       </button>
                       <button
                         type="button"
                         onClick={() => navigateTab('cours')}
-                        className="text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
+                        className="min-h-[36px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
                       >
                         Voir mes cours
                       </button>
@@ -835,7 +1050,7 @@ export default function App() {
                                 onClick={() => openStudio(targetPiece, resolved.loopMeasure)}
                                 className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap shrink-0 sm:w-auto sm:min-w-[132px]"
                               >
-                                {resolved.loopMeasure ? `Boucler M.${resolved.loopMeasure}` : 'Pratiquer'}
+                                {resolved.loopMeasure ? `Répéter la mesure ${resolved.loopMeasure}` : 'Pratiquer'}
                                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#9A3412]" />
                               </button>
                             )}
@@ -866,14 +1081,14 @@ export default function App() {
                             </div>
                           </div>
                           <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
-                            <span>Just. {rec.intonationPct}%</span>
-                            <span>Dyn. {rec.dynamicsPct}%</span>
+                            <span>Justesse {rec.intonationPct} %</span>
+                            <span>Nuances {rec.dynamicsPct} %</span>
                             <span
                               className={`font-semibold ${
                                 rec.passed ? 'text-[#15803D]' : 'text-[#B45309]'
                               }`}
                             >
-                              {rec.passed ? '✓ Validé' : '↻ À boucler'}
+                              {rec.passed ? '✓ Validé' : '↻ À retravailler'}
                             </span>
                           </div>
                         </div>
@@ -901,10 +1116,19 @@ export default function App() {
             {/* Progression Curves & Weak-Note Cartography */}
             <ProgressAnalytics
               history={history}
+              completedExercises={completedExercises}
               referenceA4Hz={settings.referenceA4Hz}
               intonationMode={settings.intonationMode}
             />
           </div>
+        )}
+        {!activePiece && (
+          <footer className="mt-10 border-t border-[#E4DBCD] py-5 text-xs text-[#57534E]">
+            L’Archet, application gratuite pour apprendre le violon, sans compte ni publicité.{' '}
+            <a href={privacyPageUrl()} className="font-semibold text-[#9A3412] underline">
+              Règles de confidentialité
+            </a>
+          </footer>
         )}
       </main>
 
@@ -927,7 +1151,7 @@ export default function App() {
                 }`}
               >
                 <Icon className="h-5 w-5" />
-                <span className="mt-1 text-[10px] font-medium tracking-tight">{item.label}</span>
+                <span className="mt-1 text-xs font-medium tracking-tight">{item.label}</span>
               </button>
             );
           })}
@@ -948,10 +1172,14 @@ export default function App() {
           className="fixed inset-x-3 bottom-20 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl bg-[#1C1917] px-4 py-3 text-sm text-white shadow-lg md:bottom-6"
         >
           <CheckCircle2 className="h-4 w-4 shrink-0 text-[#86EFAC]" />
-          <span className="min-w-0 flex-1 truncate">« {undoToast.title} » validé</span>
+          <span className="min-w-0 flex-1 truncate">{undoToast.message}</span>
           <button
             type="button"
-            onClick={handleUndoWorkPoint}
+            onClick={() => {
+              if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+              undoToast.onUndo();
+              setUndoToast(null);
+            }}
             className="min-h-[36px] shrink-0 rounded-lg px-3 font-semibold text-[#FDBA74] hover:bg-white/10"
           >
             Annuler

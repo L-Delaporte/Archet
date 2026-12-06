@@ -29,7 +29,8 @@ export interface SyncSnapshot {
   clock: SyncClock;
 }
 
-export const HISTORY_LIMIT = 120;
+// Environ 300 octets par phrase : 1 000 phrases tiennent en 300 Ko, plusieurs mois de travail.
+export const HISTORY_LIMIT = 1000;
 export const SETTINGS_CLOCK_KEY = 'settings';
 export const scoreKey = (id: string) => `score:${id}`;
 export const lessonKey = (id: string) => `lesson:${id}`;

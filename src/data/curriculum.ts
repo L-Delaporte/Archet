@@ -8,6 +8,7 @@ import type {
   SkillLevel,
   SkillPillar,
 } from '../types';
+import {REPERTOIRE_PATH} from './repertoirePath';
 
 export const DIAPASON_PRESETS = [
   {hz: 415, label: '415 Hz', subtitle: 'Baroque'},
@@ -140,7 +141,8 @@ export const LEVEL_LABELS: Record<SkillLevel, string> = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   referenceA4Hz: 440,
-  profile: 'bienveillant',
+  // Un nouvel élève commence en « Débutant » (il peut changer de niveau à tout moment).
+  profile: 'debutant',
   calibratedMfDb: -24,
   pureListeningMode: false,
   metronomeEnabled: true,
@@ -987,6 +989,7 @@ export const CORE_TECHNICAL_EXERCISES: ScorePiece[] = [
 export const STARTER_REPERTOIRE: ScorePiece[] = [
   {
     id: 'rep-menuet-sol',
+    pathLevel: 2,
     title: 'Menuet en Sol majeur (extrait)',
     composer: 'Christian Petzold · Cahier d’Anna Magdalena',
     pillar: 'repertoire',
@@ -1020,6 +1023,7 @@ export const STARTER_REPERTOIRE: ScorePiece[] = [
   },
   {
     id: 'rep-gavotte-re',
+    pathLevel: 3,
     title: 'Gavotte en Ré majeur (extrait)',
     composer: 'François-Joseph Gossec',
     pillar: 'repertoire',
@@ -1050,6 +1054,7 @@ export const STARTER_REPERTOIRE: ScorePiece[] = [
   },
   {
     id: 'rep-kayser-etude',
+    pathLevel: 7,
     title: 'Étude n° 1 en Do majeur (extrait)',
     composer: 'Heinrich Ernst Kayser, Op. 20',
     pillar: 'repertoire',
@@ -1079,6 +1084,24 @@ export const STARTER_REPERTOIRE: ScorePiece[] = [
     ]),
   },
 ];
+
+/**
+ * Répertoire affiché : celui de l'élève, plus les airs progressifs fournis avec l'app
+ * (ils viennent du code et ne sont pas enregistrés, sauf si l'élève les modifie).
+ * Les morceaux fournis reçoivent leur niveau du parcours s'il manque (anciennes données).
+ */
+const BUILT_IN_PATH_LEVEL = new Map(
+  [...STARTER_REPERTOIRE, ...REPERTOIRE_PATH].map((p) => [p.id, p.pathLevel]),
+);
+export function withBuiltInRepertoire(stored: ScorePiece[]): ScorePiece[] {
+  const ids = new Set(stored.map((p) => p.id));
+  const own = stored.map((p) =>
+    p.pathLevel === undefined && BUILT_IN_PATH_LEVEL.get(p.id) !== undefined
+      ? {...p, pathLevel: BUILT_IN_PATH_LEVEL.get(p.id)}
+      : p,
+  );
+  return [...own, ...REPERTOIRE_PATH.filter((p) => !ids.has(p.id))];
+}
 
 export const INITIAL_LESSON_REPORTS: LessonReport[] = [
   {

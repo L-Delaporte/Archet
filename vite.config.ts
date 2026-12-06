@@ -1,6 +1,5 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
@@ -16,7 +15,8 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        // « prompt » : la nouvelle version attend que l'app soit libre (src/services/appUpdate.ts).
+        registerType: 'prompt',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           // Chemins relatifs au manifeste : l'app s'installe aussi bien à la
@@ -25,7 +25,7 @@ export default defineConfig(() => {
           name: "L'Archet — Compagnon de Violon",
           short_name: "L'Archet",
           description:
-            'Professeur virtuel de violon avec analyse audio locale en temps réel, diapason au Hz près, conversion locale PDF/photo et comptes rendus de cours.',
+            'Apprendre et travailler le violon pas à pas : l’app écoute votre jeu et vous guide du premier coup d’archet jusqu’aux morceaux.',
           theme_color: '#F9F6F0',
           background_color: '#F9F6F0',
           display: 'standalone',
@@ -55,38 +55,8 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//],
-          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,jpg}'],
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
+          navigateFallbackDenylist: [/^\/api\//, /confidentialite\.html$/],
+          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,jpg,webp}'],
           // Les aperçus de PR sont publiés sous <base>pr-N/ avec leur propre
           // service worker : celui de l'app principale ne doit pas leur
           // servir sa page index.html.
@@ -97,24 +67,6 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
-      {
-        name: 'copy-unbundled-src-assets',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-        },
-      },
     ],
     resolve: {
       alias: {

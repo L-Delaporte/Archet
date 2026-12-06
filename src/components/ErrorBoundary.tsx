@@ -43,7 +43,7 @@ export class ErrorBoundary extends React.Component<
               problème revient, vérifiez votre connexion Internet.
             </p>
             {this.state.message && (
-              <details className="mt-3 text-[11px] text-[#78716C]">
+              <details className="mt-3 text-xs text-[#78716C]">
                 <summary className="cursor-pointer select-none">Détail technique</summary>
                 <p className="mt-1 break-words font-mono">{this.state.message}</p>
               </details>
