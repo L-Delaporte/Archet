@@ -348,7 +348,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     if (!file) return;
     if (file.size > 26 * 1024 * 1024) {
       setErrorMsg(
-        'Fichier audio supérieur à 26 Mo. Pour un cours long, privilégiez l’enregistrement intégré en Opus 32 kbps (~14 Mo/heure).',
+        'Ce fichier audio est trop lourd (plus de 26 Mo). Pour un cours long, utilisez plutôt le bouton « Enregistrer un cours » de L’Archet, qui prend beaucoup moins de place.',
       );
       return;
     }
@@ -399,7 +399,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       setMarkers([]);
       setElapsedSec(0);
     } catch (err) {
-      setErrorMsg(`Impossible de générer le compte rendu de cours : ${describeGeminiFailure(err)}`);
+      setErrorMsg(`Le compte rendu n’a pas pu être préparé. ${describeGeminiFailure(err)}`);
     } finally {
       setIsAnalyzing(false);
     }
@@ -481,12 +481,12 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1C1917] sm:text-3xl text-balance">
-          Mes cours & Comptes rendus
+          Mes cours
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#57534E]">
-          Enregistrez un cours complet jusqu’à 60 minutes (compression voix Opus 32 kbps, sauvegarde
-          anti-coupure toutes les 5 s et écran maintenu actif). Réécoutez directement les moments
-          horodatés et lancez les exercices adaptés à votre étape.
+          Enregistrez votre cours avec votre professeur (jusqu’à une heure). Pendant
+          l’enregistrement, l’écran reste allumé et rien n’est perdu en cas de coupure. Vous
+          pourrez ensuite réécouter les moments importants et travailler les exercices conseillés.
         </p>
       </div>
 
@@ -566,7 +566,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                   className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[#9A3412] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
                 >
                   <Mic className="h-4 w-4" />
-                  Enregistrer un cours (Opus longue durée)
+                  Enregistrer un cours
                 </button>
               )}
 
@@ -678,10 +678,10 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
               {isAnalyzing ? (
                 <>
                   <RefreshCw className="h-4 w-4 animate-spin" />
-                  Transcription & classement des points…
+                  Écoute du cours et préparation du compte rendu…
                 </>
               ) : (
-                'Générer le compte rendu & intégrer les points'
+                'Obtenir le compte rendu du cours'
               )}
             </button>
           </div>
@@ -690,8 +690,8 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
             <div className="flex items-start gap-2.5">
               <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-[#9A3412]" />
               <p className="text-xs leading-relaxed text-[#57534E]">
-                La transcription et le compte rendu automatique utilisent Gemini avec votre propre
-                clé API. Ajoutez-la dans les réglages pour les activer.
+                Le compte rendu automatique du cours est préparé par l’IA, qui est facultative.
+                Activez-la gratuitement dans les réglages pour l’obtenir.
               </p>
             </div>
             {onOpenSettings && (
@@ -700,7 +700,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                 onClick={onOpenSettings}
                 className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#E4DBCD] bg-white px-4 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
               >
-                Ajouter ma clé Gemini
+                Activer l’IA
               </button>
             )}
           </div>

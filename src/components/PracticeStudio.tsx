@@ -1829,7 +1829,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
                 <Tablet className="h-4 w-4" />
-                Pupitre Tablette (iPad / Android)
+                Afficher sur une tablette
               </div>
               {pupitreSharing && (
                 <span
@@ -1845,7 +1845,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   {pupitreStatus === 'connected'
                     ? 'Tablette reliée'
                     : pupitreStatus === 'reconnecting'
-                      ? 'Liaison instable…'
+                      ? 'Liaison fragile…'
                       : pupitreStatus === 'connecting'
                         ? 'Liaison…'
                         : 'En attente'}
@@ -1862,9 +1862,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             {!pupitreSharing ? (
               <>
                 <p className="mt-2 text-xs leading-relaxed text-[#57534E]">
-                  Affichez cette partition en plein écran sur votre tablette posée sur le pupitre :
-                  curseur, boucle et couleurs de justesse suivent votre jeu en direct. La liaison
-                  est directe sur votre Wi-Fi, sans passer par internet.
+                  Posez une tablette sur votre pupitre : la partition s’y affiche en grand et suit
+                  votre jeu. Il suffit que le téléphone et la tablette soient sur le même Wi-Fi,
+                  puis de scanner deux codes, l’un après l’autre.
                 </p>
                 <button
                   type="button"
@@ -1916,7 +1916,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     </div>
                   )}
                   <div className="mt-2 text-[11px] leading-relaxed text-[#57534E]">
-                    Avec l’appareil photo de la tablette, ou depuis L’Archet › Mode Pupitre Tablette.
+                    Sur la tablette, visez ce code avec l’appareil photo, ou ouvrez L’Archet et touchez « Tablette sur le pupitre ».
                   </div>
                 </div>
 
