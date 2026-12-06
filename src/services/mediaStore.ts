@@ -24,7 +24,20 @@ export interface StoredLessonAudio {
   updatedAt: number;
 }
 
+/** Une seule connexion, gardée ouverte (on en ouvrait une nouvelle à chaque lecture). */
+let mediaDb: Promise<IDBDatabase> | null = null;
+
 function openMediaDb(): Promise<IDBDatabase> {
+  if (!mediaDb) {
+    mediaDb = openMediaDbOnce().catch((err) => {
+      mediaDb = null;
+      throw err;
+    });
+  }
+  return mediaDb;
+}
+
+function openMediaDbOnce(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB indisponible'));
@@ -43,7 +56,17 @@ function openMediaDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_LESSON_DRAFTS, {keyPath: 'id'});
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // Une version plus récente de l'app (autre onglet) doit pouvoir transformer la base.
+      const forget = () => {
+        db.close();
+        mediaDb = null;
+      };
+      db.onversionchange = forget;
+      db.onclose = forget;
+      resolve(db);
+    };
     req.onerror = () => reject(req.error ?? new Error('Erreur IndexedDB'));
   });
 }

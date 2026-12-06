@@ -11,6 +11,7 @@
  *   rabat sur localStorage, puis sur la mémoire seule.
  */
 import {reportStorageError} from './storageHealth';
+import {isAppBusy} from './appUpdate';
 
 const DB_NAME = 'larchet_data_v1';
 const DB_VERSION = 1;
@@ -55,9 +56,32 @@ function openDb(): Promise<IDBDatabase> {
         req.result.createObjectStore(STORE);
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const database = req.result;
+      database.onversionchange = () => releaseForUpgrade(database);
+      resolve(database);
+    };
     req.onerror = () => reject(req.error ?? new Error('Erreur IndexedDB'));
     req.onblocked = () => reject(new Error('IndexedDB bloquée'));
+  });
+}
+
+/**
+ * Une version plus récente de l'app, ouverte dans un autre onglet, doit transformer la base :
+ * elle attend que cet onglet-ci lâche la sienne (sinon elle reste bloquée au démarrage).
+ * On finit les écritures en cours, on ferme, puis on recharge pour passer à la nouvelle version.
+ */
+function releaseForUpgrade(database: IDBDatabase) {
+  void writeChain.finally(() => {
+    database.close();
+    if (db === database) db = null;
+    if (typeof window !== 'undefined' && !isAppBusy()) {
+      window.location.reload();
+    } else {
+      reportStorageError(
+        'Une version plus récente de L’Archet vient de s’ouvrir dans un autre onglet. Rechargez cette page : ce que vous faites ici ne peut plus être enregistré.',
+      );
+    }
   });
 }
 
