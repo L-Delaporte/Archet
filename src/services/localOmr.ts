@@ -398,43 +398,50 @@ interface DetectedStaff {
 }
 
 function detectStaves(binary: Uint8Array, width: number, height: number): DetectedStaff[] {
+  // Only pixels that belong to long horizontal runs count: stems, noteheads and
+  // bar lines make short runs, so a staff full of notes still shows 5 distinct
+  // peaks instead of one dark band. Tiny gaps (photo/scan noise) are bridged.
   const rowCounts = new Float32Array(height);
+  const minRun = Math.max(12, Math.round(width * 0.012));
+  const maxGap = 2;
   for (let y = 0; y < height; y++) {
     let count = 0;
     const rowOff = y * width;
-    for (let x = 0; x < width; x++) {
-      count += binary[rowOff + x];
+    let runStart = -1;
+    let runInk = 0;
+    let lastInk = -1;
+    for (let x = 0; x <= width; x++) {
+      const ink = x < width && binary[rowOff + x] === 1;
+      if (ink) {
+        if (runStart < 0 || x - lastInk > maxGap + 1) {
+          if (runStart >= 0 && lastInk - runStart + 1 >= minRun) count += runInk;
+          runStart = x;
+          runInk = 0;
+        }
+        runInk++;
+        lastInk = x;
+      }
     }
+    if (runStart >= 0 && lastInk - runStart + 1 >= minRun) count += runInk;
     rowCounts[y] = count / width;
   }
 
+  // Local maxima of the long-run density, merged only when no clear valley
+  // separates them (blurred photos make neighbouring lines bleed together).
   const rawPeaks: Array<{y: number; density: number}> = [];
-  let y = 2;
-  while (y < height - 2) {
-    const d = Math.max(rowCounts[y], (rowCounts[y - 1] + rowCounts[y] + rowCounts[y + 1]) * 0.55);
-    if (d >= 0.13) {
-      let peakY = y;
-      let peakVal = rowCounts[y];
-      while (
-        y < height - 2 &&
-        Math.max(rowCounts[y], (rowCounts[y - 1] + rowCounts[y] + rowCounts[y + 1]) * 0.55) >= 0.1
-      ) {
-        if (rowCounts[y] > peakVal) {
-          peakVal = rowCounts[y];
-          peakY = y;
-        }
-        y++;
+  for (let y = 1; y < height - 1; y++) {
+    const v = rowCounts[y];
+    if (v < 0.13 || v <= rowCounts[y - 1] || v < rowCounts[y + 1]) continue;
+    const last = rawPeaks[rawPeaks.length - 1];
+    if (last) {
+      let valley = v;
+      for (let k = last.y; k <= y; k++) valley = Math.min(valley, rowCounts[k]);
+      if (y - last.y <= 2 || valley > 0.7 * Math.min(last.density, v)) {
+        if (v > last.density) rawPeaks[rawPeaks.length - 1] = {y, density: v};
+        continue;
       }
-      if (rawPeaks.length > 0 && peakY - rawPeaks[rawPeaks.length - 1].y <= 2) {
-        if (peakVal > rawPeaks[rawPeaks.length - 1].density) {
-          rawPeaks[rawPeaks.length - 1] = {y: peakY, density: peakVal};
-        }
-      } else {
-        rawPeaks.push({y: peakY, density: peakVal});
-      }
-    } else {
-      y++;
     }
+    rawPeaks.push({y, density: v});
   }
 
   const rawLines = rawPeaks.map((p) => p.y);
@@ -457,7 +464,11 @@ function detectStaves(binary: Uint8Array, width: number, height: number): Detect
       let totalErr = 0;
 
       for (let step = 2; step <= 4; step++) {
-        const expectedY = rawLines[i] + gap * step;
+        // Follow the running average spacing, so 1-px rounding errors on
+        // each line do not add up and reject the fifth line.
+        const lastY = rawLines[foundIndices[foundIndices.length - 1]];
+        const avgSoFar = (lastY - rawLines[i]) / (step - 1);
+        const expectedY = lastY + avgSoFar;
         let bestK = -1;
         let bestDiff = tol + 1;
         for (let k = foundIndices[foundIndices.length - 1] + 1; k < rawLines.length; k++) {
@@ -588,6 +599,182 @@ function rectDensity(
   return sum / area;
 }
 
+/**
+ * Median height (in px) of the vertical ink run through the centre row, over
+ * the columns of a would-be notehead. A filled notehead is ~1 staff space tall;
+ * a beam is only ~0.5 space thick, even where a stem joins it.
+ */
+function medianVerticalInk(
+  binary: Uint8Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  sp: number,
+): number {
+  const cap = Math.round(sp * 2);
+  const runs: number[] = [];
+  const x0 = Math.max(0, Math.round(cx - sp * 0.35));
+  const x1 = Math.min(width - 1, Math.round(cx + sp * 0.35));
+  const yc = Math.round(cy);
+  for (let x = x0; x <= x1; x++) {
+    let start = -1;
+    for (let d = 0; d <= Math.round(sp * 0.15); d++) {
+      if (yc - d >= 0 && binary[(yc - d) * width + x]) { start = yc - d; break; }
+      if (yc + d < height && binary[(yc + d) * width + x]) { start = yc + d; break; }
+    }
+    if (start < 0) { runs.push(0); continue; }
+    let top = start;
+    while (top > 0 && start - top < cap && binary[(top - 1) * width + x]) top--;
+    let bot = start;
+    while (bot < height - 1 && bot - start < cap && binary[(bot + 1) * width + x]) bot++;
+    runs.push(bot - top + 1);
+  }
+  runs.sort((a, b) => a - b);
+  return runs[Math.floor(runs.length / 2)] ?? 0;
+}
+
+/**
+ * Looks for a stem next to a notehead (right side going up, or left side going
+ * down) and for a beam or flag at its tip, which makes it an eighth or shorter.
+ */
+function detectStemAndBeam(
+  binary: Uint8Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  sp: number,
+): {hasStem: boolean; beamed: boolean} {
+  const inkAt = (x: number, y: number) =>
+    x >= 0 && x < width && y >= 0 && y < height && binary[y * width + x] === 1;
+  const minStem = sp * 2.3;
+  let best: {x: number; tip: number; dir: -1 | 1; len: number} | null = null;
+  const tryColumns = (fromX: number, toX: number, dir: -1 | 1) => {
+    for (let x = Math.round(fromX); x <= Math.round(toX); x++) {
+      let y = Math.round(cy + dir * sp * 0.2);
+      let gaps = 0;
+      let len = 0;
+      while (len < sp * 5 && y > 0 && y < height - 1) {
+        if (inkAt(x, y)) gaps = 0;
+        else if (++gaps > 1) break;
+        y += dir;
+        len++;
+      }
+      if (len >= minStem && (!best || len > best.len)) best = {x, tip: y - dir * gaps, dir, len};
+    }
+  };
+  tryColumns(cx + sp * 0.3, cx + sp * 0.8, -1); // stem up, right of the head
+  tryColumns(cx - sp * 0.8, cx - sp * 0.3, 1); // stem down, left of the head
+  if (!best) return {hasStem: false, beamed: false};
+  const b = best as {x: number; tip: number; dir: -1 | 1; len: number};
+  // Inward window from the tip (towards the head), on both sides of the stem.
+  const yA = b.dir === -1 ? b.tip : b.tip - sp * 0.9;
+  const yB = b.dir === -1 ? b.tip + sp * 0.9 : b.tip;
+  const sideDensity = (x0: number, x1: number) => {
+    let ink = 0;
+    let total = 0;
+    for (let y = Math.round(yA); y <= Math.round(yB); y++) {
+      for (let x = Math.round(x0); x <= Math.round(x1); x++) {
+        total++;
+        if (inkAt(x, y)) ink++;
+      }
+    }
+    return total ? ink / total : 0;
+  };
+  const right = sideDensity(b.x + sp * 0.25, b.x + sp * 1.1);
+  const left = sideDensity(b.x - sp * 1.1, b.x - sp * 0.25);
+  return {hasStem: true, beamed: Math.max(left, right) > 0.3};
+}
+
+/** Ink ratio of a box, staff-line rows excluded. */
+function boxInkNoLines(
+  binary: Uint8Array,
+  width: number,
+  height: number,
+  x0f: number,
+  y0f: number,
+  x1f: number,
+  y1f: number,
+  sp: number,
+  staffLinesY: readonly number[],
+): number {
+  const lineHalf = Math.max(1, Math.round(sp * 0.12));
+  const x0 = Math.max(0, Math.round(x0f));
+  const x1 = Math.min(width - 1, Math.round(x1f));
+  const y0 = Math.max(0, Math.round(y0f));
+  const y1 = Math.min(height - 1, Math.round(y1f));
+  let ink = 0;
+  let total = 0;
+  for (let y = y0; y <= y1; y++) {
+    if (staffLinesY.some((ly) => Math.abs(y - ly) <= lineHalf)) continue;
+    for (let x = x0; x <= x1; x++) {
+      total++;
+      ink += binary[y * width + x];
+    }
+  }
+  return total === 0 ? 0 : ink / total;
+}
+
+/**
+ * Hollow notehead (half / whole note) centred on (cx, cy): light inside, ink on all four
+ * sides. Sharps and naturals also have a hole but their strokes run on above and below on
+ * both sides, whereas a half note has at most one stem.
+ */
+function looksLikeHollowHead(
+  binary: Uint8Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  sp: number,
+  staffLinesY: readonly number[],
+): boolean {
+  const box = (dx0: number, dy0: number, dx1: number, dy1: number) =>
+    boxInkNoLines(binary, width, height, cx + dx0 * sp, cy + dy0 * sp, cx + dx1 * sp, cy + dy1 * sp, sp, staffLinesY);
+  if (noteheadInnerInk(binary, width, height, cx, cy, sp, staffLinesY) > 0.25) return false;
+  const left = box(-0.66, -0.2, -0.36, 0.2);
+  const right = box(0.36, -0.2, 0.66, 0.2);
+  if (left < 0.3 || right < 0.3) return false;
+  const top = box(-0.2, -0.58, 0.2, -0.3);
+  const bottom = box(-0.2, 0.3, 0.2, 0.58);
+  if (top < 0.2 || bottom < 0.2) return false;
+  const ext = [
+    box(-0.66, -1.6, -0.36, -0.85),
+    box(0.36, -1.6, 0.66, -0.85),
+    box(-0.66, 0.85, -0.36, 1.6),
+    box(0.36, 0.85, 0.66, 1.6),
+  ].filter((d) => d > 0.3).length;
+  return ext <= 1;
+}
+
+/** Ink ratio inside a notehead, staff-line rows excluded: low means hollow (half / whole). */
+function noteheadInnerInk(
+  binary: Uint8Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  sp: number,
+  staffLinesY: readonly number[],
+): number {
+  const lineHalf = Math.max(1, Math.round(sp * 0.12));
+  const x0 = Math.max(0, Math.round(cx - sp * 0.22));
+  const x1 = Math.min(width - 1, Math.round(cx + sp * 0.22));
+  const y0 = Math.max(0, Math.round(cy - sp * 0.2));
+  const y1 = Math.min(height - 1, Math.round(cy + sp * 0.2));
+  let ink = 0;
+  let total = 0;
+  for (let y = y0; y <= y1; y++) {
+    if (staffLinesY.some((ly) => Math.abs(y - ly) <= lineHalf)) continue;
+    for (let x = x0; x <= x1; x++) {
+      total++;
+      ink += binary[y * width + x];
+    }
+  }
+  return total === 0 ? 1 : ink / total;
+}
+
 function hasAugmentationDot(
   binary: Uint8Array,
   width: number,
@@ -595,19 +782,64 @@ function hasAugmentationDot(
   rightEdgeX: number,
   centerY: number,
   sp: number,
+  staffLinesY: readonly number[],
 ): boolean {
-  let dotPixels = 0;
-  const dotXStart = Math.min(width - 1, Math.round(rightEdgeX + sp * 0.2));
-  const dotXEnd = Math.min(width - 1, Math.round(rightEdgeX + sp * 0.75));
-  const dotYStart = Math.max(0, Math.round(centerY - sp * 0.42));
-  const dotYEnd = Math.min(height - 1, Math.round(centerY + sp * 0.42));
-  for (let dy = dotYStart; dy <= dotYEnd; dy++) {
-    for (let dx = dotXStart; dx <= dotXEnd; dx++) {
-      if (binary[dy * width + dx]) dotPixels++;
+  // A dot is a small, round, isolated blob just right of the notehead, in a
+  // space (a line note puts its dot in the space above). Staff-line rows are
+  // ignored, otherwise the line itself looks like a dot.
+  const x0 = Math.min(width - 1, Math.round(rightEdgeX + sp * 0.12));
+  const x1 = Math.min(width - 1, Math.round(rightEdgeX + sp * 1.0));
+  const y0 = Math.max(0, Math.round(centerY - sp * 0.9));
+  const y1 = Math.min(height - 1, Math.round(centerY + sp * 0.45));
+  const bw = x1 - x0 + 1;
+  const bh = y1 - y0 + 1;
+  if (bw < 3 || bh < 3) return false;
+  const lineHalf = Math.max(1, Math.round(sp * 0.14));
+  const mask = new Uint8Array(bw * bh);
+  for (let y = y0; y <= y1; y++) {
+    const onLine = staffLinesY.some((ly) => Math.abs(y - ly) <= lineHalf);
+    for (let x = x0; x <= x1; x++) {
+      if (binary[y * width + x]) mask[(y - y0) * bw + (x - x0)] = onLine ? 2 : 1;
     }
   }
-  const dotBoxArea = Math.max(1, (dotXEnd - dotXStart + 1) * (dotYEnd - dotYStart + 1));
-  return dotPixels >= 4 && dotPixels / dotBoxArea >= 0.14 && dotPixels / dotBoxArea <= 0.55;
+  const seen = new Uint8Array(bw * bh);
+  const stack: number[] = [];
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i] || seen[i]) continue;
+    let minX = bw, maxX = -1, minY = bh, maxY = -1, area = 0;
+    stack.length = 0;
+    stack.push(i);
+    seen[i] = 1;
+    while (stack.length) {
+      const cur = stack.pop()!;
+      const cy = Math.floor(cur / bw);
+      const cx = cur - cy * bw;
+      if (mask[cur] === 1) area++;
+      if (cx < minX) minX = cx;
+      if (cx > maxX) maxX = cx;
+      if (cy < minY) minY = cy;
+      if (cy > maxY) maxY = cy;
+      // Do not walk along staff-line rows: that would glue the dot to the line.
+      const nbrs = [cx > 0 ? cur - 1 : -1, cx + 1 < bw ? cur + 1 : -1, cy > 0 ? cur - bw : -1, cy + 1 < bh ? cur + bw : -1];
+      for (const n of nbrs) {
+        if (n < 0 || !mask[n] || seen[n]) continue;
+        if (mask[n] === 2 && mask[cur] === 2) continue;
+        seen[n] = 1;
+        stack.push(n);
+      }
+    }
+    if (area === 0) continue;
+    const w = maxX - minX + 1;
+    const h = maxY - minY + 1;
+    const touchesEdge = minX === 0 || maxX === bw - 1 || minY === 0 || maxY === bh - 1;
+    if (touchesEdge) continue;
+    if (w < sp * 0.2 || h < sp * 0.2 || w > sp * 0.75 || h > sp * 0.75) continue;
+    const aspect = w / h;
+    if (aspect < 0.55 || aspect > 1.8) continue;
+    if (area / (w * h) < 0.4) continue;
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -634,7 +866,7 @@ export function runLocalOmrOnCanvas(
   const t0 = performance.now();
   const isDigitalPdf = options.sourceType === 'pdf-local';
   const allowEmptyFallback = options.allowEmptyFallback !== false;
-  const maxNotes = options.maxNotes ?? 140;
+  const maxNotes = options.maxNotes ?? 400;
 
   let workingCanvas = cropCanvas(sourceCanvas, options.cropRegion);
   let width = workingCanvas.width;
@@ -696,7 +928,7 @@ export function runLocalOmrOnCanvas(
     const yBot = Math.min(height - 1, Math.ceil(staff.linesY[4] + sp * 2.5));
     const xLeft = Math.min(
       width - 1,
-      Math.floor(staff.xStart + Math.max(sp * 4.5, (staff.xEnd - staff.xStart) * 0.08)),
+      Math.floor(staff.xStart + sp * 3.4),
     );
     const xRight = Math.min(width - 1, Math.ceil(staff.xEnd - sp * 0.8));
 
@@ -790,8 +1022,9 @@ export function runLocalOmrOnCanvas(
         const fillRatio = area / (bw * bh);
         const aspect = bw / Math.max(1, bh);
 
+        // Min width 0.8 sp: augmentation dots (~0.5 sp) must not become notes.
         if (
-          bw >= sp * 0.48 &&
+          bw >= sp * 0.8 &&
           bw <= sp * 2.25 &&
           bh >= sp * 0.48 &&
           bh <= sp * 1.75 &&
@@ -801,13 +1034,17 @@ export function runLocalOmrOnCanvas(
         ) {
           const gx = xLeft + (minX + maxX) / 2;
           const gy = yTop + (minY + maxY) / 2;
-          const dotted = hasAugmentationDot(binary, width, height, xLeft + maxX, gy, sp);
-          detectedBlobs.push({
+          const dotted = hasAugmentationDot(binary, width, height, xLeft + maxX, gy, sp, staff.linesY);
+          const hollow = noteheadInnerInk(binary, width, height, gx, gy, sp, staff.linesY) < 0.5;
+          // Pieces of beams left between two removed stems look like small blobs:
+          // a filled notehead is much taller than a beam is thick.
+          const isBeamPiece = !hollow && medianVerticalInk(binary, width, height, gx, gy, sp) < sp * 0.86;
+          if (!isBeamPiece) detectedBlobs.push({
             cx: gx,
             cy: gy,
             w: bw,
             h: bh,
-            fillRatio,
+            fillRatio: hollow ? Math.min(fillRatio, 0.4) : Math.max(fillRatio, 0.5),
             dotted,
             staffIdx,
           });
@@ -820,7 +1057,7 @@ export function runLocalOmrOnCanvas(
     const nhHalfH = Math.max(2.5, sp * 0.42);
     const scanStepX = Math.max(2, Math.round(sp * 0.28));
     const scanStepY = Math.max(2, Math.round(sp * 0.25));
-    const denseCandidates: Array<{cx: number; cy: number; score: number}> = [];
+    const denseCandidates: Array<{cx: number; cy: number; score: number; hollow: boolean}> = [];
 
     for (let gy = yTop + Math.ceil(nhHalfH); gy <= yBot - Math.ceil(nhHalfH); gy += scanStepY) {
       for (let gx = xLeft + Math.ceil(nhHalfW); gx <= xRight - Math.ceil(nhHalfW); gx += scanStepX) {
@@ -834,7 +1071,12 @@ export function runLocalOmrOnCanvas(
           gx + nhHalfW,
           gy + nhHalfH,
         );
-        if (core < 0.58) continue;
+        if (core < 0.58) {
+          if (core >= 0.2 && looksLikeHollowHead(binary, width, height, gx, gy, sp, staff.linesY)) {
+            denseCandidates.push({cx: gx, cy: gy, score: 0.5, hollow: true});
+          }
+          continue;
+        }
 
         // Reject horizontal beams (which stay dark both left & right across 2.5*sp)
         const leftWing = rectDensity(
@@ -884,14 +1126,17 @@ export function runLocalOmrOnCanvas(
 
         const score = core - (above + below) * 0.25 - (leftWing + rightWing) * 0.15;
         if (score >= 0.42) {
-          denseCandidates.push({cx: gx, cy: gy, score});
+          const hollow = noteheadInnerInk(binary, width, height, gx, gy, sp, staff.linesY) < 0.5;
+          // Beams (even slanted) are too thin to be a filled notehead.
+          if (!hollow && medianVerticalInk(binary, width, height, gx, gy, sp) < sp * 0.86) continue;
+          denseCandidates.push({cx: gx, cy: gy, score, hollow});
         }
       }
     }
 
     // Non-maximum suppression on dense notehead peaks
     denseCandidates.sort((a, b) => b.score - a.score);
-    const acceptedDense: Array<{cx: number; cy: number; score: number}> = [];
+    const acceptedDense: Array<{cx: number; cy: number; score: number; hollow: boolean}> = [];
     for (const cand of denseCandidates) {
       const tooClose = acceptedDense.some(
         (p) => Math.abs(p.cx - cand.cx) < sp * 0.85 && Math.abs(p.cy - cand.cy) < sp * 0.75,
@@ -903,13 +1148,31 @@ export function runLocalOmrOnCanvas(
           cy: cand.cy,
           w: nhHalfW * 2,
           h: nhHalfH * 2,
-          fillRatio: 0.78,
-          dotted: hasAugmentationDot(binary, width, height, cand.cx + nhHalfW, cand.cy, sp),
+          fillRatio: cand.hollow ? 0.4 : 0.78,
+          dotted: hasAugmentationDot(binary, width, height, cand.cx + nhHalfW, cand.cy, sp, staff.linesY),
           staffIdx,
         });
       }
     }
   });
+
+  // Time-signature digits (near the start of a staff) fill all four spaces of
+  // their column; noteheads and double stops never do.
+  const isTimeSignatureColumn = (blob: RawBlob) => {
+    const staff = staves[blob.staffIdx];
+    if (!staff || blob.cx - staff.xStart > staff.spacePx * 14) return false;
+    const sp = staff.spacePx;
+    let filledSpaces = 0;
+    for (let i = 0; i < 4; i++) {
+      const d = rectDensity(binIntegral, stride, width, height,
+        blob.cx - sp * 0.3, staff.linesY[i] + sp * 0.25, blob.cx + sp * 0.3, staff.linesY[i + 1] - sp * 0.25);
+      if (d > 0.3) filledSpaces++;
+    }
+    return filledSpaces === 4;
+  };
+  for (let i = detectedBlobs.length - 1; i >= 0; i--) {
+    if (isTimeSignatureColumn(detectedBlobs[i])) detectedBlobs.splice(i, 1);
+  }
 
   detectedBlobs.sort((a, b) => (a.staffIdx !== b.staffIdx ? a.staffIdx - b.staffIdx : a.cx - b.cx));
   const mergedBlobs: RawBlob[] = [];
@@ -939,12 +1202,16 @@ export function runLocalOmrOnCanvas(
 
     const next = limitedBlobs[idx + 1];
     const gapX = next && next.staffIdx === blob.staffIdx ? next.cx - blob.cx : staff.spacePx * 3;
+    const stem = detectStemAndBeam(binary, width, height, blob.cx, blob.cy, staff.spacePx);
     let durationBeats = 1;
     if (blob.fillRatio < 0.5) {
-      durationBeats = blob.dotted ? 3 : 2;
-    } else if (blob.dotted && gapX >= staff.spacePx * 2.2) {
+      durationBeats = stem.hasStem ? (blob.dotted ? 3 : 2) : 4;
+    } else if (stem.beamed) {
+      durationBeats = blob.dotted ? 0.75 : 0.5;
+    } else if (blob.dotted) {
       durationBeats = 1.5;
-    } else if (gapX < staff.spacePx * 1.9) {
+    } else if (!stem.hasStem && gapX < staff.spacePx * 1.9) {
+      // No stem found (faint scan): fall back on spacing.
       durationBeats = 0.5;
     }
 
@@ -957,7 +1224,7 @@ export function runLocalOmrOnCanvas(
       id: `omr-${Date.now()}-${idx + 1}`,
       midi,
       durationBeats,
-      dotted: blob.dotted || durationBeats === 1.5 || durationBeats === 3,
+      dotted: blob.dotted || durationBeats === 0.75 || durationBeats === 1.5 || durationBeats === 3,
       measure: currentMeasure,
       beatInMeasure: currentBeat,
       dynamic: 'mf',
@@ -970,7 +1237,15 @@ export function runLocalOmrOnCanvas(
       currentBeat = 1;
     }
 
-    if (next && next.staffIdx === blob.staffIdx && gapX > staff.spacePx * 6.8 && currentBeat <= beatsPerMeasure) {
+    // A long gap after a short note suggests a rest; long notes (half, whole)
+    // are naturally followed by space, so no rest is invented after them.
+    if (
+      next &&
+      next.staffIdx === blob.staffIdx &&
+      durationBeats <= 1 &&
+      gapX > staff.spacePx * 6.8 &&
+      currentBeat <= beatsPerMeasure
+    ) {
       notes.push({
         id: `omr-rest-${Date.now()}-${idx + 1}`,
         midi: 0,
@@ -1227,7 +1502,7 @@ export async function runLocalOmrOnPdfRange(
           sharpsOrFlats: options.sharpsOrFlats,
           cropRegion: options.cropRegion,
           allowEmptyFallback: false,
-          maxNotes: 140,
+          maxNotes: 400,
           skipPreviewRender: Boolean(currentPreview),
         });
 
