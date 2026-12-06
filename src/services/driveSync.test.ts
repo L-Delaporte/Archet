@@ -13,6 +13,8 @@ class FakeDrive {
   files = new Map<string, {name: string; content: string; modifiedTime: string}>();
   private seq = 0;
   requests: string[] = [];
+  /** Appelé après chaque téléchargement d'une copie : simule un autre appareil qui écrit. */
+  afterRead: (() => void) | null = null;
 
   fetch = vi.fn(async (input: string, init: RequestInit = {}) => {
     const url = new URL(input);
@@ -35,7 +37,11 @@ class FakeDrive {
     const fileMatch = url.pathname.match(/^\/(?:upload\/)?drive\/v3\/files\/([^/]+)$/);
     if (method === 'GET' && fileMatch) {
       const f = this.files.get(fileMatch[1]);
-      return f ? new Response(f.content) : new Response('', {status: 404});
+      const res = f ? new Response(f.content) : new Response('', {status: 404});
+      const hook = this.afterRead;
+      this.afterRead = null;
+      hook?.();
+      return res;
     }
     if (method === 'PATCH' && fileMatch) {
       const f = this.files.get(fileMatch[1])!;
@@ -130,6 +136,24 @@ describe('synchro Google Drive', () => {
     const res = await syncWithDrive();
     expect(res.uploaded).toBe(false);
     expect(drive.requests.some((r) => r.startsWith('PATCH') || r.startsWith('POST'))).toBe(false);
+  });
+
+  it('n’écrase pas ce qu’un autre appareil vient d’envoyer pendant la synchro', async () => {
+    const base = getLocalSnapshot();
+    drive.addRaw('distant', base, '2026-12-05T00:00:00.000Z');
+    saveRepertoire([...loadRepertoire(), piece('ici', 'Pièce de ce téléphone')]);
+    // Entre le téléchargement et l'envoi, la tablette ajoute sa pièce sur Drive.
+    drive.afterRead = () => {
+      drive.addRaw(
+        'distant',
+        {...base, repertoire: [...base.repertoire, piece('tablette')], clock: {...base.clock, 'score:tablette': {t: '2026-12-06T09:00:00.000Z'}}},
+        '2026-12-06T09:00:00.000Z',
+      );
+    };
+    await syncWithDrive();
+    const ids = drive.only().repertoire.map((p: ScorePiece) => p.id);
+    expect(ids).toEqual(expect.arrayContaining(['ici', 'tablette']));
+    expect(loadRepertoire().map((p) => p.id)).toContain('tablette');
   });
 
   it('fusionne puis supprime les doublons créés par deux appareils', async () => {
