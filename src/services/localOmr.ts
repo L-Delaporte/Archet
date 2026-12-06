@@ -2158,7 +2158,17 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
     B: 11,
   };
 
-  const measures = Array.from(doc.querySelectorAll('part > measure')).slice(0, 32);
+  // Une seule partie : celle du violon si elle est nommée, sinon la première. Les autres
+  // (piano, deuxième violon…) ne doivent pas être lues à la suite de la mélodie.
+  const parts = Array.from(doc.querySelectorAll('score-partwise > part'));
+  const partName = (id: string | null) =>
+    (id ? doc.querySelector(`score-part[id="${id}"] > part-name`)?.textContent : '') ?? '';
+  const chosenPart =
+    parts.find((p) => /violon|violin|vl\.?\s*1?$|vln/i.test(partName(p.getAttribute('id')))) ?? parts[0];
+  const measures = Array.from(chosenPart?.querySelectorAll(':scope > measure') ?? []).slice(0, 32);
+  const mode = doc.querySelector('key > mode')?.textContent?.trim().toLowerCase();
+  // Première voix rencontrée : une portée à deux voix ne doit pas mélanger ses notes.
+  let mainVoice: string | null = null;
   let divisions = 1;
   let activeDynamic: ScoreNote['dynamic'] = 'mf';
   const notes: ScoreNote[] = [];
@@ -2179,9 +2189,13 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
     let beatCursor = 1;
     const noteEls = Array.from(measureEl.querySelectorAll('note'));
     for (const nEl of noteEls) {
-      if (nEl.querySelector('chord')) continue;
+      if (nEl.querySelector('chord') || nEl.querySelector('grace')) continue;
+      const voice = nEl.querySelector('voice')?.textContent?.trim() ?? '1';
+      if (mainVoice === null) mainVoice = voice;
+      if (voice !== mainVoice) continue;
       const durRaw = Number(nEl.querySelector('duration')?.textContent ?? divisions);
-      const durationBeats = Math.max(0.5, Math.min(4, Math.round((durRaw / divisions) * 2) / 2));
+      // Au douzième de temps près : doubles croches et triolets gardent leur vraie durée.
+      const durationBeats = Math.max(0.25, Math.min(4, Math.round((durRaw / divisions) * 12) / 12));
       const dotted = Boolean(nEl.querySelector('dot'));
 
       if (nEl.querySelector('rest')) {
@@ -2247,16 +2261,11 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
     throw new Error('Aucune note jouable trouvée dans ce fichier MusicXML.');
   }
 
-  const keyNames: Record<number, string> = {
-    '-3': 'Mib majeur',
-    '-2': 'Sib majeur',
-    '-1': 'Fa majeur',
-    0: 'Do majeur',
-    1: 'Sol majeur',
-    2: 'Ré majeur',
-    3: 'La majeur',
-    4: 'Mi majeur',
-  };
+  // Tonalités de 7 bémols à 7 dièses, majeures puis mineures relatives.
+  const MAJOR = ['Dob', 'Solb', 'Réb', 'Lab', 'Mib', 'Sib', 'Fa', 'Do', 'Sol', 'Ré', 'La', 'Mi', 'Si', 'Fa#', 'Do#'];
+  const MINOR = ['Lab', 'Mib', 'Sib', 'Fa', 'Do', 'Sol', 'Ré', 'La', 'Mi', 'Si', 'Fa#', 'Do#', 'Sol#', 'Ré#', 'La#'];
+  const keyIdx = Math.max(-7, Math.min(7, fifths)) + 7;
+  const keySignature = mode === 'minor' ? `${MINOR[keyIdx]} mineur` : `${MAJOR[keyIdx]} majeur`;
 
   return {
     id: `mxml-${Date.now()}`,
@@ -2264,7 +2273,7 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
     composer,
     pillar: 'repertoire',
     level: 'intermediaire',
-    keySignature: keyNames[fifths] ?? 'Do majeur',
+    keySignature,
     sharpsOrFlats: fifths,
     timeSignature: [beats, beatType],
     targetBpm: 84,
