@@ -86,19 +86,23 @@ export function evaluatePhraseLocallyOffline(
 
   const specificTips: string[] = [];
   weakSorted.slice(0, 3).forEach((n) => {
-    const dir = n.measuredCentsError > 0 ? 'trop haut' : 'trop bas';
+    const abs = Math.abs(n.measuredCentsError);
+    const amount = abs >= 30 ? 'nettement ' : abs < 12 ? 'un peu ' : '';
+    const dir = n.measuredCentsError > 0 ? `${amount}trop haut` : `${amount}trop bas`;
     const advice =
       n.measuredCentsError > 0
         ? 'reculez légèrement le doigt vers le sillet'
         : 'avancez légèrement le doigt vers le chevalet';
     specificTips.push(
-      `Mesure ${n.measure} — ${n.expectedNoteLabel} ${dir} (${n.measuredCentsError > 0 ? '+' : ''}${Math.round(n.measuredCentsError)} c) : ${advice}.`,
+      `Mesure ${n.measure} — ${n.expectedNoteLabel} ${dir} : ${advice}.`,
     );
   });
 
   if (!dynamicsRespected) {
     specificTips.push(
-      `Contraste dynamique mesuré à ${aggregate.dynamicContrastDb} dB : variez davantage le poids d’archet et le point de contact entre piano et forte.`,
+      aggregate.dynamicContrastDb < 6
+        ? 'Piano et forte se ressemblent trop : pour forte, appuyez davantage avec le bras et rapprochez l’archet du chevalet ; pour piano, allégez et rapprochez-le de la touche.'
+        : 'Les nuances ne tombent pas toujours au bon endroit : suivez les p et f écrits sur la partition.',
     );
   }
   if (!articulationRespected) {
@@ -113,8 +117,10 @@ export function evaluatePhraseLocallyOffline(
   }
 
   const teacherFeedback = shouldLoop
-    ? `Analyse locale hors-ligne : la justesse moyenne est de ±${aggregate.meanAbsCents} cents, avec une fragilité concentrée sur la mesure ${aggregate.weakestMeasure}. Reprenez-la lentement en boucle avant de réintégrer toute la phrase.`
-    : `Analyse locale hors-ligne : belle maîtrise d’ensemble (${intonationPct} % de justesse, ±${aggregate.meanAbsCents} cents en moyenne). Les repères de main gauche et d’archet sont en place.`;
+    ? `${intonationPct} % de justesse. La mesure ${aggregate.weakestMeasure} est la plus fragile : reprenez-la lentement en boucle, puis rejouez toute la phrase.`
+    : `${intonationPct} % de justesse : les notes sont bien en place.${
+        !dynamicsRespected || !articulationRespected ? ' Regardez le conseil ci-dessous pour aller plus loin.' : ''
+      }`;
 
   return {
     evaluatedAt: new Date().toISOString(),

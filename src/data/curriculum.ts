@@ -138,7 +138,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cloudProvider: 'local_only',
 };
 
-function makeNotes(
+export function makeNotes(
   prefix: string,
   defs: Array<{
     midi: number;
@@ -172,30 +172,21 @@ function makeNotes(
   }));
 }
 
-export const PROGRESSION_STAGES = [
-  {stage: 1, label: 'Découverte', level: 'debutant' as SkillLevel},
-  {stage: 2, label: 'Fondations', level: 'debutant' as SkillLevel},
-  {stage: 3, label: 'Consolidation', level: 'intermediaire' as SkillLevel},
-  {stage: 4, label: 'Intermédiaire', level: 'intermediaire' as SkillLevel},
-  {stage: 5, label: 'Perfectionnement', level: 'avance' as SkillLevel},
-  {stage: 6, label: 'Avancé', level: 'avance' as SkillLevel},
-] as const;
 
-export const TECHNICAL_EXERCISES: ScorePiece[] = [
+/** Exercices d'origine, placés dans le parcours par niveaux (voir techniquePath.ts). */
+export const CORE_TECHNICAL_EXERCISES: ScorePiece[] = [
   // =========================================================================
   // 1. PARCOURS JUSTESSE — 6 ÉTAPES (DÉCOUVERTE → AVANCÉ)
   // =========================================================================
   {
     id: 'tech-justesse-0',
     title: 'Cordes à vide & 1er doigt en résonance',
-    composer: 'Parcours Justesse · Étape 1',
+    composer: 'Parcours technique',
     pillar: 'justesse',
     level: 'debutant',
-    stage: 1,
-    stageLabel: 'Découverte',
     techniqueFocus: 'Placement du 1er doigt & écoute des quintes',
     keyCheckpoints: [
-      'Écouter la résonance pure des cordes à vide Sol, Ré et La',
+      'Écouter la résonance pure des cordes à vide de Ré et de La',
       'Poser le 1er doigt rond et centré sans appuyer excessivement',
       'Vérifier la justesse de Mi4 et Si4 face au bourdon de Ré',
     ],
@@ -221,11 +212,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-justesse-1',
     title: 'Tétracorde de Ré sur bourdon',
-    composer: 'Parcours Justesse · Étape 2',
+    composer: 'Parcours technique',
     pillar: 'justesse',
     level: 'debutant',
-    stage: 2,
-    stageLabel: 'Fondations',
     techniqueFocus: 'Schéma majeur (2–3 serrés) en 1ère position',
     keyCheckpoints: [
       'Écarter franchement le 1er et le 2ème doigt (Mi–Fa#)',
@@ -255,18 +244,16 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-justesse-2b',
     title: 'Alternance des schémas (2ème doigt bas / haut)',
-    composer: 'Parcours Justesse · Étape 3',
+    composer: 'Parcours technique',
     pillar: 'justesse',
     level: 'intermediaire',
-    stage: 3,
-    stageLabel: 'Consolidation',
     techniqueFocus: 'Fa naturel / Fa# et Do naturel / Do#',
     keyCheckpoints: [
       'Reculer franchement le 2ème doigt contre le 1er pour Fa naturel et Do naturel',
       'Ne pas faire glisser le 1er doigt ni le pouce lors de l’alternance',
       'Contrôler l’unisson du 4ème doigt avec la corde supérieure',
     ],
-    keySignature: 'Do majeur',
+    keySignature: 'Sans armure (Fa et Do naturels, puis Do#)',
     sharpsOrFlats: 0,
     timeSignature: [4, 4],
     targetBpm: 72,
@@ -293,11 +280,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-justesse-2',
     title: 'Demi-tons serrés en Sol majeur',
-    composer: 'Parcours Justesse · Étape 4',
+    composer: 'Parcours technique',
     pillar: 'justesse',
     level: 'intermediaire',
-    stage: 4,
-    stageLabel: 'Intermédiaire',
     techniqueFocus: 'Demi-tons expressifs sur 2 cordes & crescendo',
     keyCheckpoints: [
       'Serrer Si–Do (corde de La) et Fa#–Sol (corde de Mi)',
@@ -332,11 +317,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-justesse-3',
     title: 'Intervalles expressifs & sensible (La mineur)',
-    composer: 'Parcours Justesse · Étape 5',
+    composer: 'Parcours technique',
     pillar: 'justesse',
     level: 'avance',
-    stage: 5,
-    stageLabel: 'Perfectionnement',
     techniqueFocus: 'Quintes, sixtes, octaves & sensible Sol#',
     keyCheckpoints: [
       'Entendre mentalement la cible avant de poser le doigt sur les grands sauts',
@@ -367,11 +350,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-justesse-4',
     title: 'Chromatismes & arpèges de concert (Mi mineur)',
-    composer: 'Parcours Justesse · Étape 6',
+    composer: 'Parcours technique',
     pillar: 'justesse',
     level: 'avance',
-    stage: 6,
-    stageLabel: 'Avancé',
     techniqueFocus: 'Intonation chromatique, extensions & 3ème position',
     keyCheckpoints: [
       'Conserver des demi-tons chromatiques égaux sans glisser la main',
@@ -391,15 +372,15 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
       {midi: 67, dur: 1, m: 1, b: 2, dyn: 'mf', art: 'legato', f: '3'},
       {midi: 71, dur: 1, m: 1, b: 3, dyn: 'cresc', art: 'legato', f: '1'},
       {midi: 76, dur: 1, m: 1, b: 4, dyn: 'f', art: 'legato', f: '0', slurEnd: true},
-      {midi: 75, dur: 1, m: 2, b: 1, dyn: 'f', art: 'detache', f: '3', pos: '3ème', shift: true},
-      {midi: 76, dur: 1, m: 2, b: 2, dyn: 'f', art: 'detache', f: '4'},
-      {midi: 79, dur: 1, m: 2, b: 3, dyn: 'f', art: 'legato', f: '2', slurStart: true},
-      {midi: 83, dur: 1, m: 2, b: 4, dyn: 'f', art: 'legato', f: '4', slurEnd: true},
-      {midi: 82, dur: 1, m: 3, b: 1, dyn: 'decresc', art: 'detache', f: '3'},
-      {midi: 81, dur: 1, m: 3, b: 2, dyn: 'mf', art: 'detache', f: '3'},
-      {midi: 79, dur: 1, m: 3, b: 3, dyn: 'mf', art: 'detache', f: '2'},
-      {midi: 78, dur: 1, m: 3, b: 4, dyn: 'p', art: 'detache', f: '1'},
-      {midi: 76, dur: 4, m: 4, b: 1, dyn: 'p', art: 'legato', f: '0', vib: true},
+      {midi: 75, dur: 1, m: 2, b: 1, dyn: 'f', art: 'detache', f: '1', pos: '3ème', shift: true},
+      {midi: 76, dur: 1, m: 2, b: 2, dyn: 'f', art: 'detache', f: '2'},
+      {midi: 79, dur: 1, m: 2, b: 3, dyn: 'f', art: 'legato', f: '4', slurStart: true},
+      {midi: 83, dur: 1, m: 2, b: 4, dyn: 'f', art: 'legato', f: '2', slurEnd: true},
+      {midi: 82, dur: 1, m: 3, b: 1, dyn: 'decresc', art: 'detache', f: '1'},
+      {midi: 81, dur: 1, m: 3, b: 2, dyn: 'mf', art: 'detache', f: '1'},
+      {midi: 79, dur: 1, m: 3, b: 3, dyn: 'mf', art: 'detache', f: '4'},
+      {midi: 78, dur: 1, m: 3, b: 4, dyn: 'p', art: 'detache', f: '3'},
+      {midi: 76, dur: 4, m: 4, b: 1, dyn: 'p', art: 'legato', f: '2', vib: true},
     ]),
   },
 
@@ -409,11 +390,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-demanche-0',
     title: 'Glissando libre & relâchement du pouce',
-    composer: 'Parcours Démanché · Étape 1',
+    composer: 'Parcours technique',
     pillar: 'demanche',
     level: 'debutant',
-    stage: 1,
-    stageLabel: 'Découverte',
     techniqueFocus: 'Mouvement d’ensemble bras–main–pouce sur corde de La',
     keyCheckpoints: [
       'Décoller légèrement la pression du doigt pendant le glissement',
@@ -441,11 +420,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-demanche-1',
     title: 'Démanché 1ère ↔ 3ème avec note guide',
-    composer: 'Parcours Démanché · Étape 2',
+    composer: 'Parcours technique',
     pillar: 'demanche',
     level: 'debutant',
-    stage: 2,
-    stageLabel: 'Fondations',
     techniqueFocus: 'Aller-retour 1ère ↔ 3ème position en rythme',
     keyCheckpoints: [
       'Glisser le 1er doigt de Si4 vers Ré5 sans serrer le manche',
@@ -473,15 +450,13 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-demanche-1b',
     title: 'Démanché de substitution (1er → 3ème doigt)',
-    composer: 'Parcours Démanché · Étape 3',
+    composer: 'Parcours technique',
     pillar: 'demanche',
     level: 'intermediaire',
-    stage: 3,
-    stageLabel: 'Consolidation',
     techniqueFocus: 'Changement de doigt pendant le démanché (méthode classique)',
     keyCheckpoints: [
       'Glisser sur le doigt de départ (1er doigt) jusqu’à la position d’arrivée',
-      'Abaisser le 3ème doigt (Fa#5) uniquement une fois la 3ème position atteinte',
+      'Poser le 3ème doigt (Si4, puis Fa#5) seulement une fois la 3ème position atteinte',
       'Garder l’archet fluide sans à-coup pendant la substitution',
     ],
     keySignature: 'Sol majeur',
@@ -490,17 +465,16 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
     targetBpm: 70,
     droneMidi: 62, // Ré4
     pedagogicalGoal:
-      'Réussir le démanché avec changement de doigt (1er en 1ère → 3ème en 3ème position) avec une justesse immédiate.',
+      'Réussir le démanché avec changement de doigt (1er doigt en 1ère position → 3ème doigt en 3ème position) avec une justesse immédiate.',
     source: 'technique',
     notes: makeNotes('td1b', [
       {midi: 62, dur: 1, m: 1, b: 1, dyn: 'mf', art: 'detache', f: '0', pos: '1ère'},
-      {midi: 64, dur: 1, m: 1, b: 2, dyn: 'mf', art: 'detache', f: '1'},
-      {midi: 67, dur: 2, m: 1, b: 3, dyn: 'mf', art: 'legato', f: '1', pos: '3ème', shift: true, slurStart: true},
-      {midi: 71, dur: 2, m: 2, b: 1, dyn: 'f', art: 'legato', f: '3', slurEnd: true},
-      {midi: 69, dur: 2, m: 2, b: 3, dyn: 'mf', art: 'detache', f: '2'},
-      {midi: 71, dur: 1, m: 3, b: 1, dyn: 'mf', art: 'detache', f: '1', pos: '1ère', shift: true},
-      {midi: 74, dur: 1, m: 3, b: 2, dyn: 'cresc', art: 'legato', f: '1', pos: '3ème', shift: true, slurStart: true},
-      {midi: 78, dur: 2, m: 3, b: 3, dyn: 'f', art: 'legato', f: '3', slurEnd: true},
+      {midi: 64, dur: 1, m: 1, b: 2, dyn: 'mf', art: 'legato', f: '1', slurStart: true},
+      {midi: 71, dur: 2, m: 1, b: 3, dyn: 'mf', art: 'legato', f: '3', pos: '3ème', shift: true, slurEnd: true},
+      {midi: 69, dur: 2, m: 2, b: 1, dyn: 'mf', art: 'detache', f: '2'},
+      {midi: 67, dur: 2, m: 2, b: 3, dyn: 'mf', art: 'detache', f: '1'},
+      {midi: 71, dur: 2, m: 3, b: 1, dyn: 'cresc', art: 'legato', f: '1', pos: '1ère', shift: true, slurStart: true},
+      {midi: 78, dur: 2, m: 3, b: 3, dyn: 'f', art: 'legato', f: '3', pos: '3ème', shift: true, slurEnd: true},
       {midi: 74, dur: 2, m: 4, b: 1, dyn: 'decresc', art: 'detache', f: '1'},
       {midi: 71, dur: 2, m: 4, b: 3, dyn: 'p', art: 'detache', f: '1', pos: '1ère', shift: true},
     ]),
@@ -508,11 +482,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-demanche-2',
     title: 'Navettes 1ère ↔ 2ème ↔ 4ème position',
-    composer: 'Parcours Démanché · Étape 4',
+    composer: 'Parcours technique',
     pillar: 'demanche',
     level: 'intermediaire',
-    stage: 4,
-    stageLabel: 'Intermédiaire',
     techniqueFocus: 'Positions paires (2ème et 4ème) sur corde de Ré',
     keyCheckpoints: [
       'Adapter les écarts légèrement plus resserrés dès la 2ème et 4ème position',
@@ -542,11 +514,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-demanche-3',
     title: 'Grand saut silencieux 1ère → 5ème position',
-    composer: 'Parcours Démanché · Étape 5',
+    composer: 'Parcours technique',
     pillar: 'demanche',
     level: 'avance',
-    stage: 5,
-    stageLabel: 'Perfectionnement',
     techniqueFocus: 'Pivot du coude gauche & allègement d’archet en 5ème',
     keyCheckpoints: [
       'Passer le coude gauche sous la caisse du violon pour atteindre la 5ème position',
@@ -559,15 +529,15 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
     targetBpm: 76,
     droneMidi: 76, // Mi5
     pedagogicalGoal:
-      'Alléger la pression de l’archet pendant le déplacement rapide de la 1ère à la 5ème position sur corde de Mi.',
+      'Alléger la pression de l’archet pendant le grand déplacement du 1er doigt, de Fa#5 (1ère position) à Do#6 (5ème position) sur la corde de Mi.',
     source: 'technique',
     notes: makeNotes('td3', [
       {midi: 76, dur: 1, m: 1, b: 1, dyn: 'mf', art: 'detache', f: '0', pos: '1ère'},
       {midi: 78, dur: 1, m: 1, b: 2, dyn: 'mf', art: 'detache', f: '1'},
-      {midi: 83, dur: 2, m: 1, b: 3, dyn: 'f', art: 'detache', f: '1', pos: '5ème', shift: true},
-      {midi: 85, dur: 2, m: 2, b: 1, dyn: 'f', art: 'legato', f: '2', slurStart: true},
-      {midi: 86, dur: 2, m: 2, b: 3, dyn: 'f', art: 'legato', f: '3', slurEnd: true},
-      {midi: 83, dur: 2, m: 3, b: 1, dyn: 'mf', art: 'detache', f: '1'},
+      {midi: 85, dur: 2, m: 1, b: 3, dyn: 'f', art: 'detache', f: '1', pos: '5ème', shift: true},
+      {midi: 86, dur: 2, m: 2, b: 1, dyn: 'f', art: 'legato', f: '2', slurStart: true},
+      {midi: 88, dur: 2, m: 2, b: 3, dyn: 'f', art: 'legato', f: '3', slurEnd: true},
+      {midi: 85, dur: 2, m: 3, b: 1, dyn: 'mf', art: 'detache', f: '1'},
       {midi: 78, dur: 2, m: 3, b: 3, dyn: 'p', art: 'detache', f: '1', pos: '1ère', shift: true},
       {midi: 76, dur: 4, m: 4, b: 1, dyn: 'p', art: 'detache', f: '0'},
     ]),
@@ -575,14 +545,12 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-demanche-4',
     title: 'Arpège virtuose 1ère → 3ème → 5ème → 7ème',
-    composer: 'Parcours Démanché · Étape 6',
+    composer: 'Parcours technique',
     pillar: 'demanche',
     level: 'avance',
-    stage: 6,
-    stageLabel: 'Avancé',
     techniqueFocus: 'Démanchés enchaînés jusqu’à l’extrême aigu (Mi6)',
     keyCheckpoints: [
-      'Mesurer des écarts de plus en plus serrés de la 5ème à la 7ème position',
+      'Glisser sur le 1er doigt de La5 (3ème) à Do#6 (5ème) puis Mi6 (7ème), en raccourcissant chaque glissé',
       'Garder le pouce bas sous le talon du manche pour libérer la main',
       'Enchaîner montée et descente sans rupture de tempo ni de son',
     ],
@@ -597,15 +565,15 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
     notes: makeNotes('td4', [
       {midi: 69, dur: 1, m: 1, b: 1, dyn: 'mf', art: 'legato', f: '0', pos: '1ère', slurStart: true},
       {midi: 73, dur: 1, m: 1, b: 2, dyn: 'mf', art: 'legato', f: '2'},
-      {midi: 76, dur: 1, m: 1, b: 3, dyn: 'cresc', art: 'legato', f: '1', pos: '3ème', shift: true},
-      {midi: 81, dur: 1, m: 1, b: 4, dyn: 'cresc', art: 'legato', f: '3', slurEnd: true},
-      {midi: 85, dur: 2, m: 2, b: 1, dyn: 'f', art: 'legato', f: '2', pos: '5ème', shift: true, slurStart: true},
-      {midi: 88, dur: 2, m: 2, b: 3, dyn: 'f', art: 'legato', f: '3', pos: '7ème', shift: true, vib: true, slurEnd: true},
-      {midi: 85, dur: 1, m: 3, b: 1, dyn: 'f', art: 'detache', f: '2', pos: '5ème', shift: true},
-      {midi: 81, dur: 1, m: 3, b: 2, dyn: 'mf', art: 'detache', f: '3', pos: '3ème', shift: true},
-      {midi: 76, dur: 1, m: 3, b: 3, dyn: 'mf', art: 'detache', f: '1'},
+      {midi: 76, dur: 1, m: 1, b: 3, dyn: 'cresc', art: 'legato', f: '2', pos: '3ème', shift: true},
+      {midi: 81, dur: 1, m: 1, b: 4, dyn: 'cresc', art: 'legato', f: '1', slurEnd: true},
+      {midi: 85, dur: 2, m: 2, b: 1, dyn: 'f', art: 'legato', f: '1', pos: '5ème', shift: true, slurStart: true},
+      {midi: 88, dur: 2, m: 2, b: 3, dyn: 'f', art: 'legato', f: '1', pos: '7ème', shift: true, vib: true, slurEnd: true},
+      {midi: 85, dur: 1, m: 3, b: 1, dyn: 'f', art: 'detache', f: '1', pos: '5ème', shift: true},
+      {midi: 81, dur: 1, m: 3, b: 2, dyn: 'mf', art: 'detache', f: '1', pos: '3ème', shift: true},
+      {midi: 76, dur: 1, m: 3, b: 3, dyn: 'mf', art: 'detache', f: '2'},
       {midi: 73, dur: 1, m: 3, b: 4, dyn: 'p', art: 'detache', f: '2', pos: '1ère', shift: true},
-      {midi: 69, dur: 4, m: 4, b: 1, dyn: 'p', art: 'legato', f: '0', vib: false},
+      {midi: 69, dur: 4, m: 4, b: 1, dyn: 'p', art: 'legato', f: '0'},
     ]),
   },
 
@@ -614,15 +582,13 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   // =========================================================================
   {
     id: 'tech-vibrato-0',
-    title: 'Bascule lente de la phalange (Découverte)',
-    composer: 'Parcours Vibrato · Étape 1',
+    title: 'Bascule lente de la phalange',
+    composer: 'Parcours technique',
     pillar: 'vibrato',
     level: 'debutant',
-    stage: 1,
-    stageLabel: 'Découverte',
     techniqueFocus: 'Souplesse de la dernière phalange & roulement en arrière',
     keyCheckpoints: [
-      'Poser le 2ème puis le 3ème doigt en 3ème position (poignet appuyé contre l’éclisse)',
+      'Poser le 2ème puis le 3ème doigt en 1ère position, le poignet souple et droit',
       'Rouler la pulpe vers le sillet puis revenir exactement sur la note juste',
       'Garder l’archet long et régulier, totalement indépendant de la main gauche',
     ],
@@ -644,11 +610,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-vibrato-1',
     title: 'Impulsions lentes de vibrato (poignet souple)',
-    composer: 'Parcours Vibrato · Étape 2',
+    composer: 'Parcours technique',
     pillar: 'vibrato',
     level: 'debutant',
-    stage: 2,
-    stageLabel: 'Fondations',
     techniqueFocus: 'Régularité rythmique (2 impulsions / temps)',
     keyCheckpoints: [
       'Compter 2 balancements réguliers par temps de métronome',
@@ -674,11 +638,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-vibrato-1b',
     title: 'Égalité des 4 doigts & accélération progressive',
-    composer: 'Parcours Vibrato · Étape 3',
+    composer: 'Parcours technique',
     pillar: 'vibrato',
     level: 'intermediaire',
-    stage: 3,
-    stageLabel: 'Consolidation',
     techniqueFocus: 'Vibrato du 4ème doigt & passage 2 → 4 impulsions',
     keyCheckpoints: [
       'Soutenir le 4ème doigt (Mi5) en rapprochant le 3ème doigt à côté de lui',
@@ -706,11 +668,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-vibrato-2',
     title: 'Vibrato continu sur liaisons chantantes',
-    composer: 'Parcours Vibrato · Étape 4',
+    composer: 'Parcours technique',
     pillar: 'vibrato',
     level: 'intermediaire',
-    stage: 4,
-    stageLabel: 'Intermédiaire',
     techniqueFocus: 'Continuité du vibrato lors des changements de doigts',
     keyCheckpoints: [
       'Ne pas figer la main gauche une fraction de seconde avant le doigt suivant',
@@ -738,11 +698,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-vibrato-3',
     title: 'Amplitude expressive (senza vibrato → espressivo)',
-    composer: 'Parcours Vibrato · Étape 5',
+    composer: 'Parcours technique',
     pillar: 'vibrato',
     level: 'avance',
-    stage: 5,
-    stageLabel: 'Perfectionnement',
     techniqueFocus: 'Dosage de la largeur et de la vitesse selon la nuance',
     keyCheckpoints: [
       'Commencer mesure 1 en son pur sans vibrato (senza vibrato)',
@@ -769,15 +727,13 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-vibrato-4',
     title: 'Cantabile lyrique en 3ème & 5ème position',
-    composer: 'Parcours Vibrato · Étape 6',
+    composer: 'Parcours technique',
     pillar: 'vibrato',
     level: 'avance',
-    stage: 6,
-    stageLabel: 'Avancé',
     techniqueFocus: 'Vibrato serré dans l’aigu & démanchés vibrés',
     keyCheckpoints: [
       'Réduire légèrement l’amplitude en 5ème position pour ne pas fausser la hauteur',
-      'Conserver un vibrato intense et serré sur le sommet Si5 forte',
+      'Conserver un vibrato intense et serré sur le La5 forte et le Si5 (corde de La, 5ème position)',
       'Enchaîner le démanché descendant sans couper la vibration sonore',
     ],
     keySignature: 'Mi mineur',
@@ -789,13 +745,13 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
       'Sculpter une phrase cantabile dans l’aigu en adaptant finesse et rapidité du vibrato aux positions hautes.',
     source: 'technique',
     notes: makeNotes('tv4', [
-      {midi: 76, dur: 2, m: 1, b: 1, dyn: 'p', art: 'legato', f: '1', pos: '3ème', vib: true, slurStart: true},
-      {midi: 79, dur: 2, m: 1, b: 3, dyn: 'cresc', art: 'legato', f: '3', vib: true, slurEnd: true},
-      {midi: 83, dur: 3, m: 2, b: 1, dyn: 'f', art: 'legato', f: '1', pos: '5ème', shift: true, vib: true, slurStart: true},
-      {midi: 81, dur: 1, m: 2, b: 4, dyn: 'f', art: 'legato', f: '3', pos: '3ème', shift: true, vib: true, slurEnd: true},
+      {midi: 76, dur: 2, m: 1, b: 1, dyn: 'p', art: 'legato', f: '2', pos: '3ème', vib: true, slurStart: true},
+      {midi: 78, dur: 2, m: 1, b: 3, dyn: 'cresc', art: 'legato', f: '3', vib: true, slurEnd: true},
+      {midi: 81, dur: 3, m: 2, b: 1, dyn: 'f', art: 'legato', f: '3', pos: '5ème', shift: true, vib: true, slurStart: true},
+      {midi: 83, dur: 1, m: 2, b: 4, dyn: 'f', art: 'legato', f: '4', vib: true, slurEnd: true},
       {midi: 79, dur: 2, m: 3, b: 1, dyn: 'decresc', art: 'legato', f: '2', vib: true, slurStart: true},
       {midi: 78, dur: 2, m: 3, b: 3, dyn: 'p', art: 'legato', f: '1', vib: true, slurEnd: true},
-      {midi: 76, dur: 4, m: 4, b: 1, dyn: 'p', art: 'legato', f: '1', vib: true},
+      {midi: 76, dur: 4, m: 4, b: 1, dyn: 'p', art: 'legato', f: '2', pos: '3ème', shift: true, vib: true},
     ]),
   },
 
@@ -805,11 +761,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-archet-0',
     title: 'Cordes à vide : archet droit talon → pointe',
-    composer: 'Parcours Archet & Nuances · Étape 1',
+    composer: 'Parcours technique',
     pillar: 'archet_dynamiques',
     level: 'debutant',
-    stage: 1,
-    stageLabel: 'Découverte',
     techniqueFocus: 'Trajectoire parallèle au chevalet & vitesse uniforme',
     keyCheckpoints: [
       'Tirer et pousser tout l’archet à vitesse constante sans accélérer au milieu',
@@ -837,11 +791,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-archet-1',
     title: 'Détaché régulier & contraste piano / forte',
-    composer: 'Parcours Archet & Nuances · Étape 2',
+    composer: 'Parcours technique',
     pillar: 'archet_dynamiques',
     level: 'debutant',
-    stage: 2,
-    stageLabel: 'Fondations',
     techniqueFocus: 'Contrôle du poids d’archet & point de contact',
     keyCheckpoints: [
       'Jouer piano près de la touche avec un bras droit suspendu et léger',
@@ -873,11 +825,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-archet-1b',
     title: 'Legato chantant & changements de cordes liés',
-    composer: 'Parcours Archet & Nuances · Étape 3',
+    composer: 'Parcours technique',
     pillar: 'archet_dynamiques',
     level: 'intermediaire',
-    stage: 3,
-    stageLabel: 'Consolidation',
     techniqueFocus: 'Liaisons par 2 et par 4 & distribution d’archet',
     keyCheckpoints: [
       'Répartir équitablement la longueur d’archet entre les 4 notes liées',
@@ -911,11 +861,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-archet-2',
     title: 'Martelé, Staccato & Crescendo mesuré',
-    composer: 'Parcours Archet & Nuances · Étape 4',
+    composer: 'Parcours technique',
     pillar: 'archet_dynamiques',
     level: 'intermediaire',
-    stage: 4,
-    stageLabel: 'Intermédiaire',
     techniqueFocus: 'Mordant d’attaque, arrêts nets & relâchement immédiat',
     keyCheckpoints: [
       'Mordre la corde avant de lancer l’archet en martelé puis relâcher aussitôt',
@@ -947,11 +895,9 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   {
     id: 'tech-archet-3',
     title: 'Spiccato léger & dynamique rebondie',
-    composer: 'Parcours Archet & Nuances · Étape 5',
+    composer: 'Parcours technique',
     pillar: 'archet_dynamiques',
     level: 'avance',
-    stage: 5,
-    stageLabel: 'Perfectionnement',
     techniqueFocus: 'Rebond naturel au point d’équilibre & souplesse digitale',
     keyCheckpoints: [
       'Trouver la zone de rebond naturel (tiers inférieur de l’archet)',
@@ -986,17 +932,15 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
   },
   {
     id: 'tech-archet-4',
-    title: 'Sautillé, Bariolage & Contrastes de concert',
-    composer: 'Parcours Archet & Nuances · Étape 6',
+    title: 'Rebond sur deux cordes, bariolage & contrastes',
+    composer: 'Parcours technique',
     pillar: 'archet_dynamiques',
     level: 'avance',
-    stage: 6,
-    stageLabel: 'Avancé',
     techniqueFocus: 'Changements de cordes rebondis, subito piano & martelé',
     keyCheckpoints: [
       'Maintenir le poignet droit souple sur les allers-retours rapides La–Mi',
       'Réussir le subito piano net à la mesure 3 sans perdre la pulsation',
-      'Conclure par une attaque martelée brillante et centrée',
+      'Garder les attaques martelées de la mesure 2 brillantes puis finir sur un son plein et tenu',
     ],
     keySignature: 'Ré mineur',
     sharpsOrFlats: -1,
@@ -1025,7 +969,7 @@ export const TECHNICAL_EXERCISES: ScorePiece[] = [
       {midi: 77, dur: 0.5, m: 3, b: 2, dyn: 'cresc', art: 'spiccato', f: '1'},
       {midi: 79, dur: 0.5, m: 3, b: 2.5, dyn: 'cresc', art: 'spiccato', f: '2'},
       {midi: 81, dur: 2, m: 3, b: 3, dyn: 'f', art: 'legato', f: '3', vib: true},
-      {midi: 74, dur: 4, m: 4, b: 1, dyn: 'f', art: 'martele', f: '3'},
+      {midi: 74, dur: 4, m: 4, b: 1, dyn: 'f', art: 'detache', f: '3'},
     ]),
   },
 ];

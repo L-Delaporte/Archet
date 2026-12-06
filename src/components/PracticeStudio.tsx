@@ -22,12 +22,10 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import {
-  LEVEL_LABELS,
-  PEDAGOGICAL_PROFILES,
-  PILLAR_META,
-  TECHNICAL_EXERCISES,
-} from '../data/curriculum';
+import {PEDAGOGICAL_PROFILES, PILLAR_META} from '../data/curriculum';
+import {PATH_LEVELS, TECHNICAL_EXERCISES} from '../data/techniquePath';
+import {checkExerciseRequirements, tempoToValidate} from '../services/techniqueProgress';
+import {GlossaryText} from './GlossaryText';
 import {
   computeTargetCentsError,
   type LiveAudioFrame,
@@ -109,6 +107,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const [lastMetrics, setLastMetrics] = useState<NotePerformanceMetric[]>([]);
   const [evaluation, setEvaluation] = useState<TeacherEvaluation | null>(null);
   const profileCheck = evaluation ? checkPhraseAgainstProfile(evaluation, profile) : null;
+  // Résultat de la dernière prise au regard de l'exercice (tempo, prise entière, critères propres)
+  const simulatedTakeRef = useRef(false);
+  const [exerciseResult, setExerciseResult] = useState<{validates: boolean; missing: string[]} | null>(
+    null,
+  );
 
   // Student's own recorded phrase take for side-by-side ear comparison
   const [takeAudioUrl, setTakeAudioUrl] = useState<string | null>(null);
@@ -160,21 +163,19 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     [piece.notes],
   );
 
-  // Adjacent exercises in the same technical pillar progression (Découverte -> Avancé)
+  // Exercices voisins dans le parcours technique (ordre des niveaux)
   const pillarProgression = useMemo(() => {
     if (piece.source !== 'technique') {
       return {prev: null as ScorePiece | null, next: null as ScorePiece | null, total: 0};
     }
-    const list = TECHNICAL_EXERCISES.filter((e) => e.pillar === piece.pillar).sort(
-      (a, b) => (a.stage ?? 0) - (b.stage ?? 0),
-    );
+    const list = TECHNICAL_EXERCISES;
     const idx = list.findIndex((e) => e.id === piece.id);
     return {
       prev: idx > 0 ? list[idx - 1] : null,
       next: idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null,
       total: list.length,
     };
-  }, [piece.id, piece.pillar, piece.source]);
+  }, [piece.id, piece.source]);
 
   useEffect(() => {
     setBpm(
@@ -186,6 +187,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     setConsecutiveLoopPasses(0);
     setLoopReadyToChain(false);
     setEvaluation(null);
+    setExerciseResult(null);
     setLastMetrics([]);
     setPhase('idle');
     setWaitHintText(null);
@@ -545,6 +547,21 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     setPhase('results');
 
     const passed = checkPhraseAgainstProfile(teacherEval, profile).passed;
+    const exerciseCheck = checkExerciseRequirements({
+      piece,
+      phrasePassed: passed,
+      evaluation: teacherEval,
+      noteMetrics: telemetry.noteMetrics,
+      playedBpm: telemetry.playedBpm,
+      playMode: telemetry.playMode ?? playMode,
+      isLoop: telemetry.isLoopAttempt,
+    });
+    // Un essai sans micro sert à découvrir le bilan : il ne valide jamais l'exercice.
+    if (simulatedTakeRef.current) {
+      exerciseCheck.validates = false;
+      exerciseCheck.missing = ['jouez l’exercice au micro : un essai sans micro ne compte pas'];
+    }
+    setExerciseResult(exerciseCheck);
     if (loopMeasure !== null) {
       if (passed) {
         setConsecutiveLoopPasses((prev) => {
@@ -587,7 +604,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       intonationPct: teacherEval.intonation.normalized,
       dynamicsPct: teacherEval.dynamics.normalized,
       articulationPct: teacherEval.articulation.normalized,
-      passed,
+      // Seule une prise qui remplit toutes les conditions de l'exercice le valide.
+      passed: exerciseCheck.validates,
       durationSec,
       weakNotes,
     });
@@ -946,7 +964,12 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     });
 
     const telemetry = buildTelemetryEnvelope(noteMetrics);
-    await submitTelemetryToTeacher(telemetry);
+    simulatedTakeRef.current = true;
+    try {
+      await submitTelemetryToTeacher(telemetry);
+    } finally {
+      simulatedTakeRef.current = false;
+    }
   };
 
   const handleActivateSmartLoop = (measureNum: number) => {
@@ -1178,12 +1201,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           </h1>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#57534E]">
             <span>{PILLAR_META[piece.pillar].label}</span>
-            {piece.stage && pillarProgression.total > 0 && (
+            {piece.pathLevel !== undefined && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-semibold text-[#9A3412]">
-                  Étape {piece.stage}/{pillarProgression.total} (
-                  {piece.stageLabel ?? LEVEL_LABELS[piece.level]})
+                  Niveau {piece.pathLevel} · {PATH_LEVELS[piece.pathLevel]?.title}
                 </span>
               </>
             )}
@@ -1209,7 +1231,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap sm:flex-initial"
               >
                 <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-[#57534E]" />
-                Étape {pillarProgression.prev.stage}
+                Précédent
               </button>
             )}
             {pillarProgression.next && (
@@ -1218,7 +1240,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 onClick={() => onSelectPiece(pillarProgression.next!)}
                 className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap sm:flex-initial"
               >
-                Étape {pillarProgression.next.stage}
+                Suivant
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#9A3412]" />
               </button>
             )}
@@ -1235,8 +1257,28 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   Objectif pédagogique{piece.techniqueFocus ? ` · ${piece.techniqueFocus}` : ''}
                 </div>
                 <p className="mt-1 text-sm leading-relaxed text-[#1C1917]">
-                  {piece.pedagogicalGoal}
+                  <GlossaryText text={piece.pedagogicalGoal} />
                 </p>
+                {piece.steps && piece.steps.length > 0 && (
+                  <details className="mt-2.5 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2.5">
+                    <summary className="cursor-pointer text-xs font-semibold text-[#1C1917]">
+                      Comment faire, pas à pas
+                    </summary>
+                    <ol className="mt-2 list-decimal space-y-1 pl-4 text-xs leading-relaxed text-[#1C1917]">
+                      {piece.steps.map((step, idx) => (
+                        <li key={idx}>
+                          <GlossaryText text={step} />
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                )}
+                {piece.source === 'technique' && (
+                  <p className="mt-2 text-[11px] text-[#57534E]">
+                    Pour valider : jouer l’exercice en entier, au tempo {tempoToValidate(piece)} au moins
+                    {piece.checks && piece.checks.length > 0 ? ', en soignant ce qu’il travaille' : ''}.
+                  </p>
+                )}
                 {piece.keyCheckpoints && piece.keyCheckpoints.length > 0 && (
                   <ul className="mt-2.5 grid grid-cols-1 gap-1 text-xs text-[#57534E] sm:grid-cols-3 sm:gap-3">
                     {piece.keyCheckpoints.map((cp, idx) => (
@@ -1455,10 +1497,17 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                           valider au niveau {profile.shortLabel}
                         </span>
                       </>
+                    ) : exerciseResult && !exerciseResult.validates && exerciseResult.missing.length > 0 ? (
+                      <>
+                        <CheckCircle2 className="h-4 w-4 text-[#B45309]" />
+                        <span className="text-[#B45309]">Phrase réussie · encore un effort pour valider l’étape</span>
+                      </>
                     ) : (
                       <>
                         <CheckCircle2 className="h-4 w-4 text-[#15803D]" />
-                        <span className="text-[#15803D]">Phrase validée</span>
+                        <span className="text-[#15803D]">
+                          {piece.source === 'technique' ? 'Étape validée' : 'Phrase validée'}
+                        </span>
                       </>
                     )}
                     <span aria-hidden="true" className="text-[#57534E]">
@@ -1485,6 +1534,18 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   <p className="mt-1.5 text-sm leading-relaxed text-[#1C1917]">
                     {evaluation.teacherFeedback}
                   </p>
+                  {!evaluation.shouldLoopMeasure.decision &&
+                    exerciseResult &&
+                    exerciseResult.missing.length > 0 && (
+                      <div className="mt-3 rounded-xl border border-[#B45309]/30 bg-[#B45309]/5 px-3.5 py-2.5 text-xs text-[#1C1917]">
+                        <div className="font-semibold text-[#B45309]">Pour valider cette étape :</div>
+                        <ul className="mt-1 space-y-0.5">
+                          {exerciseResult.missing.map((m) => (
+                            <li key={m}>• {m.charAt(0).toUpperCase() + m.slice(1)}.</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                 </div>
 
                 {evaluation.shouldLoopMeasure.decision ? (
@@ -1496,14 +1557,14 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     <Repeat className="h-4 w-4 shrink-0" />
                     Boucle lente M.{evaluation.weakestMeasure}
                   </button>
-                ) : onSelectPiece && pillarProgression.next ? (
+                ) : onSelectPiece && pillarProgression.next && (exerciseResult?.validates ?? false) ? (
                   <button
                     type="button"
                     onClick={() => onSelectPiece(pillarProgression.next!)}
                     className="inline-flex min-h-[44px] w-full max-w-full items-center justify-center gap-2 rounded-xl bg-[#15803D] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#166534] shrink-0 sm:w-auto"
                   >
                     <span className="truncate">
-                      Étape {pillarProgression.next.stage} · {pillarProgression.next.stageLabel}
+                      Exercice suivant · {pillarProgression.next.title}
                     </span>
                     <ArrowRight className="h-4 w-4 shrink-0" />
                   </button>

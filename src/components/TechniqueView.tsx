@@ -1,265 +1,264 @@
-import React, {useMemo, useState} from 'react';
-import {ArrowRight, CheckCircle2, Circle, Play} from 'lucide-react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
-  LEVEL_LABELS,
-  PILLAR_META,
-  TECHNICAL_EXERCISES,
-} from '../data/curriculum';
-import type {ScorePiece, SkillLevel, SkillPillar, WorkPoint} from '../types';
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  Circle,
+  Flag,
+  Play,
+  RotateCcw,
+  Star,
+} from 'lucide-react';
+import {PILLAR_META} from '../data/curriculum';
+import {CHECK_LABELS, PATH_LEVELS, TECHNICAL_EXERCISES} from '../data/techniquePath';
+import {
+  MASTERY_DAYS,
+  currentLevel,
+  exerciseState,
+  levelProgress,
+  nextPathExercise,
+  passDaysById,
+  reviewCandidates,
+  tempoToValidate,
+  validatedIds,
+  type ExerciseState,
+  type LevelStatus,
+} from '../services/techniqueProgress';
+import type {ScorePiece, SkillPillar, WorkPoint} from '../types';
+import {GlossaryList, GlossaryText} from './GlossaryText';
+import {Modal} from './Modal';
 
 interface TechniqueViewProps {
   completedExercises: string[];
   activeWorkPoints: WorkPoint[];
   onStartPiece: (piece: ScorePiece) => void;
+  startLevel: number;
+  /** Vrai quand l'élève a déjà choisi son point de départ. */
+  startLevelChosen: boolean;
+  onSetStartLevel: (level: number) => void;
+  /** Valide un exercice qu'on coche soi-même (tenue, doubles cordes…). */
+  onSelfValidate: (exerciseId: string) => void;
+  /** Exercice à ouvrir directement (depuis l'Accueil ou les cours). */
+  focusExerciseId?: string | null;
+  onFocusHandled?: () => void;
 }
 
-const TECHNICAL_PILLARS: SkillPillar[] = [
-  'justesse',
-  'demanche',
-  'vibrato',
-  'archet_dynamiques',
-];
+const TECHNICAL_PILLARS: SkillPillar[] = ['justesse', 'demanche', 'vibrato', 'archet_dynamiques'];
 
-const LEVEL_FILTERS: Array<{id: 'all' | SkillLevel; label: string}> = [
-  {id: 'all', label: 'Toutes les étapes'},
-  {id: 'debutant', label: 'Découverte & Fondations'},
-  {id: 'intermediaire', label: 'Consolidation & Intermédiaire'},
-  {id: 'avance', label: 'Perfectionnement & Avancé'},
-];
+const LEVEL_STATUS_LABEL: Record<LevelStatus, string> = {
+  passe: 'Déjà acquis',
+  termine: 'Terminé',
+  en_cours: 'En cours',
+  a_venir: 'À venir',
+};
+
+const StateIcon: React.FC<{state: ExerciseState; isNext: boolean}> = ({state, isNext}) => {
+  if (state === 'maitrise') return <Star className="h-4 w-4 shrink-0 fill-[#15803D] text-[#15803D]" />;
+  if (state === 'valide') return <CheckCircle2 className="h-4 w-4 shrink-0 text-[#15803D]" />;
+  return <Circle className={`h-4 w-4 shrink-0 ${isNext ? 'text-[#9A3412]' : 'text-[#78716C]/60'}`} />;
+};
 
 export const TechniqueView: React.FC<TechniqueViewProps> = ({
   completedExercises,
   activeWorkPoints,
   onStartPiece,
+  startLevel,
+  startLevelChosen,
+  onSetStartLevel,
+  onSelfValidate,
+  focusExerciseId,
+  onFocusHandled,
 }) => {
-  const [selectedPillar, setSelectedPillar] = useState<SkillPillar>('justesse');
-  const [levelFilter, setLevelFilter] = useState<'all' | SkillLevel>('all');
+  const validated = useMemo(() => validatedIds(completedExercises), [completedExercises]);
+  const passDays = useMemo(() => passDaysById(completedExercises), [completedExercises]);
+  const levels = useMemo(
+    () => levelProgress(completedExercises, startLevel),
+    [completedExercises, startLevel],
+  );
+  const curLevel = useMemo(
+    () => currentLevel(completedExercises, startLevel),
+    [completedExercises, startLevel],
+  );
+  const nextExercise = useMemo(
+    () => nextPathExercise(completedExercises, startLevel),
+    [completedExercises, startLevel],
+  );
+  const toReview = useMemo(() => reviewCandidates(completedExercises), [completedExercises]);
 
-  const completedSet = useMemo(() => new Set(completedExercises), [completedExercises]);
+  const [openLevels, setOpenLevels] = useState<Set<number>>(() => new Set([curLevel]));
+  const [ficheId, setFicheId] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<'start' | 'lexique' | null>(null);
+  const [checked, setChecked] = useState<Set<number>>(new Set());
 
-  const allPillarExercises = useMemo(() => {
-    return TECHNICAL_EXERCISES.filter((ex) => ex.pillar === selectedPillar).sort(
-      (a, b) => (a.stage ?? 0) - (b.stage ?? 0),
-    );
-  }, [selectedPillar]);
+  useEffect(() => {
+    setOpenLevels((prev) => (prev.has(curLevel) ? prev : new Set([...prev, curLevel])));
+  }, [curLevel]);
 
-  const filteredExercises = useMemo(() => {
-    if (levelFilter === 'all') return allPillarExercises;
-    return allPillarExercises.filter((ex) => ex.level === levelFilter);
-  }, [allPillarExercises, levelFilter]);
+  useEffect(() => {
+    if (focusExerciseId) {
+      setFicheId(focusExerciseId);
+      onFocusHandled?.();
+    }
+  }, [focusExerciseId, onFocusHandled]);
 
-  const nextRecommendedInPillar = useMemo(() => {
-    return (
-      allPillarExercises.find((ex) => !completedSet.has(ex.id)) ??
-      allPillarExercises[allPillarExercises.length - 1]
-    );
-  }, [allPillarExercises, completedSet]);
+  useEffect(() => setChecked(new Set()), [ficheId]);
 
-  const pillarDoneCount = useMemo(
-    () => allPillarExercises.filter((ex) => completedSet.has(ex.id)).length,
-    [allPillarExercises, completedSet],
+  const fiche = ficheId ? TECHNICAL_EXERCISES.find((e) => e.id === ficheId) ?? null : null;
+  const totalValidated = TECHNICAL_EXERCISES.filter((e) => validated.has(e.id)).length;
+
+  const openExercise = (ex: ScorePiece) => {
+    if (ex.notes.length === 0) setFicheId(ex.id);
+    else onStartPiece(ex);
+  };
+
+  const pillarStats = TECHNICAL_PILLARS.map((pillar) => {
+    const items = TECHNICAL_EXERCISES.filter((e) => e.pillar === pillar);
+    const done = items.filter((e) => validated.has(e.id)).length;
+    const openPoints = activeWorkPoints.filter(
+      (wp) => wp.pillar === pillar && wp.status !== 'maitrise',
+    ).length;
+    return {pillar, done, total: items.length, openPoints};
+  });
+
+  const workPoints = activeWorkPoints.filter(
+    (wp) => wp.status !== 'maitrise' && TECHNICAL_PILLARS.includes(wp.pillar),
   );
 
-  const pillarPct = Math.round(
-    (pillarDoneCount / Math.max(1, allPillarExercises.length)) * 100,
-  );
-
-  const pillarWorkPoints = useMemo(
-    () =>
-      activeWorkPoints.filter(
-        (wp) => wp.pillar === selectedPillar && wp.status !== 'maitrise',
-      ),
-    [activeWorkPoints, selectedPillar],
-  );
+  const allDone = totalValidated === TECHNICAL_EXERCISES.length;
+  const nextLevelMeta = PATH_LEVELS[nextExercise.pathLevel ?? 0];
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1C1917] sm:text-3xl text-balance">
-          Parcours techniques progressifs
+          Parcours technique
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#57534E]">
-          Quatre piliers complets en 6 étapes, de la découverte gestuelle jusqu’au niveau de
-          concert. Chaque étape évalue la justesse, les nuances et l’archet avec boucle lente
-          automatique sur les passages fragiles.
+          Un seul chemin en {PATH_LEVELS.length} niveaux, du premier son au perfectionnement. Chaque
+          niveau mélange main gauche, archet et oreille. Un exercice est validé quand vous le jouez
+          en entier, au bon tempo, et maîtrisé quand vous le réussissez sur {MASTERY_DAYS} jours
+          différents.
         </p>
       </div>
 
-      {/* 4 Pillar Selector Cards */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {TECHNICAL_PILLARS.map((pillar) => {
-          const meta = PILLAR_META[pillar];
-          const pillarItems = TECHNICAL_EXERCISES.filter((e) => e.pillar === pillar);
-          const doneCount = pillarItems.filter((e) => completedSet.has(e.id)).length;
-          const pct = Math.round((doneCount / Math.max(1, pillarItems.length)) * 100);
-          const active = selectedPillar === pillar;
-          const openPoints = activeWorkPoints.filter(
-            (wp) => wp.pillar === pillar && wp.status !== 'maitrise',
-          ).length;
-
-          return (
-            <button
-              key={pillar}
-              type="button"
-              onClick={() => {
-                setSelectedPillar(pillar);
-                setLevelFilter('all');
-              }}
-              className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition-colors ${
-                active
-                  ? 'border-[#9A3412] bg-[#9A3412] text-white'
-                  : 'border-[#E4DBCD] bg-white text-[#1C1917] hover:bg-[#F2ECE1]/60'
-              }`}
-            >
-              <div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="font-display text-base font-semibold">{meta.shortLabel}</span>
-                  <span
-                    className={`font-mono text-xs tabular-nums ${
-                      active ? 'text-white/85' : 'text-[#57534E]'
-                    }`}
-                  >
-                    {doneCount}/{pillarItems.length}
-                  </span>
-                </div>
-                <p
-                  className={`mt-1.5 text-xs leading-relaxed ${
-                    active ? 'text-white/85' : 'text-[#57534E]'
-                  }`}
-                >
-                  {meta.description}
-                </p>
-              </div>
-
-              <div className="mt-3.5 space-y-2">
-                <div
-                  className={`h-1.5 w-full overflow-hidden rounded-full ${
-                    active ? 'bg-white/25' : 'bg-[#E4DBCD]'
-                  }`}
-                >
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      active ? 'bg-white' : 'bg-[#9A3412]'
-                    }`}
-                    style={{width: `${pct}%`}}
-                  />
-                </div>
-                {openPoints > 0 && (
-                  <div
-                    className={`text-[11px] font-medium ${
-                      active ? 'text-white' : 'text-[#9A3412]'
-                    }`}
-                  >
-                    {openPoints} point{openPoints > 1 ? 's' : ''} issu{openPoints > 1 ? 's' : ''} de
-                    vos cours
-                  </div>
-                )}
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* 6-Stage Progression Pathway Banner for Selected Pillar */}
+      {/* Séance du jour */}
       <section className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-x-2 text-xs text-[#57534E]">
-              <span className="font-semibold text-[#9A3412]">
-                Parcours {PILLAR_META[selectedPillar].label}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
-                {pillarDoneCount}/{allPillarExercises.length} étapes validées ({pillarPct} %)
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>De la découverte au niveau avancé</span>
-            </div>
-            <h2 className="mt-1.5 font-display text-xl font-semibold text-[#1C1917] sm:text-2xl">
-              Feuille de route en 6 étapes
-            </h2>
-          </div>
-
-          {nextRecommendedInPillar && (
+        <div className="text-xs font-semibold text-[#9A3412]">
+          {allDone
+            ? 'Parcours terminé'
+            : `Niveau ${nextExercise.pathLevel} · ${nextLevelMeta?.title ?? ''}`}
+        </div>
+        <h2 className="mt-1 font-display text-xl font-semibold text-[#1C1917]">
+          {allDone ? 'Bravo, tout le parcours est validé' : nextExercise.title}
+        </h2>
+        {!allDone && (
+          <p className="mt-1 text-sm text-[#57534E]">
+            <GlossaryText text={nextExercise.pedagogicalGoal} />
+          </p>
+        )}
+        <div className="mt-4 flex flex-wrap gap-2.5">
+          {!allDone && (
             <button
               type="button"
-              onClick={() => onStartPiece(nextRecommendedInPillar)}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#9A3412] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] whitespace-nowrap shrink-0"
+              onClick={() => openExercise(nextExercise)}
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#9A3412] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12]"
             >
               <Play className="h-4 w-4" />
-              {pillarDoneCount === allPillarExercises.length
-                ? 'Réviser l’étape 6'
-                : `Continuer : Étape ${nextRecommendedInPillar.stage ?? 1}`}
+              {totalValidated === 0 ? 'Commencer le parcours' : 'Continuer mon parcours'}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setFicheId(nextExercise.id)}
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2.5 text-sm font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
+          >
+            Lire la fiche
+          </button>
         </div>
 
-        {/* Interactive 6-Step Milestone Track */}
-        <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          {allPillarExercises.map((ex, i) => {
-            const stageNum = ex.stage ?? i + 1;
-            const isDone = completedSet.has(ex.id);
-            const isNext = nextRecommendedInPillar?.id === ex.id && !isDone;
-            return (
-              <button
-                key={ex.id}
-                type="button"
-                onClick={() => onStartPiece(ex)}
-                className={`flex flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
-                  isDone
-                    ? 'border-[#15803D]/35 bg-[#15803D]/6 hover:bg-[#15803D]/10'
-                    : isNext
-                      ? 'border-[#9A3412] bg-[#9A3412]/8 hover:bg-[#9A3412]/12'
-                      : 'border-[#E4DBCD] bg-[#F9F6F0] hover:bg-[#F2ECE1]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span
-                    className={`font-mono text-[11px] font-semibold tabular-nums ${
-                      isDone
-                        ? 'text-[#15803D]'
-                        : isNext
-                          ? 'text-[#9A3412]'
-                          : 'text-[#57534E]'
-                    }`}
-                  >
-                    0{stageNum}
-                  </span>
-                  {isDone ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-[#15803D]" />
-                  ) : (
-                    <Circle
-                      className={`h-3.5 w-3.5 ${
-                        isNext ? 'text-[#9A3412]' : 'text-[#78716C]/60'
-                      }`}
-                    />
-                  )}
-                </div>
-                <div className="mt-2">
-                  <div className="text-xs font-semibold text-[#1C1917] truncate">
-                    {ex.stageLabel ?? LEVEL_LABELS[ex.level]}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#57534E] line-clamp-2 leading-snug">
-                    {ex.title}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
+        {toReview.length > 0 && (
+          <div className="mt-5 border-t border-[#E4DBCD] pt-4">
+            <div className="text-xs font-semibold text-[#57534E]">
+              À revoir aujourd’hui pour les maîtriser
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {toReview.map((ex) => (
+                <button
+                  key={ex.id}
+                  type="button"
+                  onClick={() => onStartPiece(ex)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-[#9A3412]" />
+                  {ex.title}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+          {!startLevelChosen && totalValidated === 0 && (
+            <span className="text-[#57534E]">Vous jouez déjà du violon ?</span>
+          )}
+          <button
+            type="button"
+            onClick={() => setDialog('start')}
+            className="inline-flex items-center gap-1.5 font-semibold text-[#9A3412] hover:underline"
+          >
+            <Flag className="h-3.5 w-3.5" />
+            {startLevelChosen ? 'Changer mon point de départ' : 'Choisir mon point de départ'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setDialog('lexique')}
+            className="inline-flex items-center gap-1.5 font-semibold text-[#9A3412] hover:underline"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            Lexique des mots du violon
+          </button>
         </div>
       </section>
 
-      {/* Linked Lesson Work Points for active pillar */}
-      {pillarWorkPoints.length > 0 && (
-        <div className="rounded-2xl border border-[#E4DBCD] bg-[#F2ECE1]/70 p-4 sm:p-5">
-          <div className="text-xs font-semibold text-[#9A3412]">
-            À retravailler d’après vos derniers cours · {PILLAR_META[selectedPillar].label}
+      {/* Progression par domaine */}
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {pillarStats.map(({pillar, done, total, openPoints}) => (
+          <div key={pillar} className="rounded-2xl border border-[#E4DBCD] bg-white p-4">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="font-display text-sm font-semibold text-[#1C1917]">
+                {PILLAR_META[pillar].shortLabel}
+              </span>
+              <span className="font-mono text-xs tabular-nums text-[#57534E]">
+                {done}/{total}
+              </span>
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#E4DBCD]">
+              <div
+                className="h-full rounded-full bg-[#9A3412] transition-all"
+                style={{width: `${Math.round((done / Math.max(1, total)) * 100)}%`}}
+              />
+            </div>
+            {openPoints > 0 && (
+              <div className="mt-1.5 text-[11px] font-medium text-[#9A3412]">
+                {openPoints} point{openPoints > 1 ? 's' : ''} de vos cours
+              </div>
+            )}
           </div>
+        ))}
+      </section>
+
+      {/* Points issus des cours */}
+      {workPoints.length > 0 && (
+        <div className="rounded-2xl border border-[#E4DBCD] bg-[#F2ECE1]/70 p-4 sm:p-5">
+          <div className="text-xs font-semibold text-[#9A3412]">À retravailler d’après vos cours</div>
           <div className="mt-3 divide-y divide-[#E4DBCD]">
-            {pillarWorkPoints.map((wp) => {
+            {workPoints.map((wp) => {
               const targetEx =
                 TECHNICAL_EXERCISES.find((e) => e.id === wp.recommendedExerciseId) ??
-                allPillarExercises[0];
+                TECHNICAL_EXERCISES.find(
+                  (e) => e.pillar === wp.pillar && e.notes.length > 0 && !validated.has(e.id),
+                );
               return (
                 <div
                   key={wp.id}
@@ -275,7 +274,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                   {targetEx && (
                     <button
                       type="button"
-                      onClick={() => onStartPiece(targetEx)}
+                      onClick={() => openExercise(targetEx)}
                       className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-semibold text-[#9A3412] hover:bg-[#F9F6F0] whitespace-nowrap shrink-0"
                     >
                       Travailler
@@ -289,122 +288,319 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
         </div>
       )}
 
-      {/* Level Filter Segmented Control */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-display text-lg font-semibold text-[#1C1917]">
-          Détail des étapes · {PILLAR_META[selectedPillar].label}
-        </h2>
-        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[#E4DBCD] bg-[#F2ECE1] p-1">
-          {LEVEL_FILTERS.map((flt) => {
-            const active = levelFilter === flt.id;
-            return (
-              <button
-                key={flt.id}
-                type="button"
-                onClick={() => setLevelFilter(flt.id)}
-                className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-white text-[#1C1917] shadow-xs'
-                    : 'text-[#57534E] hover:text-[#1C1917]'
-                }`}
-              >
-                {flt.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Ordered Progressive Exercise Cards */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {filteredExercises.map((ex, idx) => {
-          const stageNum = ex.stage ?? idx + 1;
-          const isDone = completedSet.has(ex.id);
-          const isNext = nextRecommendedInPillar?.id === ex.id && !isDone;
-
+      {/* Niveaux */}
+      <section className="space-y-3">
+        <h2 className="font-display text-lg font-semibold text-[#1C1917]">Les niveaux</h2>
+        {levels.map(({level, status, done, total}) => {
+          const meta = PATH_LEVELS[level];
+          const isOpen = openLevels.has(level);
+          const list = TECHNICAL_EXERCISES.filter((e) => (e.pathLevel ?? 0) === level);
           return (
             <div
-              key={ex.id}
-              className={`flex flex-col justify-between rounded-2xl border bg-white p-5 transition-colors ${
-                isNext ? 'border-[#9A3412]' : 'border-[#E4DBCD]'
+              key={level}
+              className={`rounded-2xl border bg-white ${
+                status === 'en_cours' ? 'border-[#9A3412]' : 'border-[#E4DBCD]'
               }`}
             >
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#57534E]">
-                  <div className="flex flex-wrap items-center gap-x-2">
-                    <span className="font-mono font-semibold text-[#1C1917] tabular-nums">
-                      0{stageNum}. {ex.stageLabel ?? LEVEL_LABELS[ex.level]}
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() =>
+                  setOpenLevels((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(level)) next.delete(level);
+                    else next.add(level);
+                    return next;
+                  })
+                }
+                className="flex w-full items-center justify-between gap-3 p-4 text-left sm:p-5"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 text-xs">
+                    <span className="font-mono font-semibold tabular-nums text-[#1C1917]">
+                      Niveau {level}
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{LEVEL_LABELS[ex.level]}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">{ex.targetBpm} BPM</span>
+                    <span aria-hidden="true" className="text-[#57534E]">
+                      ·
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        status === 'termine'
+                          ? 'text-[#15803D]'
+                          : status === 'en_cours'
+                            ? 'text-[#9A3412]'
+                            : 'text-[#57534E]'
+                      }`}
+                    >
+                      {LEVEL_STATUS_LABEL[status]}
+                    </span>
+                    <span aria-hidden="true" className="text-[#57534E]">
+                      ·
+                    </span>
+                    <span className="font-mono tabular-nums text-[#57534E]">
+                      {done}/{total}
+                    </span>
                   </div>
-
-                  {isDone ? (
-                    <span className="inline-flex items-center gap-1 font-semibold text-[#15803D]">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Validé
-                    </span>
-                  ) : isNext ? (
-                    <span className="font-semibold text-[#9A3412]">Prochaine étape</span>
-                  ) : (
-                    <span className="font-mono tabular-nums">{ex.notes.length} notes</span>
-                  )}
+                  <div className="mt-0.5 font-display text-base font-semibold text-[#1C1917]">
+                    {meta.title}
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-[#57534E]">{meta.summary}</p>
                 </div>
+                <ChevronDown
+                  className={`h-5 w-5 shrink-0 text-[#57534E] transition-transform ${
+                    isOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+              {isOpen && (
+                <ul className="divide-y divide-[#E4DBCD] border-t border-[#E4DBCD]">
+                  {status === 'a_venir' && (
+                    <li className="bg-[#F9F6F0] px-4 py-2.5 text-xs text-[#57534E] sm:px-5">
+                      Ce niveau suppose d’avoir terminé le niveau {level - 1}. Vous pouvez quand même
+                      ouvrir ses exercices.
+                    </li>
+                  )}
+                  {list.map((ex) => {
+                    const state = exerciseState(ex.id, validated, passDays);
+                    const isNext = ex.id === nextExercise.id;
+                    return (
+                      <li key={ex.id}>
+                        <button
+                          type="button"
+                          onClick={() => setFicheId(ex.id)}
+                          className={`flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[#F9F6F0] sm:px-5 ${
+                            isNext ? 'bg-[#9A3412]/5' : ''
+                          }`}
+                        >
+                          <StateIcon state={state} isNext={isNext} />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-semibold text-[#1C1917]">{ex.title}</div>
+                            <div className="mt-0.5 truncate text-xs text-[#57534E]">
+                              {PILLAR_META[ex.pillar].shortLabel}
+                              {ex.techniqueFocus ? ` · ${ex.techniqueFocus}` : ''}
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 text-[11px] font-semibold ${
+                              state === 'a_faire'
+                                ? isNext
+                                  ? 'text-[#9A3412]'
+                                  : 'text-[#78716C]'
+                                : 'text-[#15803D]'
+                            }`}
+                          >
+                            {state === 'maitrise'
+                              ? 'Maîtrisé'
+                              : state === 'valide'
+                                ? 'Validé'
+                                : isNext
+                                  ? 'À faire maintenant'
+                                  : ex.notes.length === 0
+                                    ? 'À cocher'
+                                    : ''}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          );
+        })}
+      </section>
 
-                <h3 className="mt-2 font-display text-lg font-semibold text-[#1C1917]">
-                  {ex.title}
-                </h3>
-
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[#57534E]">
-                  <span>{ex.keySignature}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">
-                    {ex.timeSignature[0]}/{ex.timeSignature[1]}
+      {/* Fiche d'un exercice */}
+      {fiche && (
+        <Modal title={fiche.title} onClose={() => setFicheId(null)} wide>
+          {(() => {
+            const state = exerciseState(fiche.id, validated, passDays);
+            const days = passDays.get(fiche.id)?.length ?? 0;
+            const lvl = fiche.pathLevel ?? 0;
+            const lvlStatus = levels[lvl]?.status;
+            const isSelf = fiche.notes.length === 0;
+            return (
+              <div className="space-y-4 text-sm">
+                <div className="flex flex-wrap items-center gap-x-2 text-xs text-[#57534E]">
+                  <span className="font-semibold text-[#9A3412]">
+                    Niveau {lvl} · {PATH_LEVELS[lvl]?.title}
                   </span>
-                  {ex.techniqueFocus && (
+                  <span aria-hidden="true">·</span>
+                  <span>{PILLAR_META[fiche.pillar].label}</span>
+                  {!isSelf && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-[#1C1917]">{ex.techniqueFocus}</span>
+                      <span>{fiche.keySignature}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">Tempo {fiche.targetBpm}</span>
                     </>
                   )}
                 </div>
 
-                <p className="mt-3 text-sm leading-relaxed text-[#57534E]">
-                  {ex.pedagogicalGoal}
+                {lvlStatus === 'a_venir' && (
+                  <p className="rounded-xl border border-[#B45309]/30 bg-[#B45309]/5 px-3.5 py-2.5 text-xs text-[#1C1917]">
+                    Cet exercice appartient à un niveau que vous n’avez pas encore atteint. Vous
+                    pouvez l’essayer, mais il sera plus facile après le niveau {lvl - 1}.
+                  </p>
+                )}
+
+                <p className="leading-relaxed text-[#1C1917]">
+                  <GlossaryText text={fiche.pedagogicalGoal} />
                 </p>
 
-                {ex.keyCheckpoints && ex.keyCheckpoints.length > 0 && (
-                  <div className="mt-3.5 border-t border-[#E4DBCD] pt-3">
-                    <div className="text-[11px] font-semibold text-[#57534E]">
-                      Repères techniques à vérifier
-                    </div>
+                {fiche.steps && fiche.steps.length > 0 && (
+                  <div>
+                    <div className="text-xs font-semibold text-[#57534E]">Comment faire, pas à pas</div>
+                    <ol className="mt-1.5 list-decimal space-y-1.5 pl-5 leading-relaxed text-[#1C1917]">
+                      {fiche.steps.map((step, i) => (
+                        <li key={i}>
+                          <GlossaryText text={step} />
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+
+                {fiche.keyCheckpoints && fiche.keyCheckpoints.length > 0 && (
+                  <div>
+                    <div className="text-xs font-semibold text-[#57534E]">Points à surveiller</div>
                     <ul className="mt-1.5 space-y-1 text-xs leading-relaxed text-[#1C1917]">
-                      {ex.keyCheckpoints.map((cp, cpIdx) => (
-                        <li key={cpIdx}>• {cp}</li>
+                      {fiche.keyCheckpoints.map((cp, i) => (
+                        <li key={i}>
+                          • <GlossaryText text={cp} />
+                        </li>
                       ))}
                     </ul>
                   </div>
                 )}
-              </div>
 
-              <button
-                type="button"
-                onClick={() => onStartPiece(ex)}
-                className={`mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition-colors ${
-                  isNext
-                    ? 'bg-[#9A3412] text-white hover:bg-[#7C2D12]'
-                    : 'border border-[#E4DBCD] bg-[#F9F6F0] text-[#1C1917] hover:bg-[#F2ECE1]'
-                }`}
-              >
-                <Play className={`h-4 w-4 ${isNext ? 'text-white' : 'text-[#9A3412]'}`} />
-                {isDone ? 'Rejouer dans le Studio' : 'Ouvrir dans le Studio'}
-              </button>
-            </div>
-          );
-        })}
-      </div>
+                {!isSelf && (
+                  <div className="rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2.5 text-xs leading-relaxed text-[#1C1917]">
+                    <div className="font-semibold">Pour valider</div>
+                    <ul className="mt-1 space-y-0.5">
+                      <li>• Jouer l’exercice en entier avec le métronome, au tempo {tempoToValidate(fiche)} au moins.</li>
+                      <li>• Une justesse suffisante pour votre niveau d’exigence.</li>
+                      {(fiche.checks ?? []).map((c) => (
+                        <li key={c}>• {CHECK_LABELS[c].charAt(0).toUpperCase() + CHECK_LABELS[c].slice(1)}.</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {isSelf && fiche.selfCheck && (
+                  <div className="rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-3">
+                    <div className="text-xs font-semibold text-[#1C1917]">
+                      Vérifiez vous-même (devant un miroir, ou en vous filmant)
+                    </div>
+                    <ul className="mt-2 space-y-1.5">
+                      {fiche.selfCheck.map((item, i) => (
+                        <li key={i}>
+                          <label className="flex min-h-[36px] cursor-pointer items-start gap-2.5 text-sm text-[#1C1917]">
+                            <input
+                              type="checkbox"
+                              className="mt-1 h-4 w-4 accent-[#9A3412]"
+                              checked={checked.has(i) || state !== 'a_faire'}
+                              disabled={state !== 'a_faire'}
+                              onChange={() =>
+                                setChecked((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(i)) next.delete(i);
+                                  else next.add(i);
+                                  return next;
+                                })
+                              }
+                            />
+                            <span>{item}</span>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="text-xs text-[#57534E]">
+                  {state === 'maitrise'
+                    ? `Maîtrisé : réussi sur ${Math.max(days, MASTERY_DAYS)} jours différents.`
+                    : state === 'valide'
+                      ? `Validé. Réussissez-le encore un autre jour pour le maîtriser.`
+                      : 'Pas encore validé.'}
+                </div>
+
+                <div className="flex flex-wrap gap-2.5">
+                  {isSelf ? (
+                    <button
+                      type="button"
+                      disabled={
+                        !fiche.selfCheck ||
+                        (state === 'a_faire' && checked.size < fiche.selfCheck.length)
+                      }
+                      onClick={() => onSelfValidate(fiche.id)}
+                      className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#9A3412] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      {state === 'a_faire' ? 'Je valide cette étape' : 'Je l’ai refait aujourd’hui'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFicheId(null);
+                        onStartPiece(fiche);
+                      }}
+                      className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#9A3412] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12]"
+                    >
+                      <Play className="h-4 w-4" />
+                      {state === 'a_faire' ? 'Jouer dans le Studio' : 'Rejouer dans le Studio'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </Modal>
+      )}
+
+      {dialog === 'start' && (
+        <Modal title="Votre point de départ" onClose={() => setDialog(null)} wide>
+          <p className="text-sm text-[#57534E]">
+            Choisissez le premier niveau qui contient des choses que vous ne savez pas encore faire.
+            Les niveaux d’avant seront marqués comme déjà acquis. Vous pourrez changer à tout moment.
+          </p>
+          <div className="mt-4 space-y-2">
+            {PATH_LEVELS.map((lvl) => {
+              const active = startLevel === lvl.level;
+              return (
+                <button
+                  key={lvl.level}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    onSetStartLevel(lvl.level);
+                    setOpenLevels(new Set([lvl.level]));
+                    setDialog(null);
+                  }}
+                  className={`flex w-full flex-col rounded-xl border p-3.5 text-left transition-colors ${
+                    active
+                      ? 'border-[#9A3412] bg-[#9A3412]/8'
+                      : 'border-[#E4DBCD] bg-white hover:bg-[#F2ECE1]'
+                  }`}
+                >
+                  <span className="text-sm font-semibold text-[#1C1917]">
+                    Niveau {lvl.level} · {lvl.title}
+                  </span>
+                  <span className="mt-0.5 text-xs text-[#57534E]">{lvl.summary}</span>
+                </button>
+              );
+            })}
+          </div>
+        </Modal>
+      )}
+
+      {dialog === 'lexique' && (
+        <Modal title="Lexique des mots du violon" onClose={() => setDialog(null)} wide>
+          <GlossaryList />
+        </Modal>
+      )}
     </div>
   );
 };

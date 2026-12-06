@@ -132,9 +132,9 @@ describe('evaluatePhraseLocallyOffline', () => {
     );
     // Triées de la plus fausse à la moins fausse, les notes justes exclues
     expect(result.weakestNoteIds).toEqual(['haut', 'bas']);
-    expect(result.specificTips[0]).toContain('Do# 5 trop haut (+28 c)');
+    expect(result.specificTips[0]).toContain('Do# 5 trop haut');
     expect(result.specificTips[0]).toContain('sillet');
-    expect(result.specificTips[1]).toContain('Fa 4 trop bas (-12 c)');
+    expect(result.specificTips[1]).toContain('Fa 4 trop bas');
     expect(result.specificTips[1]).toContain('chevalet');
   });
 
