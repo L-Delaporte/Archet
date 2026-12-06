@@ -29,6 +29,16 @@ export interface PedagogicalProfileConfig {
   loopTempoRatio: number;
   requiredConsecutivePasses: number;
   strictnessNote: string;
+  /** Pour qui est fait ce niveau, en une phrase. */
+  tagline: string;
+  /** Justesse minimale (0–100) pour valider une phrase. */
+  passIntonationPct: number;
+  /** Coups d’archet minimum (0–100) pour valider, ou null si non exigé. */
+  minArticulationPct: number | null;
+  /** Nuances minimum (0–100) pour valider, ou null si non exigé. */
+  minDynamicsPct: number | null;
+  /** Ce que le niveau change concrètement, en langage simple. */
+  rules: string[];
 }
 
 export type IntonationMode = 'equal' | 'expressive';

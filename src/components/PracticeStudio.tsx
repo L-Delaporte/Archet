@@ -37,7 +37,7 @@ import {
   ViolinAudioMonitor,
   violinSynth,
 } from '../services/audioEngine';
-import {evaluatePhraseLocallyOffline} from '../services/offlineEvaluator';
+import {evaluatePhraseLocallyOffline, checkPhraseAgainstProfile} from '../services/offlineEvaluator';
 import {getActiveGeminiApiKey} from '../services/geminiKey';
 import {
   createGeminiClients,
@@ -108,6 +108,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
   const [lastMetrics, setLastMetrics] = useState<NotePerformanceMetric[]>([]);
   const [evaluation, setEvaluation] = useState<TeacherEvaluation | null>(null);
+  const profileCheck = evaluation ? checkPhraseAgainstProfile(evaluation, profile) : null;
 
   // Student's own recorded phrase take for side-by-side ear comparison
   const [takeAudioUrl, setTakeAudioUrl] = useState<string | null>(null);
@@ -543,7 +544,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     setEvaluation(teacherEval);
     setPhase('results');
 
-    const passed = !teacherEval.shouldLoopMeasure.decision;
+    const passed = checkPhraseAgainstProfile(teacherEval, profile).passed;
     if (loopMeasure !== null) {
       if (passed) {
         setConsecutiveLoopPasses((prev) => {
@@ -1194,7 +1195,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             <span>{intonationMode === 'expressive' ? 'Justesse expressive' : 'Tempérament égal'}</span>
             <span aria-hidden="true">·</span>
             <span>
-              Profil {profile.shortLabel} (±{profile.centsTolerance} c)
+              Niveau {profile.shortLabel} (±{profile.centsTolerance} c)
             </span>
           </div>
         </div>
@@ -1444,6 +1445,14 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         <AlertTriangle className="h-4 w-4 text-[#B45309]" />
                         <span className="text-[#B45309]">
                           Mesure {evaluation.weakestMeasure} à reprendre
+                        </span>
+                      </>
+                    ) : profileCheck && profileCheck.missing.length > 0 ? (
+                      <>
+                        <AlertTriangle className="h-4 w-4 text-[#B45309]" />
+                        <span className="text-[#B45309]">
+                          Justesse validée · {profileCheck.missing.join(' et ')} à soigner pour
+                          valider au niveau {profile.shortLabel}
                         </span>
                       </>
                     ) : (

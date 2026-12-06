@@ -20,6 +20,10 @@ interface DiapasonControlProps {
   intonationMode?: IntonationMode;
   onChangeA4Hz: (hz: number) => void;
   compact?: boolean;
+  /** 'tuner' : accordage seul ; 'diapason' : réglage du La seul ; 'all' : les deux. */
+  section?: 'all' | 'tuner' | 'diapason';
+  /** Accordage seul : ouvre le réglage du diapason (lien « Changer »). */
+  onEditDiapason?: () => void;
 }
 
 export const DiapasonControl: React.FC<DiapasonControlProps> = ({
@@ -29,6 +33,8 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
   intonationMode = 'equal',
   onChangeA4Hz,
   compact = false,
+  section = 'all',
+  onEditDiapason,
 }) => {
   const [tunerOn, setTunerOn] = useState(false);
   const [tunerMode, setTunerMode] = useState<'guided' | 'chromatic'>('guided');
@@ -170,15 +176,45 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
     Math.abs(activeCents) <= activeTol;
 
   return (
-    <div className="rounded-2xl border border-[#E4DBCD] bg-white p-4 sm:p-6">
+    <div
+      className={
+        section === 'diapason' ? '' : 'rounded-2xl border border-[#E4DBCD] bg-white p-4 sm:p-6'
+      }
+    >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h3 className="font-display text-lg font-semibold text-[#1C1917]">
-            Diapason & Accordage guidé
+            {section === 'tuner'
+              ? 'Accorder mon violon'
+              : section === 'diapason'
+                ? `La de référence : ${referenceA4Hz} Hz`
+                : 'Diapason & accordage'}
           </h3>
           <p className="mt-1 text-xs text-[#57534E]">
-            Réglage libre au Hz près ({MIN_DIAPASON_HZ}–{MAX_DIAPASON_HZ} Hz) ·{' '}
-            {intonationMode === 'expressive' ? 'Quintes pures' : 'Tempérament égal'}
+            {section === 'tuner' ? (
+              <>
+                Avec le La à <span className="font-mono tabular-nums">{referenceA4Hz} Hz</span>
+                {onEditDiapason && (
+                  <>
+                    {' · '}
+                    <button
+                      type="button"
+                      onClick={onEditDiapason}
+                      className="font-semibold text-[#9A3412] hover:underline"
+                    >
+                      Changer
+                    </button>
+                  </>
+                )}
+              </>
+            ) : section === 'diapason' ? (
+              'La plupart des orchestres et des professeurs utilisent 440 ou 442 Hz. En cas de doute, gardez 440 Hz.'
+            ) : (
+              <>
+                Réglage libre au Hz près ({MIN_DIAPASON_HZ}–{MAX_DIAPASON_HZ} Hz) ·{' '}
+                {intonationMode === 'expressive' ? 'Quintes pures' : 'Tempérament égal'}
+              </>
+            )}
           </p>
         </div>
         <button
@@ -200,6 +236,8 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
         </button>
       </div>
 
+      {section !== 'tuner' && (
+      <>
       {/* Presets 415 / 432 / 440 / 442 */}
       <div
         className={`mt-4 grid grid-cols-2 gap-2 ${compact ? '' : 'sm:grid-cols-4'}`}
@@ -283,6 +321,11 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
         </div>
       </div>
 
+      </>
+      )}
+
+      {section !== 'diapason' && (
+      <>
       {/* 4 Violin open strings (Interactive reference + Guided tuning status) */}
       <div
         className={`mt-4 grid grid-cols-2 gap-2 ${compact ? '' : 'sm:grid-cols-4'}`}
@@ -498,6 +541,8 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 };
