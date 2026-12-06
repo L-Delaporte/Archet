@@ -79,7 +79,7 @@ const WORKPOINT_PRIORITY_CRITERIA = [
   'Priorité immédiate : point fondamental (justesse, posture ou coup d’archet) à travailler en premier dès aujourd’hui.',
 ];
 
-function extractScoreRubric(
+export function extractScoreRubric(
   answer: unknown,
   criteriaLength: number,
 ): {score: number; normalized: number; confidence: number; topLevelLabel: string} {
@@ -104,7 +104,7 @@ function extractScoreRubric(
   };
 }
 
-function buildTeacherFeedbackText(params: {
+export function buildTeacherFeedbackText(params: {
   profile: string;
   weakestMeasure: number;
   intonationPct: number;
@@ -157,7 +157,7 @@ function buildTeacherFeedbackText(params: {
   return {teacherFeedback, specificTips: tips};
 }
 
-function getExerciseIdForPillar(
+export function getExerciseIdForPillar(
   pillar: string,
   nextStageByPillar?: Record<string, string>,
 ): string {
@@ -178,7 +178,7 @@ function getExerciseIdForPillar(
   }
 }
 
-function parseMeasureNumberServer(measureRef?: string): number | undefined {
+export function parseMeasureNumberServer(measureRef?: string): number | undefined {
   if (!measureRef) return undefined;
   const m = measureRef.match(/\d+/);
   if (!m) return undefined;
@@ -188,7 +188,7 @@ function parseMeasureNumberServer(measureRef?: string): number | undefined {
 
 // Lightweight sliding-window rate limiter for AI endpoints
 const apiRateHits = new Map<string, number[]>();
-function checkApiRateLimit(ip: string, maxReq = 45, windowMs = 10 * 60 * 1000): boolean {
+export function checkApiRateLimit(ip: string, maxReq = 45, windowMs = 10 * 60 * 1000): boolean {
   const now = Date.now();
   const hits = (apiRateHits.get(ip) ?? []).filter((t) => now - t < windowMs);
   if (hits.length >= maxReq) {
@@ -200,7 +200,15 @@ function checkApiRateLimit(ip: string, maxReq = 45, windowMs = 10 * 60 * 1000): 
   return true;
 }
 
-async function startServer() {
+export interface StartServerOptions {
+  port?: number;
+  host?: string;
+  /** Sert le frontend (Vite en dev, dist/ en prod). Désactivé dans les tests. */
+  serveFrontend?: boolean;
+}
+
+export async function startServer(options: StartServerOptions = {}): Promise<http.Server> {
+  const {port = PORT, host = '0.0.0.0', serveFrontend = true} = options;
   const app = express();
   app.use(express.json({limit: '35mb'}));
 
@@ -751,7 +759,9 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!serveFrontend) {
+    // API et WebSocket uniquement
+  } else if (process.env.NODE_ENV !== 'production') {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -992,9 +1002,22 @@ async function startServer() {
   }, 5 * 60 * 1000);
   cleanupTimer.unref();
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`L'Archet server listening on http://0.0.0.0:${PORT} (WS /ws/pupitre ready)`);
+  httpServer.on('close', () => clearInterval(cleanupTimer));
+
+  await new Promise<void>((resolve) => {
+    httpServer.listen(port, host, () => {
+      if (serveFrontend) {
+        console.log(`L'Archet server listening on http://${host}:${port} (WS /ws/pupitre ready)`);
+      }
+      resolve();
+    });
   });
+  return httpServer;
 }
 
-startServer();
+// Démarre le serveur uniquement quand ce fichier est le point d'entrée (pas lors d'un import en test)
+const isEntryPoint =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(__filename);
+if (isEntryPoint) {
+  startServer();
+}
