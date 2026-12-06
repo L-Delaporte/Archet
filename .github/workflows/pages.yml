@@ -1,0 +1,115 @@
+# Publie L'Archet sur GitHub Pages :
+#   - main            -> https://<compte>.github.io/Archet/
+#   - chaque PR ouverte de ce dépôt -> https://<compte>.github.io/Archet/pr-<N>/
+# Liste des aperçus : https://<compte>.github.io/Archet/apercus.html
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  # Lancé depuis main (base de la PR) : rafraîchit les aperçus quand une PR
+  # visant main est ouverte, mise à jour ou fermée.
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
+  # Bouton « Run workflow » de l'onglet Actions, utile pour les PR empilées
+  # qui ne visent pas encore main.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  pull-requests: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      REPO_NAME: ${{ github.event.repository.name }}
+    steps:
+      - name: Récupérer main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Construire main
+        run: |
+          bun install
+          BASE_PATH="/$REPO_NAME/" npx vite build
+          mkdir -p "$RUNNER_TEMP/site"
+          cp -r dist/. "$RUNNER_TEMP/site/"
+
+      - name: Construire les aperçus des PR ouvertes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          site="$RUNNER_TEMP/site"
+          list="$RUNNER_TEMP/apercus.txt"
+          : > "$list"
+          # Seulement les PR dont la branche est dans ce dépôt (jamais de fork).
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            --jq ".[] | select(.head.repo.full_name == \"$GITHUB_REPOSITORY\") | \"\(.number)\t\(.head.sha)\t\(.title)\"" |
+          while IFS=$'\t' read -r num sha title; do
+            echo "::group::PR $num — $title"
+            dir="$RUNNER_TEMP/pr-$num"
+            git fetch -q origin "$sha"
+            git worktree add -q --detach "$dir" "$sha"
+            # --base force le chemin même si la PR n'a pas encore BASE_PATH.
+            if (cd "$dir" && bun install && npx vite build --base "/$REPO_NAME/pr-$num/"); then
+              mkdir -p "$site/pr-$num"
+              cp -r "$dir/dist/." "$site/pr-$num/"
+              cp "$site/pr-$num/index.html" "$site/pr-$num/404.html"
+              printf '%s\t%s\t%s\n' "$num" "ok" "$title" >> "$list"
+            else
+              printf '%s\t%s\t%s\n' "$num" "échec du build" "$title" >> "$list"
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Page des aperçus et fallback SPA
+        run: |
+          site="$RUNNER_TEMP/site"
+          cp "$site/index.html" "$site/404.html"
+          touch "$site/.nojekyll"
+          {
+            echo '<!doctype html><html lang="fr"><meta charset="utf-8">'
+            echo '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            echo "<title>L'Archet — aperçus</title>"
+            echo '<body style="font-family:system-ui;max-width:40rem;margin:2rem auto;padding:0 1rem;line-height:1.6">'
+            echo "<h1>L'Archet — aperçus</h1>"
+            echo '<p><a href="./">Version principale (main)</a></p><ul>'
+            while IFS=$'\t' read -r num state title; do
+              title=$(printf '%s' "$title" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+              if [ "$state" = ok ]; then
+                echo "<li><a href=\"pr-$num/\">PR $num</a> — $title</li>"
+              else
+                echo "<li>PR $num — $title ($state)</li>"
+              fi
+            done < "$RUNNER_TEMP/apercus.txt"
+            echo "</ul><p><small>Mis à jour le $(date -u '+%d/%m/%Y %H:%M') UTC, commit ${GITHUB_SHA::7}.</small></p></body></html>"
+          } > "$site/apercus.html"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
