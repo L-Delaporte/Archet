@@ -1,0 +1,248 @@
+export type SkillPillar =
+  | 'justesse'
+  | 'demanche'
+  | 'vibrato'
+  | 'archet_dynamiques'
+  | 'repertoire';
+
+export type SkillLevel = 'debutant' | 'intermediaire' | 'avance';
+
+export type DynamicMarking = 'p' | 'mf' | 'f' | 'cresc' | 'decresc';
+
+export type ArticulationType =
+  | 'detache'
+  | 'legato'
+  | 'staccato'
+  | 'martele'
+  | 'spiccato';
+
+export type PedagogicalProfileId = 'debutant' | 'bienveillant' | 'conservatoire';
+
+export interface PedagogicalProfileConfig {
+  id: PedagogicalProfileId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  centsTolerance: number;
+  autoDrone: boolean;
+  defaultPureListening: boolean;
+  loopTempoRatio: number;
+  requiredConsecutivePasses: number;
+  strictnessNote: string;
+}
+
+export type IntonationMode = 'equal' | 'expressive';
+
+export type PracticePlayMode = 'metronome' | 'wait' | 'flexible';
+
+export interface ScoreNote {
+  id: string;
+  midi: number; // e.g., 69 = A4, 55 = G3 (0 when isRest is true)
+  durationBeats: number; // 0.5 = croche, 1 = noire, 1.5 = noire pointée, 2 = blanche, 4 = ronde
+  measure: number; // 1-based measure index
+  beatInMeasure: number; // 1-based beat position
+  dynamic: DynamicMarking;
+  articulation: ArticulationType;
+  isRest?: boolean;
+  dotted?: boolean;
+  bowing?: 'down' | 'up'; // ⊓ tiré / ∨ poussé
+  finger?: string; // e.g. "0", "1", "2", "3", "4"
+  position?: string; // e.g. "1ère", "3ème"
+  shiftCue?: boolean; // démanché indicator
+  vibratoTarget?: boolean;
+  slurStart?: boolean;
+  slurEnd?: boolean;
+}
+
+export interface ScorePiece {
+  id: string;
+  title: string;
+  composer: string;
+  pillar: SkillPillar;
+  level: SkillLevel;
+  stage?: number; // 1..6 progressive tier within a technical pillar
+  stageLabel?: string; // e.g. "Découverte", "Fondations", "Consolidation", "Intermédiaire", "Perfectionnement", "Avancé"
+  techniqueFocus?: string; // Short specific technical skill worked
+  keyCheckpoints?: string[]; // 2-3 concise physical/musical checkpoints for the violinist
+  keySignature: string; // e.g. "Sol majeur", "Ré majeur", "La mineur", "Do majeur"
+  sharpsOrFlats: number; // +1 = 1 sharp (F#), +2 = 2 sharps (F#, C#), -1 = 1 flat (Bb)
+  timeSignature: [number, number]; // e.g. [4, 4] or [3, 4]
+  targetBpm: number;
+  droneMidi?: number; // Open string reference midi (55 G3, 62 D4, 69 A4, 76 E5)
+  pedagogicalGoal: string;
+  source: 'technique' | 'repertoire' | 'pdf-local' | 'photo-local' | 'musicxml';
+  sourcePreviewDataUrl?: string;
+  hasStoredPreview?: boolean;
+  notes: ScoreNote[];
+  createdAt?: string;
+}
+
+export interface NotePerformanceMetric {
+  noteId: string;
+  measure: number;
+  expectedMidi: number;
+  expectedNoteLabel: string;
+  measuredCentsError: number; // negative = too flat, positive = too sharp
+  pitchStabilityCents: number;
+  vibratoRateHz: number;
+  vibratoWidthCents: number;
+  expectedDynamic: DynamicMarking;
+  measuredRelativeDb: number; // relative to calibrated mf (0 dB)
+  expectedArticulation: ArticulationType;
+  attackSlopeScore: number; // 0..1 (higher = sharper martelé/staccato attack)
+  interNoteSilenceRatio: number; // 0..1 (higher = detached/staccato, near 0 = legato)
+  spectralFluxScore?: number; // 0..1 high-frequency transient crispness
+  spectralCentroidHz?: number; // average brightness in Hz
+  detectedSamples: number;
+  status: 'juste' | 'ajuster' | 'faux';
+}
+
+export interface PhraseTelemetry {
+  pieceId: string;
+  pieceTitle: string;
+  pillar: SkillPillar;
+  level: SkillLevel;
+  profile: PedagogicalProfileId;
+  referenceA4Hz: number;
+  intonationMode?: IntonationMode;
+  playMode?: PracticePlayMode;
+  targetBpm: number;
+  playedBpm: number;
+  isLoopAttempt: boolean;
+  loopMeasure?: number;
+  noteMetrics: NotePerformanceMetric[];
+  aggregate: {
+    meanAbsCents: number;
+    maxAbsCents: number;
+    inTuneRatio: number;
+    dynamicContrastDb: number;
+    dynamicMatchRatio: number;
+    articulationMatchRatio: number;
+    vibratoPresentRatio: number;
+    weakestMeasure: number;
+    weakestMeasureAvgCents: number;
+  };
+}
+
+export interface DecisionRubricScore {
+  score: number; // raw expected index
+  normalized: number; // 0..100
+  confidence: number; // 0..1
+  topLevelLabel: string;
+}
+
+export type TeacherNextAction =
+  | 'slow_loop_with_reference'
+  | 'drone_intonation_drill'
+  | 'dynamics_bow_weight_focus'
+  | 'articulation_attack_drill'
+  | 'advance_to_next';
+
+export interface TeacherEvaluation {
+  evaluatedAt: string;
+  isOfflineLocal?: boolean;
+  intonation: DecisionRubricScore;
+  dynamics: DecisionRubricScore;
+  articulation: DecisionRubricScore;
+  stability: DecisionRubricScore;
+  shouldLoopMeasure: {
+    probability: number;
+    confidence: number;
+    decision: boolean;
+  };
+  dynamicsRespected: {
+    probability: number;
+    confidence: number;
+    decision: boolean;
+  };
+  articulationRespected: {
+    probability: number;
+    confidence: number;
+    decision: boolean;
+  };
+  recommendedAction: {
+    choice: TeacherNextAction;
+    confidence: number;
+    label: string;
+  };
+  weakestMeasure: number;
+  weakestNoteIds: string[];
+  teacherFeedback: string;
+  specificTips: string[];
+}
+
+export interface WeakNoteEntry {
+  noteLabel: string;
+  midi: number;
+  centsError: number;
+}
+
+export interface PracticeSessionRecord {
+  id: string;
+  pieceId: string;
+  pieceTitle: string;
+  pillar: SkillPillar;
+  dateIso: string;
+  referenceA4Hz: number;
+  intonationPct: number;
+  dynamicsPct: number;
+  articulationPct: number;
+  passed: boolean;
+  durationSec?: number;
+  weakNotes?: WeakNoteEntry[];
+}
+
+export interface LessonMarker {
+  id: string;
+  timeSec: number;
+  category: 'Justesse' | 'Archet' | 'Doigté' | 'Nuance' | 'Note';
+  note?: string;
+}
+
+export interface WorkPoint {
+  id: string;
+  lessonId: string;
+  title: string;
+  detail: string;
+  measureRef?: string;
+  targetMeasure?: number;
+  targetPieceId?: string;
+  pillar: SkillPillar;
+  pillarConfidence: number;
+  priorityScore: number; // 0..100 from gemini-decision-1
+  priorityLabel: string;
+  pinnedToDesk: boolean;
+  recommendedExerciseId?: string;
+  status: 'a_travailler' | 'en_cours' | 'maitrise';
+}
+
+export interface LessonReport {
+  id: string;
+  title: string;
+  teacherName: string;
+  dateIso: string;
+  durationSec: number;
+  transcript: string;
+  summary: string;
+  piecesWorked: string[];
+  strengths: string[];
+  markers: LessonMarker[];
+  workPoints: WorkPoint[];
+  hasLocalAudio?: boolean;
+}
+
+export type CloudProviderId = 'local_only' | 'firebase_cloud' | 'google_drive' | 'webdav' | 'firebase_future';
+
+export interface AppSettings {
+  referenceA4Hz: number; // Free integer 390..466 (presets 415, 432, 440, 442)
+  profile: PedagogicalProfileId;
+  intonationMode?: IntonationMode; // 'equal' (12-TET) or 'expressive' (Pythagorean violin)
+  defaultPlayMode?: PracticePlayMode; // 'metronome' | 'wait' | 'flexible'
+  calibratedMfDb: number; // Reference RMS in dBFS for mf
+  pureListeningMode: boolean; // Hide live needle during phrase to train the ear
+  metronomeEnabled: boolean;
+  droneEnabled: boolean;
+  cloudProvider: CloudProviderId;
+  cloudSyncEndpoint?: string;
+  lastExportIso?: string;
+}

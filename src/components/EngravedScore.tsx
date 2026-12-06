@@ -1,0 +1,887 @@
+import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {ChevronLeft, ChevronRight} from 'lucide-react';
+import type {NotePerformanceMetric, ScoreNote, ScorePiece} from '../types';
+import {midiToFrenchLabel} from '../services/audioEngine';
+
+interface EngravedScoreProps {
+  piece: ScorePiece;
+  activeNoteIndex?: number;
+  loopMeasure?: number | null;
+  noteMetrics?: NotePerformanceMetric[];
+  selectedNoteId?: string | null;
+  onSelectNote?: (note: ScoreNote, index: number) => void;
+  compact?: boolean;
+  measuresPerSystem?: number;
+}
+
+const PC_TO_DIATONIC_SHARP = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
+const PC_IS_SHARP = [false, true, false, true, false, false, true, false, true, false, true, false];
+const PC_TO_DIATONIC_FLAT = [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6];
+const PC_IS_FLAT = [false, true, false, true, false, false, true, false, true, false, true, false];
+
+function midiToStaffPosition(midi: number, sharpsOrFlats: number) {
+  const pc = ((midi % 12) + 12) % 12;
+  const octave = Math.floor(midi / 12) - 1;
+  const useFlats = sharpsOrFlats < 0;
+  const deg = useFlats ? PC_TO_DIATONIC_FLAT[pc] : PC_TO_DIATONIC_SHARP[pc];
+  const step = (octave - 4) * 7 + (deg - 2);
+
+  const keySharpPcs = [6, 1, 8, 3].slice(0, Math.max(0, sharpsOrFlats));
+  const keyFlatPcs = [10, 3, 8, 1].slice(0, Math.max(0, -sharpsOrFlats));
+
+  let accidental: '#' | 'b' | null = null;
+  if (useFlats) {
+    if (PC_IS_FLAT[pc] && !keyFlatPcs.includes(pc)) accidental = 'b';
+  } else {
+    if (PC_IS_SHARP[pc] && !keySharpPcs.includes(pc)) accidental = '#';
+  }
+  return {step, accidental};
+}
+
+interface PositionedNote {
+  note: ScoreNote;
+  globalIdx: number;
+  x: number;
+  y: number;
+  step: number;
+  accidental: '#' | 'b' | null;
+  stemUp: boolean;
+  stemTipY: number;
+  beamed: boolean;
+}
+
+interface BeamGroup {
+  indices: number[];
+  stemUp: boolean;
+  yStart: number;
+  yEnd: number;
+  xStart: number;
+  xEnd: number;
+}
+
+interface SystemLayout {
+  systemIdx: number;
+  measures: number[];
+  positions: PositionedNote[];
+  barlines: Array<{measure: number; x: number}>;
+  measureBounds: Map<number, {xStart: number; xEnd: number}>;
+  beams: BeamGroup[];
+  slurs: Array<{x1: number; y1: number; x2: number; y2: number}>;
+  isFirst: boolean;
+  isLast: boolean;
+  width: number;
+}
+
+export const EngravedScore: React.FC<EngravedScoreProps> = ({
+  piece,
+  activeNoteIndex = -1,
+  loopMeasure = null,
+  noteMetrics = [],
+  selectedNoteId = null,
+  onSelectNote,
+  compact = false,
+  measuresPerSystem = 4,
+}) => {
+  const systemRefs = useRef<Array<HTMLDivElement | null>>([]);
+
+  const metricByNoteId = useMemo(() => {
+    const map = new Map<string, NotePerformanceMetric>();
+    noteMetrics.forEach((m) => map.set(m.noteId, m));
+    return map;
+  }, [noteMetrics]);
+
+  const lineGap = compact ? 10 : 12;
+  const halfGap = lineGap / 2;
+  const topStaffY = compact ? 54 : 68;
+  const bottomLineY = topStaffY + lineGap * 4;
+  const systemHeight = compact ? 156 : 188;
+  const leftMargin = 18;
+  const clefWidth = 40;
+  const keySigWidth = Math.abs(piece.sharpsOrFlats) * 10 + (piece.sharpsOrFlats !== 0 ? 8 : 0);
+  const timeSigWidth = 26;
+
+  // Partition measures into multi-system lines (default 4 measures per system)
+  const systems = useMemo<SystemLayout[]>(() => {
+    const uniqueMeasures = Array.from(new Set(piece.notes.map((n) => n.measure))).sort(
+      (a, b) => a - b,
+    );
+    if (uniqueMeasures.length === 0) return [];
+
+    const chunks: number[][] = [];
+    for (let i = 0; i < uniqueMeasures.length; i += measuresPerSystem) {
+      chunks.push(uniqueMeasures.slice(i, i + measuresPerSystem));
+    }
+
+    const indexedNotes = piece.notes.map((note, globalIdx) => ({note, globalIdx}));
+
+    return chunks.map((measures, systemIdx) => {
+      const isFirst = systemIdx === 0;
+      const isLast = systemIdx === chunks.length - 1;
+      const sysHeaderWidth =
+        leftMargin + clefWidth + keySigWidth + (isFirst ? timeSigWidth : 0) + 14;
+
+      const sysNotes = indexedNotes.filter((item) => measures.includes(item.note.measure));
+      const positions: PositionedNote[] = [];
+      const barlines: Array<{measure: number; x: number}> = [];
+      const measureBounds = new Map<number, {xStart: number; xEnd: number}>();
+
+      let cursorX = sysHeaderWidth;
+      let lastMeasure = sysNotes[0]?.note.measure ?? measures[0];
+      measureBounds.set(lastMeasure, {xStart: cursorX - 10, xEnd: cursorX + 40});
+
+      sysNotes.forEach(({note, globalIdx}) => {
+        if (note.measure !== lastMeasure) {
+          const barX = cursorX - 10;
+          barlines.push({measure: note.measure, x: barX});
+          const prevBound = measureBounds.get(lastMeasure);
+          if (prevBound) prevBound.xEnd = barX;
+          cursorX += 18;
+          measureBounds.set(note.measure, {xStart: barX, xEnd: cursorX + 40});
+          lastMeasure = note.measure;
+        }
+
+        const {step, accidental} = note.isRest
+          ? {step: 4, accidental: null}
+          : midiToStaffPosition(note.midi, piece.sharpsOrFlats);
+        const y = bottomLineY - step * halfGap;
+        const stemUp = step < 4;
+        const stemTipY = stemUp ? y - 28 : y + 28;
+
+        positions.push({
+          note,
+          globalIdx,
+          x: cursorX,
+          y,
+          step,
+          accidental,
+          stemUp,
+          stemTipY,
+          beamed: false,
+        });
+
+        const spacing =
+          note.durationBeats >= 4
+            ? 74
+            : note.durationBeats >= 2
+              ? 60
+              : note.durationBeats >= 1.5
+                ? 54
+                : note.durationBeats >= 1
+                  ? 46
+                  : 36;
+        cursorX += compact ? spacing * 0.88 : spacing;
+
+        const curBound = measureBounds.get(note.measure);
+        if (curBound) curBound.xEnd = cursorX - 6;
+      });
+
+      // Compute beamed eighth-note groups within the same measure (2–4 consecutive eighths)
+      const beams: BeamGroup[] = [];
+      let i = 0;
+      while (i < positions.length) {
+        const cur = positions[i];
+        if (!cur.note.isRest && cur.note.durationBeats <= 0.5) {
+          const group: number[] = [i];
+          let j = i + 1;
+          while (
+            j < positions.length &&
+            group.length < 4 &&
+            !positions[j].note.isRest &&
+            positions[j].note.durationBeats <= 0.5 &&
+            positions[j].note.measure === cur.note.measure &&
+            Math.floor((positions[j].note.beatInMeasure - 1) / 2) ===
+              Math.floor((cur.note.beatInMeasure - 1) / 2)
+          ) {
+            group.push(j);
+            j++;
+          }
+          if (group.length >= 2) {
+            const avgStep =
+              group.reduce((acc, idx) => acc + positions[idx].step, 0) / group.length;
+            const groupStemUp = avgStep < 4;
+            const firstPos = positions[group[0]];
+            const lastPos = positions[group[group.length - 1]];
+            const extremeY = groupStemUp
+              ? Math.min(...group.map((idx) => positions[idx].y)) - 28
+              : Math.max(...group.map((idx) => positions[idx].y)) + 28;
+            const xOffset = groupStemUp ? 5 : -5;
+
+            group.forEach((idx) => {
+              positions[idx].beamed = true;
+              positions[idx].stemUp = groupStemUp;
+              positions[idx].stemTipY = extremeY;
+            });
+
+            beams.push({
+              indices: group,
+              stemUp: groupStemUp,
+              xStart: firstPos.x + xOffset,
+              xEnd: lastPos.x + xOffset,
+              yStart: extremeY,
+              yEnd: extremeY,
+            });
+          }
+          i = j;
+        } else {
+          i++;
+        }
+      }
+
+      // Compute slurs within this system
+      const slurs: Array<{x1: number; y1: number; x2: number; y2: number}> = [];
+      let startPos: {x: number; y: number} | null = null;
+      for (const p of positions) {
+        if (p.note.slurStart) startPos = {x: p.x, y: p.y};
+        if (p.note.slurEnd && startPos) {
+          slurs.push({x1: startPos.x, y1: startPos.y, x2: p.x, y2: p.y});
+          startPos = null;
+        }
+      }
+
+      const width = Math.max(660, cursorX + 26);
+      return {
+        systemIdx,
+        measures,
+        positions,
+        barlines,
+        measureBounds,
+        beams,
+        slurs,
+        isFirst,
+        isLast,
+        width,
+      };
+    });
+  }, [piece.notes, piece.sharpsOrFlats, measuresPerSystem, keySigWidth, bottomLineY, halfGap, compact]);
+
+  const SYSTEMS_PER_PAGE = 6;
+  const totalPages = Math.max(1, Math.ceil(systems.length / SYSTEMS_PER_PAGE));
+  const [scorePage, setScorePage] = useState(0);
+
+  // Clamp page index when piece changes
+  useEffect(() => {
+    setScorePage(0);
+  }, [piece.id]);
+
+  // Auto-turn score page & scroll smoothly to the system containing the active note or loop measure
+  useEffect(() => {
+    let targetSysIdx = -1;
+    if (activeNoteIndex >= 0) {
+      targetSysIdx = systems.findIndex((sys) =>
+        sys.positions.some((p) => p.globalIdx === activeNoteIndex),
+      );
+    } else if (selectedNoteId) {
+      targetSysIdx = systems.findIndex((sys) =>
+        sys.positions.some((p) => p.note.id === selectedNoteId),
+      );
+    } else if (loopMeasure !== null) {
+      targetSysIdx = systems.findIndex((sys) => sys.measures.includes(loopMeasure));
+    }
+
+    if (targetSysIdx >= 0) {
+      const targetPage = Math.floor(targetSysIdx / SYSTEMS_PER_PAGE);
+      if (targetPage !== scorePage) {
+        setScorePage(targetPage);
+      }
+      if (activeNoteIndex >= 0 && systemRefs.current[targetSysIdx]) {
+        systemRefs.current[targetSysIdx]?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
+      }
+    }
+  }, [activeNoteIndex, loopMeasure, selectedNoteId, systems, scorePage]);
+
+  const safePage = Math.min(scorePage, totalPages - 1);
+  const visibleSystems = useMemo(
+    () =>
+      systems.slice(
+        safePage * SYSTEMS_PER_PAGE,
+        safePage * SYSTEMS_PER_PAGE + SYSTEMS_PER_PAGE,
+      ),
+    [systems, safePage],
+  );
+
+  const pageFirstMeasure = visibleSystems[0]?.measures[0] ?? 1;
+  const pageLastSys = visibleSystems[visibleSystems.length - 1];
+  const pageLastMeasure =
+    pageLastSys?.measures[pageLastSys.measures.length - 1] ?? pageFirstMeasure;
+
+  const sharpSteps = [8, 5, 9, 6];
+  const flatSteps = [4, 7, 3, 6];
+
+  return (
+    <div className="w-full space-y-2 rounded-2xl border border-[#E4DBCD] bg-[#FFFDF9] p-3 sm:p-4">
+      {totalPages > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4DBCD] pb-2.5">
+          <span className="font-mono text-xs text-[#57534E] tabular-nums">
+            Page {safePage + 1} / {totalPages} · Mesures {pageFirstMeasure}–{pageLastMeasure}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 0}
+              onClick={() => setScorePage((p) => Math.max(0, p - 1))}
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Préc.
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onClick={() => setScorePage((p) => Math.min(totalPages - 1, p + 1))}
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
+            >
+              Suiv.
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {visibleSystems.map((sys) => {
+        const sysHeaderWidth =
+          leftMargin + clefWidth + keySigWidth + (sys.isFirst ? timeSigWidth : 0) + 14;
+        const firstMeasureInSys = sys.measures[0] ?? 1;
+
+        return (
+          <div
+            key={`sys-${sys.systemIdx}`}
+            ref={(el) => {
+              systemRefs.current[sys.systemIdx] = el;
+            }}
+            className="w-full overflow-x-auto"
+          >
+            <svg
+              viewBox={`0 0 ${sys.width} ${systemHeight}`}
+              className="h-auto w-full min-w-[540px] select-none"
+              role="img"
+              aria-label={`Partition gravée : ${piece.title}, portée ${sys.systemIdx + 1}`}
+            >
+              {/* Smart Loop Measure Highlight */}
+              {loopMeasure !== null &&
+                sys.measureBounds.has(loopMeasure) &&
+                (() => {
+                  const b = sys.measureBounds.get(loopMeasure)!;
+                  return (
+                    <g>
+                      <rect
+                        x={b.xStart}
+                        y={topStaffY - 26}
+                        width={Math.max(40, b.xEnd - b.xStart)}
+                        height={lineGap * 4 + 62}
+                        rx={8}
+                        fill="#9A3412"
+                        fillOpacity={0.07}
+                        stroke="#9A3412"
+                        strokeOpacity={0.35}
+                        strokeDasharray="4 3"
+                        strokeWidth={1.2}
+                      />
+                      <text
+                        x={b.xStart + 6}
+                        y={topStaffY - 32}
+                        fontSize="10"
+                        fontWeight="600"
+                        fill="#9A3412"
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        Boucle · Mesure {loopMeasure}
+                      </text>
+                    </g>
+                  );
+                })()}
+
+              {/* 5 Staff lines */}
+              {[0, 1, 2, 3, 4].map((lineIdx) => {
+                const ly = topStaffY + lineIdx * lineGap;
+                return (
+                  <line
+                    key={lineIdx}
+                    x1={leftMargin}
+                    y1={ly}
+                    x2={sys.width - 16}
+                    y2={ly}
+                    stroke="#44403C"
+                    strokeOpacity={0.55}
+                    strokeWidth={1}
+                  />
+                );
+              })}
+
+              {/* Left Barline & Right/Final Double Barline */}
+              <line
+                x1={leftMargin}
+                y1={topStaffY}
+                x2={leftMargin}
+                y2={bottomLineY}
+                stroke="#1C1917"
+                strokeWidth={1.6}
+              />
+              {sys.isLast ? (
+                <>
+                  <line
+                    x1={sys.width - 21}
+                    y1={topStaffY}
+                    x2={sys.width - 21}
+                    y2={bottomLineY}
+                    stroke="#1C1917"
+                    strokeWidth={1.2}
+                  />
+                  <line
+                    x1={sys.width - 16}
+                    y1={topStaffY}
+                    x2={sys.width - 16}
+                    y2={bottomLineY}
+                    stroke="#1C1917"
+                    strokeWidth={3.2}
+                  />
+                </>
+              ) : (
+                <line
+                  x1={sys.width - 16}
+                  y1={topStaffY}
+                  x2={sys.width - 16}
+                  y2={bottomLineY}
+                  stroke="#44403C"
+                  strokeWidth={1.2}
+                />
+              )}
+
+              {/* Treble Clef */}
+              <text
+                x={leftMargin + 4}
+                y={bottomLineY - 2}
+                fontSize={compact ? 54 : 64}
+                fill="#1C1917"
+                fontFamily="Georgia, serif"
+              >
+                𝄞
+              </text>
+
+              {/* Key Signature */}
+              {piece.sharpsOrFlats > 0 &&
+                sharpSteps.slice(0, piece.sharpsOrFlats).map((st, idx) => (
+                  <text
+                    key={`ks-${idx}`}
+                    x={leftMargin + clefWidth + idx * 10}
+                    y={bottomLineY - st * halfGap + 5}
+                    fontSize="15"
+                    fontWeight="600"
+                    fill="#1C1917"
+                    fontFamily="Georgia, serif"
+                  >
+                    ♯
+                  </text>
+                ))}
+              {piece.sharpsOrFlats < 0 &&
+                flatSteps.slice(0, Math.abs(piece.sharpsOrFlats)).map((st, idx) => (
+                  <text
+                    key={`kf-${idx}`}
+                    x={leftMargin + clefWidth + idx * 10}
+                    y={bottomLineY - st * halfGap + 5}
+                    fontSize="16"
+                    fontWeight="600"
+                    fill="#1C1917"
+                    fontFamily="Georgia, serif"
+                  >
+                    ♭
+                  </text>
+                ))}
+
+              {/* Time Signature (first system only) */}
+              {sys.isFirst && (
+                <g
+                  transform={`translate(${leftMargin + clefWidth + keySigWidth + 6}, 0)`}
+                  fontFamily="Fraunces, Georgia, serif"
+                  fontWeight="700"
+                  fill="#1C1917"
+                  textAnchor="middle"
+                >
+                  <text x={8} y={topStaffY + lineGap * 1.75} fontSize={compact ? 17 : 20}>
+                    {piece.timeSignature[0]}
+                  </text>
+                  <text x={8} y={topStaffY + lineGap * 3.75} fontSize={compact ? 17 : 20}>
+                    {piece.timeSignature[1]}
+                  </text>
+                </g>
+              )}
+
+              {/* First measure number of system */}
+              <text
+                x={sysHeaderWidth - 8}
+                y={topStaffY - 12}
+                fontSize="10"
+                fill="#78716C"
+                fontFamily="IBM Plex Mono, monospace"
+              >
+                {firstMeasureInSys}
+              </text>
+
+              {/* Internal Barlines & Measure numbers */}
+              {sys.barlines.map((bar) => (
+                <g key={`bar-${bar.measure}`}>
+                  <line
+                    x1={bar.x}
+                    y1={topStaffY}
+                    x2={bar.x}
+                    y2={bottomLineY}
+                    stroke="#44403C"
+                    strokeOpacity={0.65}
+                    strokeWidth={1.1}
+                  />
+                  <text
+                    x={bar.x + 5}
+                    y={topStaffY - 12}
+                    fontSize="10"
+                    fill="#78716C"
+                    fontFamily="IBM Plex Mono, monospace"
+                  >
+                    {bar.measure}
+                  </text>
+                </g>
+              ))}
+
+              {/* Beamed Eighth Note Bars */}
+              {sys.beams.map((beam, bIdx) => (
+                <line
+                  key={`beam-${bIdx}`}
+                  x1={beam.xStart}
+                  y1={beam.yStart}
+                  x2={beam.xEnd}
+                  y2={beam.yEnd}
+                  stroke="#1C1917"
+                  strokeWidth={3.6}
+                  strokeLinecap="butt"
+                />
+              ))}
+
+              {/* Slurs */}
+              {sys.slurs.map((s, idx) => {
+                const midX = (s.x1 + s.x2) / 2;
+                const topY = Math.min(s.y1, s.y2) - 18;
+                return (
+                  <path
+                    key={`slur-${idx}`}
+                    d={`M ${s.x1} ${s.y1 - 10} Q ${midX} ${topY - 8} ${s.x2} ${s.y2 - 10}`}
+                    fill="none"
+                    stroke="#1C1917"
+                    strokeWidth={1.4}
+                    strokeLinecap="round"
+                  />
+                );
+              })}
+
+              {/* Notes & Rests */}
+              {sys.positions.map((pos) => {
+                const {note, globalIdx, x, y, step, accidental, stemUp, stemTipY, beamed} = pos;
+                const isActive = globalIdx === activeNoteIndex;
+                const isSelected = note.id === selectedNoteId;
+                const metric = metricByNoteId.get(note.id);
+                const isDotted =
+                  Boolean(note.dotted) || note.durationBeats === 1.5 || note.durationBeats === 3;
+                const isHollow = note.durationBeats >= 2;
+                const hasStem = !note.isRest && note.durationBeats < 4;
+
+                let noteColor = '#1C1917';
+                if (metric) {
+                  if (metric.status === 'juste') noteColor = '#15803D';
+                  else if (metric.status === 'ajuster') noteColor = '#B45309';
+                  else noteColor = '#B91C1C';
+                } else if (isActive || isSelected) {
+                  noteColor = '#9A3412';
+                }
+
+                const ledgerSteps: number[] = [];
+                if (!note.isRest) {
+                  if (step <= -2) {
+                    for (let s = -2; s >= step; s -= 2) ledgerSteps.push(s);
+                  } else if (step >= 10) {
+                    for (let s = 10; s <= step; s += 2) ledgerSteps.push(s);
+                  }
+                }
+
+                const prevNote = globalIdx > 0 ? piece.notes[globalIdx - 1] : null;
+                const showDynamic =
+                  !note.isRest && (!prevNote || prevNote.dynamic !== note.dynamic);
+
+                return (
+                  <g
+                    key={note.id}
+                    onClick={() => onSelectNote?.(note, globalIdx)}
+                    className={onSelectNote ? 'cursor-pointer' : undefined}
+                  >
+                    {/* Playhead / Selection halo */}
+                    {(isActive || isSelected) && (
+                      <rect
+                        x={x - 13}
+                        y={topStaffY - 18}
+                        width={26}
+                        height={lineGap * 4 + 36}
+                        rx={6}
+                        fill="#9A3412"
+                        fillOpacity={isActive ? 0.14 : 0.1}
+                      />
+                    )}
+
+                    {/* REST RENDERING */}
+                    {note.isRest ? (
+                      <g>
+                        {note.durationBeats >= 2 ? (
+                          <rect
+                            x={x - 6}
+                            y={
+                              note.durationBeats >= 4
+                                ? topStaffY + lineGap
+                                : topStaffY + lineGap * 2 - 4
+                            }
+                            width={12}
+                            height={4.5}
+                            fill="#1C1917"
+                          />
+                        ) : note.durationBeats <= 0.5 ? (
+                          <path
+                            d={`M ${x - 2} ${topStaffY + lineGap * 1.4} C ${x + 3} ${topStaffY + lineGap * 1.4}, ${x + 3} ${topStaffY + lineGap * 2}, ${x - 2} ${topStaffY + lineGap * 2.1} L ${x - 4} ${topStaffY + lineGap * 3.1}`}
+                            fill="none"
+                            stroke="#1C1917"
+                            strokeWidth={1.7}
+                            strokeLinecap="round"
+                          />
+                        ) : (
+                          <path
+                            d={`M ${x - 2} ${topStaffY + lineGap * 0.9} L ${x + 3} ${topStaffY + lineGap * 1.7} L ${x - 3} ${topStaffY + lineGap * 2.4} L ${x + 3} ${topStaffY + lineGap * 3.1} C ${x - 1} ${topStaffY + lineGap * 3.2}, ${x - 3} ${topStaffY + lineGap * 3.6}, ${x + 1} ${topStaffY + lineGap * 3.9}`}
+                            fill="none"
+                            stroke="#1C1917"
+                            strokeWidth={1.8}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        )}
+                        <title>Silence ({note.durationBeats} tps) · Mesure {note.measure}</title>
+                      </g>
+                    ) : (
+                      <>
+                        {/* Ledger lines */}
+                        {ledgerSteps.map((ls) => {
+                          const ly = bottomLineY - ls * halfGap;
+                          return (
+                            <line
+                              key={`led-${ls}`}
+                              x1={x - 10}
+                              y1={ly}
+                              x2={x + 10}
+                              y2={ly}
+                              stroke="#44403C"
+                              strokeWidth={1.1}
+                            />
+                          );
+                        })}
+
+                        {/* Accidental */}
+                        {accidental && (
+                          <text
+                            x={x - 15}
+                            y={y + 4.5}
+                            fontSize="14"
+                            fontWeight="700"
+                            fill={noteColor}
+                            fontFamily="Georgia, serif"
+                          >
+                            {accidental === '#' ? '♯' : '♭'}
+                          </text>
+                        )}
+
+                        {/* Notehead */}
+                        <ellipse
+                          cx={x}
+                          cy={y}
+                          rx={compact ? 5.2 : 6}
+                          ry={compact ? 3.8 : 4.4}
+                          transform={`rotate(-18 ${x} ${y})`}
+                          fill={isHollow ? '#FFFDF9' : noteColor}
+                          stroke={noteColor}
+                          strokeWidth={isHollow ? 1.8 : 1.2}
+                        />
+
+                        {/* Augmentation Dot (note pointée) */}
+                        {isDotted && (
+                          <circle
+                            cx={x + 10}
+                            cy={step % 2 === 0 ? y - 3 : y}
+                            r={1.9}
+                            fill={noteColor}
+                          />
+                        )}
+
+                        {/* Stem */}
+                        {hasStem && (
+                          <line
+                            x1={stemUp ? x + 5 : x - 5}
+                            y1={y}
+                            x2={stemUp ? x + 5 : x - 5}
+                            y2={stemTipY}
+                            stroke={noteColor}
+                            strokeWidth={1.4}
+                          />
+                        )}
+
+                        {/* Unbeamed Eighth-note Flag */}
+                        {note.durationBeats <= 0.5 && !beamed && (
+                          <path
+                            d={
+                              stemUp
+                                ? `M ${x + 5} ${stemTipY} C ${x + 12} ${stemTipY + 6}, ${x + 13} ${stemTipY + 14}, ${x + 8} ${stemTipY + 18}`
+                                : `M ${x - 5} ${stemTipY} C ${x + 2} ${stemTipY - 6}, ${x + 3} ${stemTipY - 14}, ${x - 2} ${stemTipY - 18}`
+                            }
+                            fill="none"
+                            stroke={noteColor}
+                            strokeWidth={1.6}
+                            strokeLinecap="round"
+                          />
+                        )}
+
+                        {/* Bowing marks (Tiré ⊓ / Poussé ∨) */}
+                        {note.bowing === 'down' && (
+                          <path
+                            d={`M ${x - 4.5} ${topStaffY - 30} L ${x - 4.5} ${topStaffY - 38} L ${x + 4.5} ${topStaffY - 38} L ${x + 4.5} ${topStaffY - 30}`}
+                            fill="none"
+                            stroke="#1C1917"
+                            strokeWidth={1.5}
+                          />
+                        )}
+                        {note.bowing === 'up' && (
+                          <path
+                            d={`M ${x - 4.5} ${topStaffY - 38} L ${x} ${topStaffY - 29} L ${x + 4.5} ${topStaffY - 38}`}
+                            fill="none"
+                            stroke="#1C1917"
+                            strokeWidth={1.5}
+                          />
+                        )}
+
+                        {/* Articulation marks */}
+                        {note.articulation === 'staccato' && (
+                          <circle
+                            cx={x}
+                            cy={stemUp ? y + 10 : y - 10}
+                            r={1.8}
+                            fill={noteColor}
+                          />
+                        )}
+                        {note.articulation === 'spiccato' && (
+                          <polygon
+                            points={
+                              stemUp
+                                ? `${x},${y + 14} ${x - 2.6},${y + 8} ${x + 2.6},${y + 8}`
+                                : `${x},${y - 14} ${x - 2.6},${y - 8} ${x + 2.6},${y - 8}`
+                            }
+                            fill={noteColor}
+                          />
+                        )}
+                        {note.articulation === 'martele' && (
+                          <text
+                            x={x}
+                            y={stemUp ? y + 16 : y - 9}
+                            textAnchor="middle"
+                            fontSize="12"
+                            fontWeight="700"
+                            fill={noteColor}
+                          >
+                            &gt;
+                          </text>
+                        )}
+
+                        {/* Vibrato wave */}
+                        {note.vibratoTarget && (
+                          <text
+                            x={x}
+                            y={topStaffY - 12}
+                            textAnchor="middle"
+                            fontSize="11"
+                            fill="#9A3412"
+                            fontFamily="Georgia, serif"
+                          >
+                            ∿
+                          </text>
+                        )}
+
+                        {/* Fingering & Position Shift Cue */}
+                        {note.finger && (
+                          <text
+                            x={x}
+                            y={topStaffY - 22}
+                            textAnchor="middle"
+                            fontSize="10"
+                            fontWeight="600"
+                            fill="#57534E"
+                            fontFamily="IBM Plex Mono, monospace"
+                          >
+                            {note.finger}
+                          </text>
+                        )}
+                        {note.shiftCue && note.position && (
+                          <text
+                            x={x}
+                            y={topStaffY - 34}
+                            textAnchor="middle"
+                            fontSize="9.5"
+                            fontWeight="600"
+                            fill="#9A3412"
+                            fontFamily="Plus Jakarta Sans, sans-serif"
+                          >
+                            ↗ {note.position}
+                          </text>
+                        )}
+
+                        {/* Dynamic marking below staff */}
+                        {showDynamic && (
+                          <text
+                            x={x}
+                            y={bottomLineY + 28}
+                            textAnchor="middle"
+                            fontSize="12"
+                            fontStyle="italic"
+                            fontWeight="700"
+                            fill="#44403C"
+                            fontFamily="Fraunces, Georgia, serif"
+                          >
+                            {note.dynamic === 'cresc'
+                              ? 'cresc.'
+                              : note.dynamic === 'decresc'
+                                ? 'dim.'
+                                : note.dynamic}
+                          </text>
+                        )}
+
+                        {/* Cents error annotation when evaluated */}
+                        {metric && metric.status !== 'juste' && (
+                          <text
+                            x={x}
+                            y={bottomLineY + 43}
+                            textAnchor="middle"
+                            fontSize="9.5"
+                            fontWeight="600"
+                            fill={metric.status === 'faux' ? '#B91C1C' : '#B45309'}
+                            fontFamily="IBM Plex Mono, monospace"
+                          >
+                            {metric.measuredCentsError > 0 ? '+' : ''}
+                            {Math.round(metric.measuredCentsError)}c
+                          </text>
+                        )}
+
+                        <title>
+                          {midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0)} · Mesure{' '}
+                          {note.measure} · {note.dynamic} · {note.articulation}
+                        </title>
+                      </>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        );
+      })}
+    </div>
+  );
+};

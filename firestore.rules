@@ -1,0 +1,272 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerUid(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidPillar(p) {
+      return p is string && p.size() <= 32 && p in ['justesse', 'demanche', 'vibrato', 'archet_dynamiques', 'repertoire'];
+    }
+
+    function isValidLevel(lvl) {
+      return lvl is string && lvl.size() <= 24 && lvl in ['debutant', 'intermediaire', 'avance'];
+    }
+
+    function isValidProfile(prof) {
+      return prof is string && prof.size() <= 32 && prof in ['debutant', 'bienveillant', 'conservatoire'];
+    }
+
+    function isValidSource(src) {
+      return src is string && src.size() <= 24 && src in ['technique', 'repertoire', 'pdf-local', 'photo-local', 'musicxml'];
+    }
+
+    function isStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isMapList(arr, minLen, maxLen) {
+      return arr is list && arr.size() >= minLen && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    // Master Gate: verify parent user profile exists and belongs to caller
+    function hasValidParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'referenceA4Hz', 'profile', 'calibratedMfDb',
+          'pureListeningMode', 'metronomeEnabled', 'droneEnabled',
+          'completedExercises', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'referenceA4Hz', 'profile', 'calibratedMfDb',
+          'pureListeningMode', 'metronomeEnabled', 'droneEnabled',
+          'completedExercises', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.referenceA4Hz is number && data.referenceA4Hz >= 390 && data.referenceA4Hz <= 466 &&
+        isValidProfile(data.profile) &&
+        data.calibratedMfDb is number && data.calibratedMfDb >= -80 && data.calibratedMfDb <= 0 &&
+        data.pureListeningMode is bool &&
+        data.metronomeEnabled is bool &&
+        data.droneEnabled is bool &&
+        isStringList(data.completedExercises, 60) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScore(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'composer', 'pillar', 'level', 'keySignature',
+          'sharpsOrFlats', 'timeBeats', 'timeBeatType', 'targetBpm', 'droneMidi',
+          'pedagogicalGoal', 'source', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'title', 'composer', 'pillar', 'level', 'keySignature',
+          'sharpsOrFlats', 'timeBeats', 'timeBeatType', 'targetBpm', 'droneMidi',
+          'pedagogicalGoal', 'source', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.composer is string && data.composer.size() <= 120 &&
+        isValidPillar(data.pillar) &&
+        isValidLevel(data.level) &&
+        data.keySignature is string && data.keySignature.size() >= 1 && data.keySignature.size() <= 40 &&
+        data.sharpsOrFlats is number && data.sharpsOrFlats >= -7 && data.sharpsOrFlats <= 7 &&
+        data.timeBeats is number && data.timeBeats >= 1 && data.timeBeats <= 12 &&
+        data.timeBeatType is number && data.timeBeatType >= 2 && data.timeBeatType <= 16 &&
+        data.targetBpm is number && data.targetBpm >= 30 && data.targetBpm <= 220 &&
+        data.droneMidi is number && data.droneMidi >= 48 && data.droneMidi <= 88 &&
+        data.pedagogicalGoal is string && data.pedagogicalGoal.size() <= 500 &&
+        isValidSource(data.source) &&
+        isMapList(data.notes, 1, 250) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLesson(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'teacherName', 'dateIso', 'durationSec',
+          'transcript', 'summary', 'piecesWorked', 'strengths', 'markers',
+          'workPoints', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'title', 'teacherName', 'dateIso', 'durationSec',
+          'transcript', 'summary', 'piecesWorked', 'strengths', 'markers',
+          'workPoints', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.teacherName is string && data.teacherName.size() <= 120 &&
+        data.dateIso is string && data.dateIso.size() >= 1 && data.dateIso.size() <= 40 &&
+        data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 18000 &&
+        data.transcript is string && data.transcript.size() <= 12000 &&
+        data.summary is string && data.summary.size() <= 2000 &&
+        isStringList(data.piecesWorked, 30) &&
+        isStringList(data.strengths, 20) &&
+        isMapList(data.markers, 0, 80) &&
+        isMapList(data.workPoints, 0, 30) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSession(data) {
+      return data.keys().hasAll([
+          'ownerId', 'pieceId', 'pieceTitle', 'pillar', 'dateIso',
+          'referenceA4Hz', 'intonationPct', 'dynamicsPct', 'articulationPct',
+          'passed', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'pieceId', 'pieceTitle', 'pillar', 'dateIso',
+          'referenceA4Hz', 'intonationPct', 'dynamicsPct', 'articulationPct',
+          'passed', 'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.pieceId) &&
+        data.pieceTitle is string && data.pieceTitle.size() >= 1 && data.pieceTitle.size() <= 160 &&
+        isValidPillar(data.pillar) &&
+        data.dateIso is string && data.dateIso.size() >= 1 && data.dateIso.size() <= 40 &&
+        data.referenceA4Hz is number && data.referenceA4Hz >= 390 && data.referenceA4Hz <= 466 &&
+        data.intonationPct is number && data.intonationPct >= 0 && data.intonationPct <= 100 &&
+        data.dynamicsPct is number && data.dynamicsPct >= 0 && data.dynamicsPct <= 100 &&
+        data.articulationPct is number && data.articulationPct >= 0 && data.articulationPct <= 100 &&
+        data.passed is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isOwnerUid(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwnerUid(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwnerUid(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'referenceA4Hz', 'profile', 'calibratedMfDb',
+            'pureListeningMode', 'metronomeEnabled', 'droneEnabled', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'completedExercises', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'referenceA4Hz', 'profile', 'calibratedMfDb',
+            'pureListeningMode', 'metronomeEnabled', 'droneEnabled',
+            'completedExercises', 'updatedAt'
+          ])
+        );
+      allow delete: if isOwnerUid(userId) && isValidId(userId);
+
+      // Repertoire & Converted Scores Subcollection
+      match /scores/{scoreId} {
+        allow get: if isOwnerUid(userId) && isValidId(userId) && isValidId(scoreId) && hasValidParentUser(userId);
+        allow list: if isOwnerUid(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwnerUid(userId) &&
+          isValidId(userId) &&
+          isValidId(scoreId) &&
+          isValidScore(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidParentUser(userId);
+        allow update: if isOwnerUid(userId) &&
+          isValidId(userId) &&
+          isValidId(scoreId) &&
+          isValidScore(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'composer', 'pillar', 'level', 'keySignature',
+            'sharpsOrFlats', 'timeBeats', 'timeBeatType', 'targetBpm',
+            'droneMidi', 'pedagogicalGoal', 'source', 'notes', 'updatedAt'
+          ]) &&
+          hasValidParentUser(userId);
+        allow delete: if isOwnerUid(userId) && isValidId(userId) && isValidId(scoreId) && hasValidParentUser(userId);
+      }
+
+      // Recorded Lesson Reports Subcollection
+      match /lessons/{lessonId} {
+        allow get: if isOwnerUid(userId) && isValidId(userId) && isValidId(lessonId) && hasValidParentUser(userId);
+        allow list: if isOwnerUid(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwnerUid(userId) &&
+          isValidId(userId) &&
+          isValidId(lessonId) &&
+          isValidLesson(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidParentUser(userId);
+        allow update: if isOwnerUid(userId) &&
+          isValidId(userId) &&
+          isValidId(lessonId) &&
+          isValidLesson(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['workPoints', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'teacherName', 'summary', 'workPoints', 'updatedAt'])
+          ) &&
+          hasValidParentUser(userId);
+        allow delete: if isOwnerUid(userId) && isValidId(userId) && isValidId(lessonId) && hasValidParentUser(userId);
+      }
+
+      // Append-Only Practice Sessions Subcollection
+      match /sessions/{sessionId} {
+        allow get: if isOwnerUid(userId) && isValidId(userId) && isValidId(sessionId) && hasValidParentUser(userId);
+        allow list: if isOwnerUid(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwnerUid(userId) &&
+          isValidId(userId) &&
+          isValidId(sessionId) &&
+          isValidSession(incoming()) &&
+          incoming().createdAt == request.time &&
+          hasValidParentUser(userId);
+        allow update: if false;
+        allow delete: if isOwnerUid(userId) && isValidId(userId) && isValidId(sessionId) && hasValidParentUser(userId);
+      }
+    }
+  }
+}

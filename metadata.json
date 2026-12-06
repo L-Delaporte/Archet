@@ -1,0 +1,6 @@
+{
+  "name": "L'Archet — Compagnon de Pratique du Violon",
+  "description": "Professeur virtuel de violon avec analyse audio locale en temps réel (justesse au Hz près, vibrato, dynamiques, articulation), parcours techniques, conversion 100 % locale de partitions PDF/photo et comptes rendus de cours intelligents.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

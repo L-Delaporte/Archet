@@ -1,0 +1,1892 @@
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import QRCode from 'qrcode';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Copy,
+  Ear,
+  Eye,
+  Gauge,
+  Headphones,
+  Mic,
+  Play,
+  RefreshCw,
+  Repeat,
+  Square,
+  Tablet,
+  Volume2,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import {
+  LEVEL_LABELS,
+  PEDAGOGICAL_PROFILES,
+  PILLAR_META,
+  TECHNICAL_EXERCISES,
+} from '../data/curriculum';
+import {
+  computeTargetCentsError,
+  type LiveAudioFrame,
+  midiToFreq,
+  midiToFrenchLabel,
+  PhraseTakeRecorder,
+  ViolinAudioMonitor,
+  violinSynth,
+} from '../services/audioEngine';
+import {evaluatePhraseLocallyOffline} from '../services/offlineEvaluator';
+import {
+  type PupitreLiveState,
+  type PupitreRemoteCommand,
+  PupitreSyncClient,
+} from '../services/pupitreSync';
+import type {
+  AppSettings,
+  NotePerformanceMetric,
+  PhraseTelemetry,
+  PracticePlayMode,
+  PracticeSessionRecord,
+  ScoreNote,
+  ScorePiece,
+  TeacherEvaluation,
+  WeakNoteEntry,
+} from '../types';
+import {EngravedScore} from './EngravedScore';
+
+interface PracticeStudioProps {
+  piece: ScorePiece;
+  settings: AppSettings;
+  initialLoopMeasure?: number | null;
+  onUpdateSettings: (partial: Partial<AppSettings>) => void;
+  onRecordSession: (record: PracticeSessionRecord) => void;
+  onSelectPiece?: (piece: ScorePiece) => void;
+  onBack: () => void;
+}
+
+type StudioPhase = 'idle' | 'countdown' | 'listening' | 'evaluating' | 'results';
+
+export const PracticeStudio: React.FC<PracticeStudioProps> = ({
+  piece,
+  settings,
+  initialLoopMeasure = null,
+  onUpdateSettings,
+  onRecordSession,
+  onSelectPiece,
+  onBack,
+}) => {
+  const profile = PEDAGOGICAL_PROFILES[settings.profile];
+  const intonationMode = settings.intonationMode ?? 'equal';
+
+  const [bpm, setBpm] = useState(piece.targetBpm);
+  const [playMode, setPlayMode] = useState<PracticePlayMode>(
+    settings.defaultPlayMode ?? 'metronome',
+  );
+  const [phase, setPhase] = useState<StudioPhase>('idle');
+  const [countdownBeat, setCountdownBeat] = useState(0);
+  const [activeNoteIndex, setActiveNoteIndex] = useState(-1);
+  const [isPlayingRef, setIsPlayingRef] = useState(false);
+  const [droneActive, setDroneActive] = useState(profile.autoDrone);
+  const [loopMeasure, setLoopMeasure] = useState<number | null>(initialLoopMeasure);
+  const [consecutiveLoopPasses, setConsecutiveLoopPasses] = useState(0);
+  const [loopReadyToChain, setLoopReadyToChain] = useState(false);
+  const [liveFrame, setLiveFrame] = useState<LiveAudioFrame | null>(null);
+  const [waitHintText, setWaitHintText] = useState<string | null>(null);
+  const [isCalibrating, setIsCalibrating] = useState(false);
+  const [calibrationMsg, setCalibrationMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [lastMetrics, setLastMetrics] = useState<NotePerformanceMetric[]>([]);
+  const [evaluation, setEvaluation] = useState<TeacherEvaluation | null>(null);
+
+  // Student's own recorded phrase take for side-by-side ear comparison
+  const [takeAudioUrl, setTakeAudioUrl] = useState<string | null>(null);
+  const [isPlayingTake, setIsPlayingTake] = useState(false);
+  const takeAudioElRef = useRef<HTMLAudioElement | null>(null);
+
+  // Real-time Tablet Pupitre Sync (Host) + QR code
+  const [pupitreSharing, setPupitreSharing] = useState(false);
+  const [pupitreCode, setPupitreCode] = useState<string | null>(null);
+  const [pupitreQrDataUrl, setPupitreQrDataUrl] = useState<string | null>(null);
+  const [pupitreStatus, setPupitreStatus] = useState<
+    'connecting' | 'connected' | 'reconnecting' | 'disconnected'
+  >('disconnected');
+  const [tabletCount, setTabletCount] = useState(0);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const monitorRef = useRef<ViolinAudioMonitor | null>(null);
+  const takeRecorderRef = useRef<PhraseTakeRecorder | null>(null);
+  const timersRef = useRef<number[]>([]);
+  const capturedSamplesRef = useRef<Map<string, LiveAudioFrame[]>>(new Map());
+  const currentNoteIdRef = useRef<string | null>(null);
+  const phraseStartTimeRef = useRef<number>(0);
+
+  // Adaptive / Wait-Mode cursor state refs
+  const waitStateRef = useRef<{
+    active: boolean;
+    mode: PracticePlayMode;
+    notes: ScoreNote[];
+    localIdx: number;
+    noteEnteredMs: number;
+    inTuneSinceMs: number | null;
+    nextNoteMatchFrames: number;
+    beatMs: number;
+  } | null>(null);
+
+  const pupitreClientRef = useRef<PupitreSyncClient | null>(null);
+  const lastLiveFramePushRef = useRef<number>(0);
+  const remoteHandlerRef = useRef<(cmd: PupitreRemoteCommand, value: unknown) => void>(() => {});
+
+  const activeNotes = useMemo(() => {
+    if (loopMeasure === null) return piece.notes;
+    const subset = piece.notes.filter((n) => n.measure === loopMeasure);
+    return subset.length > 0 ? subset : piece.notes;
+  }, [piece.notes, loopMeasure]);
+
+  const measureNumbers = useMemo(
+    () => Array.from(new Set(piece.notes.map((n) => n.measure))).sort((a, b) => a - b),
+    [piece.notes],
+  );
+
+  // Adjacent exercises in the same technical pillar progression (Découverte -> Avancé)
+  const pillarProgression = useMemo(() => {
+    if (piece.source !== 'technique') {
+      return {prev: null as ScorePiece | null, next: null as ScorePiece | null, total: 0};
+    }
+    const list = TECHNICAL_EXERCISES.filter((e) => e.pillar === piece.pillar).sort(
+      (a, b) => (a.stage ?? 0) - (b.stage ?? 0),
+    );
+    const idx = list.findIndex((e) => e.id === piece.id);
+    return {
+      prev: idx > 0 ? list[idx - 1] : null,
+      next: idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null,
+      total: list.length,
+    };
+  }, [piece.id, piece.pillar, piece.source]);
+
+  useEffect(() => {
+    setBpm(
+      initialLoopMeasure !== null
+        ? Math.max(44, Math.round(piece.targetBpm * profile.loopTempoRatio))
+        : piece.targetBpm,
+    );
+    setLoopMeasure(initialLoopMeasure);
+    setConsecutiveLoopPasses(0);
+    setLoopReadyToChain(false);
+    setEvaluation(null);
+    setLastMetrics([]);
+    setPhase('idle');
+    setWaitHintText(null);
+    setErrorMsg(null);
+    setTakeAudioUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  }, [piece.id, piece.targetBpm, initialLoopMeasure, profile.loopTempoRatio]);
+
+  useEffect(() => {
+    if (droneActive) {
+      violinSynth.startDrone(
+        piece.droneMidi ?? 69,
+        settings.referenceA4Hz,
+        intonationMode,
+        piece.sharpsOrFlats,
+      );
+    } else {
+      violinSynth.stopDrone();
+    }
+    return () => {
+      violinSynth.stopDrone();
+    };
+  }, [droneActive, piece.droneMidi, settings.referenceA4Hz, intonationMode, piece.sharpsOrFlats]);
+
+  // Generate QR code whenever pupitreCode changes
+  useEffect(() => {
+    if (!pupitreCode) {
+      setPupitreQrDataUrl(null);
+      return;
+    }
+    const url = `${window.location.origin}/?pupitre=${pupitreCode}`;
+    void QRCode.toDataURL(url, {
+      width: 180,
+      margin: 1,
+      color: {dark: '#1C1917', light: '#FFFDF9'},
+    })
+      .then((dataUrl) => setPupitreQrDataUrl(dataUrl))
+      .catch(() => setPupitreQrDataUrl(null));
+  }, [pupitreCode]);
+
+  useEffect(() => {
+    return () => {
+      clearAllTimers();
+      monitorRef.current?.stop();
+      violinSynth.stopSequence();
+      violinSynth.stopDrone();
+      pupitreClientRef.current?.disconnect();
+      pupitreClientRef.current = null;
+      if (takeAudioElRef.current) {
+        takeAudioElRef.current.pause();
+      }
+    };
+  }, []);
+
+  function clearAllTimers() {
+    timersRef.current.forEach((id) => window.clearTimeout(id));
+    timersRef.current = [];
+  }
+
+  const handlePlayReference = (notesOverride?: ScoreNote[], bpmOverride?: number) => {
+    if (isPlayingTake && takeAudioElRef.current) {
+      takeAudioElRef.current.pause();
+      setIsPlayingTake(false);
+    }
+    if (isPlayingRef) {
+      violinSynth.stopSequence();
+      setIsPlayingRef(false);
+      setActiveNoteIndex(-1);
+      return;
+    }
+    const targetNotes = notesOverride ?? activeNotes;
+    const targetTempo = bpmOverride ?? bpm;
+    setIsPlayingRef(true);
+    violinSynth.playNotesSequence({
+      notes: targetNotes,
+      bpm: targetTempo,
+      referenceA4Hz: settings.referenceA4Hz,
+      intonationMode,
+      sharpsOrFlats: piece.sharpsOrFlats,
+      onNoteIndex: (localIdx) => {
+        if (localIdx < 0) {
+          setActiveNoteIndex(-1);
+        } else {
+          const noteId = targetNotes[localIdx]?.id;
+          const globalIdx = piece.notes.findIndex((n) => n.id === noteId);
+          setActiveNoteIndex(globalIdx);
+        }
+      },
+      onComplete: () => {
+        setIsPlayingRef(false);
+        setActiveNoteIndex(-1);
+      },
+    });
+  };
+
+  const handleTogglePlayOwnTake = () => {
+    if (!takeAudioUrl) return;
+    if (isPlayingRef) {
+      violinSynth.stopSequence();
+      setIsPlayingRef(false);
+      setActiveNoteIndex(-1);
+    }
+    if (!takeAudioElRef.current) {
+      takeAudioElRef.current = new Audio(takeAudioUrl);
+      takeAudioElRef.current.onended = () => setIsPlayingTake(false);
+    } else if (takeAudioElRef.current.src !== takeAudioUrl) {
+      takeAudioElRef.current.src = takeAudioUrl;
+    }
+
+    if (isPlayingTake) {
+      takeAudioElRef.current.pause();
+      takeAudioElRef.current.currentTime = 0;
+      setIsPlayingTake(false);
+    } else {
+      takeAudioElRef.current.currentTime = 0;
+      void takeAudioElRef.current.play().then(() => setIsPlayingTake(true)).catch(() => {});
+    }
+  };
+
+  const handleCalibrateMf = async () => {
+    setErrorMsg(null);
+    setCalibrationMsg('Jouez une corde à vide mezzo-forte (mf) pendant 2 secondes…');
+    setIsCalibrating(true);
+    const dbSamples: number[] = [];
+    try {
+      const monitor = new ViolinAudioMonitor({
+        referenceA4Hz: settings.referenceA4Hz,
+        calibratedMfDb: settings.calibratedMfDb,
+        onFrame: (frame) => {
+          if (frame.rmsDb > -65) dbSamples.push(frame.rmsDb);
+        },
+      });
+      await monitor.start();
+      window.setTimeout(() => {
+        monitor.stop();
+        setIsCalibrating(false);
+        if (dbSamples.length >= 5) {
+          dbSamples.sort((a, b) => a - b);
+          const medianDb = Number(dbSamples[Math.floor(dbSamples.length / 2)].toFixed(1));
+          onUpdateSettings({calibratedMfDb: medianDb});
+          setCalibrationMsg(`Référence mf calibrée à ${medianDb} dBFS.`);
+        } else {
+          setCalibrationMsg('Signal trop faible : rapprochez le micro et réessayez.');
+        }
+      }, 2000);
+    } catch {
+      setIsCalibrating(false);
+      setCalibrationMsg(null);
+      setErrorMsg('Accès au microphone requis pour la calibration mf.');
+    }
+  };
+
+  function computeMetricsFromSamples(
+    notes: ScoreNote[],
+    samplesMap: Map<string, LiveAudioFrame[]>,
+  ): PhraseTelemetry {
+    const tol = profile.centsTolerance;
+    const playableNotes = notes.filter((n) => !n.isRest && n.midi > 0);
+    const noteMetrics: NotePerformanceMetric[] = playableNotes.map((note) => {
+      const frames = samplesMap.get(note.id) ?? [];
+      const pitched = frames.filter((f) => f.frequency !== null && f.midi !== null);
+
+      let measuredCentsError = 0;
+      let pitchStabilityCents = 0;
+      let vibratoRateHz = 0;
+      let vibratoWidthCents = 0;
+      let measuredRelativeDb = -18;
+      let attackSlopeScore = 0.5;
+      let interNoteSilenceRatio = 0.15;
+      let spectralFluxScore = 0.2;
+      let spectralCentroidHz = 0;
+
+      if (pitched.length > 0) {
+        const centsArr = pitched.map((f) =>
+          computeTargetCentsError({
+            measuredFreq: f.frequency as number,
+            expectedMidi: note.midi,
+            referenceA4Hz: settings.referenceA4Hz,
+            intonationMode,
+            sharpsOrFlats: piece.sharpsOrFlats,
+          }),
+        );
+        const clamped = centsArr.map((c) => Math.max(-120, Math.min(120, c))).sort((a, b) => a - b);
+        measuredCentsError = Number(clamped[Math.floor(clamped.length / 2)].toFixed(1));
+
+        const mean = clamped.reduce((a, b) => a + b, 0) / clamped.length;
+        pitchStabilityCents = Number(
+          Math.sqrt(clamped.reduce((a, b) => a + (b - mean) ** 2, 0) / clamped.length).toFixed(1),
+        );
+
+        const vibRates = pitched.map((f) => f.vibratoRateHz).filter((v) => v > 0);
+        if (vibRates.length > 0) {
+          vibratoRateHz = Number((vibRates.reduce((a, b) => a + b, 0) / vibRates.length).toFixed(1));
+        }
+        const vibWidths = pitched.map((f) => f.vibratoWidthCents).filter((v) => v > 0);
+        if (vibWidths.length > 0) {
+          vibratoWidthCents = Math.round(
+            vibWidths.reduce((a, b) => a + b, 0) / vibWidths.length,
+          );
+        }
+
+        const relDbs = frames.map((f) => f.relativeDb).sort((a, b) => a - b);
+        measuredRelativeDb = Number(relDbs[Math.floor(relDbs.length * 0.7)].toFixed(1));
+
+        // Combine RMS attack rise with spectral flux transient crispness
+        const headCount = Math.max(2, Math.floor(frames.length * 0.28));
+        const headFrames = frames.slice(0, headCount);
+        const headDbs = headFrames.map((f) => f.rmsDb);
+        const rise = Math.max(...headDbs) - headDbs[0];
+        const maxHeadFlux = Math.max(0, ...headFrames.map((f) => f.spectralFlux));
+        spectralFluxScore = Number(Math.min(1, maxHeadFlux * 2.2).toFixed(2));
+        const rmsSlope = Math.max(0, Math.min(1, rise / 24));
+        attackSlopeScore = Number(Math.min(1, rmsSlope * 0.6 + spectralFluxScore * 0.4).toFixed(2));
+
+        const centroids = pitched.map((f) => f.spectralCentroidHz).filter((c) => c > 0);
+        if (centroids.length > 0) {
+          spectralCentroidHz = Math.round(
+            centroids.reduce((a, b) => a + b, 0) / centroids.length,
+          );
+        }
+
+        const tailFrames = frames.slice(Math.floor(frames.length * 0.72));
+        const quietTail = tailFrames.filter((f) => f.rmsDb < settings.calibratedMfDb - 14).length;
+        interNoteSilenceRatio =
+          tailFrames.length > 0 ? Number((quietTail / tailFrames.length).toFixed(2)) : 0;
+      } else {
+        measuredCentsError = -45;
+      }
+
+      const absErr = Math.abs(measuredCentsError);
+      const status: NotePerformanceMetric['status'] =
+        pitched.length === 0
+          ? 'faux'
+          : absErr <= tol
+            ? 'juste'
+            : absErr <= tol * 1.7
+              ? 'ajuster'
+              : 'faux';
+
+      return {
+        noteId: note.id,
+        measure: note.measure,
+        expectedMidi: note.midi,
+        expectedNoteLabel: midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0),
+        measuredCentsError,
+        pitchStabilityCents,
+        vibratoRateHz,
+        vibratoWidthCents,
+        expectedDynamic: note.dynamic,
+        measuredRelativeDb,
+        expectedArticulation: note.articulation,
+        attackSlopeScore,
+        interNoteSilenceRatio,
+        spectralFluxScore,
+        spectralCentroidHz,
+        detectedSamples: pitched.length,
+        status,
+      };
+    });
+
+    return buildTelemetryEnvelope(noteMetrics);
+  }
+
+  function buildTelemetryEnvelope(noteMetrics: NotePerformanceMetric[]): PhraseTelemetry {
+    const absErrors = noteMetrics.map((n) => Math.abs(n.measuredCentsError));
+    const meanAbsCents = Number(
+      (absErrors.reduce((a, b) => a + b, 0) / Math.max(1, absErrors.length)).toFixed(1),
+    );
+    const maxAbsCents = Number(Math.max(0, ...absErrors).toFixed(1));
+    const inTuneRatio = Number(
+      (
+        noteMetrics.filter((n) => n.status === 'juste').length / Math.max(1, noteMetrics.length)
+      ).toFixed(2),
+    );
+
+    const dbs = noteMetrics.map((n) => n.measuredRelativeDb);
+    const dynamicContrastDb =
+      dbs.length > 0 ? Number((Math.max(...dbs) - Math.min(...dbs)).toFixed(1)) : 0;
+
+    const dynMatches = noteMetrics.filter((n) => {
+      if (n.expectedDynamic === 'p') return n.measuredRelativeDb <= -2.5;
+      if (n.expectedDynamic === 'f') return n.measuredRelativeDb >= 2.5;
+      return n.measuredRelativeDb >= -6 && n.measuredRelativeDb <= 6;
+    }).length;
+    const dynamicMatchRatio = Number((dynMatches / Math.max(1, noteMetrics.length)).toFixed(2));
+
+    const artMatches = noteMetrics.filter((n) => {
+      if (n.expectedArticulation === 'legato') return n.interNoteSilenceRatio <= 0.25;
+      if (n.expectedArticulation === 'staccato') {
+        return n.interNoteSilenceRatio >= 0.32 || (n.spectralFluxScore ?? 0) >= 0.35;
+      }
+      if (n.expectedArticulation === 'spiccato') {
+        return n.interNoteSilenceRatio >= 0.35 && n.attackSlopeScore >= 0.4;
+      }
+      if (n.expectedArticulation === 'martele') {
+        return n.attackSlopeScore >= 0.5 || (n.spectralFluxScore ?? 0) >= 0.45;
+      }
+      return true;
+    }).length;
+    const articulationMatchRatio = Number(
+      (artMatches / Math.max(1, noteMetrics.length)).toFixed(2),
+    );
+
+    const vibratoNotes = noteMetrics.filter((n) => n.vibratoRateHz >= 3);
+    const vibratoPresentRatio = Number(
+      (vibratoNotes.length / Math.max(1, noteMetrics.length)).toFixed(2),
+    );
+
+    const byMeasure = new Map<number, number[]>();
+    noteMetrics.forEach((n) => {
+      const arr = byMeasure.get(n.measure) ?? [];
+      arr.push(Math.abs(n.measuredCentsError));
+      byMeasure.set(n.measure, arr);
+    });
+    let weakestMeasure = noteMetrics[0]?.measure ?? 1;
+    let weakestAvg = -1;
+    byMeasure.forEach((errs, m) => {
+      const avg = errs.reduce((a, b) => a + b, 0) / errs.length;
+      if (avg > weakestAvg) {
+        weakestAvg = avg;
+        weakestMeasure = m;
+      }
+    });
+
+    return {
+      pieceId: piece.id,
+      pieceTitle: piece.title,
+      pillar: piece.pillar,
+      level: piece.level,
+      profile: settings.profile,
+      referenceA4Hz: settings.referenceA4Hz,
+      intonationMode,
+      playMode,
+      targetBpm: piece.targetBpm,
+      playedBpm: bpm,
+      isLoopAttempt: loopMeasure !== null,
+      loopMeasure: loopMeasure ?? undefined,
+      noteMetrics,
+      aggregate: {
+        meanAbsCents,
+        maxAbsCents,
+        inTuneRatio,
+        dynamicContrastDb,
+        dynamicMatchRatio,
+        articulationMatchRatio,
+        vibratoPresentRatio,
+        weakestMeasure,
+        weakestMeasureAvgCents: Number(Math.max(0, weakestAvg).toFixed(1)),
+      },
+    };
+  }
+
+  function applyTeacherEvaluation(teacherEval: TeacherEvaluation, telemetry: PhraseTelemetry) {
+    setEvaluation(teacherEval);
+    setPhase('results');
+
+    const passed = !teacherEval.shouldLoopMeasure.decision;
+    if (loopMeasure !== null) {
+      if (passed) {
+        setConsecutiveLoopPasses((prev) => {
+          const next = prev + 1;
+          if (next >= profile.requiredConsecutivePasses) {
+            setLoopReadyToChain(true);
+          }
+          return next;
+        });
+      } else {
+        setConsecutiveLoopPasses(0);
+        setLoopReadyToChain(false);
+      }
+    } else {
+      setLoopReadyToChain(false);
+    }
+
+    const durationSec =
+      phraseStartTimeRef.current > 0
+        ? Math.max(4, Math.round((performance.now() - phraseStartTimeRef.current) / 1000))
+        : Math.max(6, Math.round((activeNotes.reduce((a, n) => a + n.durationBeats, 0) * 60) / bpm));
+
+    const weakNotes: WeakNoteEntry[] = telemetry.noteMetrics
+      .filter((n) => n.status !== 'juste' && n.detectedSamples > 0)
+      .sort((a, b) => Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError))
+      .slice(0, 4)
+      .map((n) => ({
+        noteLabel: n.expectedNoteLabel,
+        midi: n.expectedMidi,
+        centsError: Math.round(n.measuredCentsError),
+      }));
+
+    onRecordSession({
+      id: `sess-${Date.now()}`,
+      pieceId: piece.id,
+      pieceTitle: piece.title,
+      pillar: piece.pillar,
+      dateIso: new Date().toISOString(),
+      referenceA4Hz: settings.referenceA4Hz,
+      intonationPct: teacherEval.intonation.normalized,
+      dynamicsPct: teacherEval.dynamics.normalized,
+      articulationPct: teacherEval.articulation.normalized,
+      passed,
+      durationSec,
+      weakNotes,
+    });
+  }
+
+  async function submitTelemetryToTeacher(telemetry: PhraseTelemetry) {
+    setPhase('evaluating');
+    setErrorMsg(null);
+    setLastMetrics(telemetry.noteMetrics);
+
+    // Offline immediate path: never block practice in an offline rehearsal room
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
+      applyTeacherEvaluation(localEval, telemetry);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/evaluate-phrase', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(telemetry),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || `Erreur serveur (${res.status})`);
+      }
+      applyTeacherEvaluation(data as TeacherEvaluation, telemetry);
+    } catch {
+      // Seamless automatic fallback to 100% local evaluation on network failure
+      const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
+      applyTeacherEvaluation(localEval, telemetry);
+    }
+  }
+
+  const finishLivePhrase = useCallback(
+    async (notesToEvaluate: ScoreNote[]) => {
+      clearAllTimers();
+      waitStateRef.current = null;
+      setWaitHintText(null);
+      currentNoteIdRef.current = null;
+      setActiveNoteIndex(-1);
+      setLiveFrame(null);
+
+      // Finalize student take audio recording
+      const recordedBlob = await (takeRecorderRef.current?.stop() ?? Promise.resolve(null));
+      takeRecorderRef.current = null;
+      if (recordedBlob && recordedBlob.size > 0) {
+        const nextUrl = URL.createObjectURL(recordedBlob);
+        setTakeAudioUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return nextUrl;
+        });
+      }
+
+      monitorRef.current?.stop();
+      monitorRef.current = null;
+
+      const telemetry = computeMetricsFromSamples(notesToEvaluate, capturedSamplesRef.current);
+      void submitTelemetryToTeacher(telemetry);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [piece, settings, bpm, loopMeasure, profile, playMode, intonationMode],
+  );
+
+  const handleStopListening = () => {
+    clearAllTimers();
+    waitStateRef.current = null;
+    setWaitHintText(null);
+    void takeRecorderRef.current?.stop();
+    takeRecorderRef.current = null;
+    monitorRef.current?.stop();
+    monitorRef.current = null;
+    currentNoteIdRef.current = null;
+    setActiveNoteIndex(-1);
+    setLiveFrame(null);
+    setPhase('idle');
+  };
+
+  const advanceAdaptiveCursor = useCallback(
+    (nextLocalIdx: number) => {
+      const st = waitStateRef.current;
+      if (!st || !st.active) return;
+
+      // Auto-skip rests in wait/flexible modes
+      let idx = nextLocalIdx;
+      while (idx < st.notes.length && (st.notes[idx].isRest || st.notes[idx].midi <= 0)) {
+        idx++;
+      }
+
+      if (idx >= st.notes.length) {
+        st.active = false;
+        void finishLivePhrase(st.notes);
+        return;
+      }
+
+      st.localIdx = idx;
+      st.noteEnteredMs = performance.now();
+      st.inTuneSinceMs = null;
+      st.nextNoteMatchFrames = 0;
+
+      const note = st.notes[idx];
+      currentNoteIdRef.current = note.id;
+      const globalIdx = piece.notes.findIndex((n) => n.id === note.id);
+      setActiveNoteIndex(globalIdx);
+      if (st.mode === 'wait') {
+        setWaitHintText(
+          `Jouez et tenez juste : ${midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0)}`,
+        );
+      } else {
+        setWaitHintText(null);
+      }
+    },
+    [piece.notes, piece.sharpsOrFlats, finishLivePhrase],
+  );
+
+  const handleStartLivePhrase = async () => {
+    setErrorMsg(null);
+    setEvaluation(null);
+    setLastMetrics([]);
+    setLoopReadyToChain(false);
+    setWaitHintText(null);
+    violinSynth.stopSequence();
+    setIsPlayingRef(false);
+    if (isPlayingTake && takeAudioElRef.current) {
+      takeAudioElRef.current.pause();
+      setIsPlayingTake(false);
+    }
+
+    capturedSamplesRef.current = new Map();
+    activeNotes.forEach((n) => capturedSamplesRef.current.set(n.id, []));
+    const tol = profile.centsTolerance;
+    const beatMs = (60 / bpm) * 1000;
+
+    try {
+      const monitor = new ViolinAudioMonitor({
+        referenceA4Hz: settings.referenceA4Hz,
+        calibratedMfDb: settings.calibratedMfDb,
+        onFrame: (frame) => {
+          setLiveFrame(frame);
+          const nid = currentNoteIdRef.current;
+          if (nid) {
+            capturedSamplesRef.current.get(nid)?.push(frame);
+          }
+
+          // Adaptive Wait Mode & Flexible Rubato Score Following
+          const ws = waitStateRef.current;
+          if (!ws || !ws.active) return;
+          const currentNote = ws.notes[ws.localIdx];
+          if (!currentNote) return;
+
+          const now = frame.timestampMs;
+          const elapsedOnNoteMs = now - ws.noteEnteredMs;
+          const expectedDurMs = currentNote.durationBeats * ws.beatMs;
+
+          if (ws.mode === 'wait') {
+            if (frame.frequency) {
+              const err = computeTargetCentsError({
+                measuredFreq: frame.frequency,
+                expectedMidi: currentNote.midi,
+                referenceA4Hz: settings.referenceA4Hz,
+                intonationMode,
+                sharpsOrFlats: piece.sharpsOrFlats,
+              });
+              const waitTol = Math.max(14, tol * 1.25);
+              if (Math.abs(err) <= waitTol) {
+                if (ws.inTuneSinceMs === null) {
+                  ws.inTuneSinceMs = now;
+                } else if (now - ws.inTuneSinceMs >= 220) {
+                  advanceAdaptiveCursor(ws.localIdx + 1);
+                }
+              } else {
+                ws.inTuneSinceMs = null;
+                const dirHint = err > 0 ? 'trop haut ↓' : 'trop bas ↑';
+                setWaitHintText(
+                  `${midiToFrenchLabel(currentNote.midi, piece.sharpsOrFlats < 0)} attendu (${dirHint}, ${err > 0 ? '+' : ''}${Math.round(err)} c)`,
+                );
+              }
+            } else {
+              ws.inTuneSinceMs = null;
+            }
+          } else if (ws.mode === 'flexible') {
+            // Flexible rubato score follower:
+            // 1. After 55% of nominal duration, if violinist transitions cleanly to the next note's pitch (or strong onset on same pitch), advance smoothly.
+            // 2. Hard cap at 1.65x nominal duration so missed notes never stall forever.
+            const nextNote = ws.notes[ws.localIdx + 1];
+            if (elapsedOnNoteMs >= expectedDurMs * 0.55 && nextNote && !nextNote.isRest) {
+              if (nextNote.midi === currentNote.midi) {
+                if (frame.onsetDetected && elapsedOnNoteMs >= expectedDurMs * 0.72) {
+                  advanceAdaptiveCursor(ws.localIdx + 1);
+                  return;
+                }
+              } else if (frame.frequency) {
+                const errNext = Math.abs(
+                  computeTargetCentsError({
+                    measuredFreq: frame.frequency,
+                    expectedMidi: nextNote.midi,
+                    referenceA4Hz: settings.referenceA4Hz,
+                    intonationMode,
+                    sharpsOrFlats: piece.sharpsOrFlats,
+                  }),
+                );
+                if (errNext <= 45) {
+                  ws.nextNoteMatchFrames++;
+                  if (ws.nextNoteMatchFrames >= 3) {
+                    advanceAdaptiveCursor(ws.localIdx + 1);
+                    return;
+                  }
+                } else {
+                  ws.nextNoteMatchFrames = 0;
+                }
+              }
+            }
+            if (elapsedOnNoteMs >= Math.max(450, expectedDurMs * 1.55)) {
+              advanceAdaptiveCursor(ws.localIdx + 1);
+            }
+          }
+        },
+      });
+      await monitor.start();
+      monitorRef.current = monitor;
+
+      // Start recording the violinist's own audio take on the same mic stream
+      const stream = monitor.getStream();
+      if (stream) {
+        const rec = new PhraseTakeRecorder();
+        rec.start(stream);
+        takeRecorderRef.current = rec;
+      }
+    } catch {
+      setErrorMsg(
+        'Microphone inaccessible ou refusé. Autorisez le micro ou utilisez « Essai guidé sans micro » pour tester le bilan du professeur.',
+      );
+      return;
+    }
+
+    phraseStartTimeRef.current = performance.now();
+
+    // Wait mode starts immediately without countdown!
+    if (playMode === 'wait') {
+      setPhase('listening');
+      setCountdownBeat(0);
+      waitStateRef.current = {
+        active: true,
+        mode: 'wait',
+        notes: activeNotes,
+        localIdx: 0,
+        noteEnteredMs: performance.now(),
+        inTuneSinceMs: null,
+        nextNoteMatchFrames: 0,
+        beatMs,
+      };
+      advanceAdaptiveCursor(0);
+      return;
+    }
+
+    const countBeats = piece.timeSignature[0];
+    setPhase('countdown');
+
+    for (let b = 0; b < countBeats; b++) {
+      const tid = window.setTimeout(() => {
+        setCountdownBeat(b + 1);
+        if (settings.metronomeEnabled) violinSynth.playClick(b === 0);
+      }, b * beatMs);
+      timersRef.current.push(tid);
+    }
+
+    const phraseStartMs = countBeats * beatMs;
+    const startListenTid = window.setTimeout(() => {
+      setPhase('listening');
+      setCountdownBeat(0);
+      phraseStartTimeRef.current = performance.now();
+
+      if (playMode === 'flexible') {
+        waitStateRef.current = {
+          active: true,
+          mode: 'flexible',
+          notes: activeNotes,
+          localIdx: 0,
+          noteEnteredMs: performance.now(),
+          inTuneSinceMs: null,
+          nextNoteMatchFrames: 0,
+          beatMs,
+        };
+        advanceAdaptiveCursor(0);
+      }
+    }, phraseStartMs);
+    timersRef.current.push(startListenTid);
+
+    if (playMode === 'metronome') {
+      let offsetMs = phraseStartMs;
+      activeNotes.forEach((note) => {
+        const durMs = note.durationBeats * beatMs;
+        const globalIdx = piece.notes.findIndex((n) => n.id === note.id);
+        const tNote = window.setTimeout(() => {
+          currentNoteIdRef.current = note.isRest ? null : note.id;
+          setActiveNoteIndex(globalIdx);
+          if (settings.metronomeEnabled && Number.isInteger(note.beatInMeasure)) {
+            violinSynth.playClick(note.beatInMeasure === 1);
+          }
+        }, offsetMs);
+        timersRef.current.push(tNote);
+        offsetMs += durMs;
+      });
+
+      const endTid = window.setTimeout(() => {
+        void finishLivePhrase(activeNotes);
+      }, offsetMs + 150);
+      timersRef.current.push(endTid);
+    }
+  };
+
+  const handleGuidedAttemptWithoutMic = async () => {
+    setErrorMsg(null);
+    setEvaluation(null);
+    setLoopReadyToChain(false);
+    const tol = profile.centsTolerance;
+    const targetWeakMeasure =
+      loopMeasure ?? measureNumbers[Math.min(1, measureNumbers.length - 1)] ?? 1;
+    const improving = loopMeasure !== null;
+
+    const playableNotes = activeNotes.filter((n) => !n.isRest && n.midi > 0);
+    const noteMetrics: NotePerformanceMetric[] = playableNotes.map((note, idx) => {
+      const isWeakSpot = !improving && note.measure === targetWeakMeasure && idx % 2 === 0;
+      const cents = isWeakSpot
+        ? -(tol + 9 + (idx % 5))
+        : Number((((idx % 3) - 1) * (improving ? 3.5 : 5.5)).toFixed(1));
+      const dynTargetDb =
+        note.dynamic === 'p' ? -6.5 : note.dynamic === 'f' ? 5.8 : note.dynamic === 'cresc' ? 2.8 : 0.4;
+      const measuredDb = isWeakSpot ? 0.5 : dynTargetDb;
+      const silenceRatio =
+        note.articulation === 'staccato' || note.articulation === 'spiccato'
+          ? isWeakSpot
+            ? 0.14
+            : 0.48
+          : note.articulation === 'legato'
+            ? 0.05
+            : 0.18;
+      const attackScore = note.articulation === 'martele' ? (isWeakSpot ? 0.35 : 0.78) : 0.55;
+      const absErr = Math.abs(cents);
+      const status: NotePerformanceMetric['status'] =
+        absErr <= tol ? 'juste' : absErr <= tol * 1.7 ? 'ajuster' : 'faux';
+
+      return {
+        noteId: note.id,
+        measure: note.measure,
+        expectedMidi: note.midi,
+        expectedNoteLabel: midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0),
+        measuredCentsError: cents,
+        pitchStabilityCents: isWeakSpot ? 12.4 : 4.2,
+        vibratoRateHz: note.vibratoTarget ? 5.4 : 0,
+        vibratoWidthCents: note.vibratoTarget ? 26 : 0,
+        expectedDynamic: note.dynamic,
+        measuredRelativeDb: measuredDb,
+        expectedArticulation: note.articulation,
+        attackSlopeScore: attackScore,
+        interNoteSilenceRatio: silenceRatio,
+        spectralFluxScore: note.articulation === 'martele' ? 0.65 : 0.3,
+        detectedSamples: 24,
+        status,
+      };
+    });
+
+    const telemetry = buildTelemetryEnvelope(noteMetrics);
+    await submitTelemetryToTeacher(telemetry);
+  };
+
+  const handleActivateSmartLoop = (measureNum: number) => {
+    const slowBpm = Math.max(44, Math.round(piece.targetBpm * profile.loopTempoRatio));
+    setLoopMeasure(measureNum);
+    setBpm(slowBpm);
+    setConsecutiveLoopPasses(0);
+    setLoopReadyToChain(false);
+    const loopNotes = piece.notes.filter((n) => n.measure === measureNum);
+    if (loopNotes.length > 0) {
+      handlePlayReference(loopNotes, slowBpm);
+    }
+  };
+
+  const handleExitLoop = () => {
+    setLoopMeasure(null);
+    setBpm(piece.targetBpm);
+    setConsecutiveLoopPasses(0);
+    setLoopReadyToChain(false);
+  };
+
+  const handleChainBackToFullPhrase = () => {
+    const returnTempo = Math.round(piece.targetBpm * 0.9);
+    setLoopMeasure(null);
+    setBpm(returnTempo);
+    setConsecutiveLoopPasses(0);
+    setLoopReadyToChain(false);
+    setEvaluation(null);
+    setPhase('idle');
+    handlePlayReference(piece.notes, returnTempo);
+  };
+
+  const buildPupitreLiveState = useCallback(
+    (frameOverride?: LiveAudioFrame | null): PupitreLiveState => {
+      const f = frameOverride !== undefined ? frameOverride : liveFrame;
+      const {sourcePreviewDataUrl: _ignored, ...cleanPiece} = piece;
+      return {
+        piece: cleanPiece,
+        activeNoteIndex,
+        loopMeasure,
+        bpm,
+        referenceA4Hz: settings.referenceA4Hz,
+        phase,
+        countdownBeat,
+        pureListeningMode: settings.pureListeningMode,
+        droneActive,
+        isPlayingRef,
+        noteMetrics: lastMetrics,
+        evaluationSummary: evaluation
+          ? {
+              teacherFeedback: evaluation.teacherFeedback,
+              shouldLoop: evaluation.shouldLoopMeasure.decision,
+              weakestMeasure: evaluation.weakestMeasure,
+              intonationPct: evaluation.intonation.normalized,
+              dynamicsPct: evaluation.dynamics.normalized,
+              articulationPct: evaluation.articulation.normalized,
+              stabilityPct: evaluation.stability.normalized,
+            }
+          : null,
+        liveTuner:
+          f && f.frequency
+            ? {
+                noteLabel: f.noteLabel,
+                cents: f.cents,
+                relativeDb: f.relativeDb,
+              }
+            : null,
+        updatedAt: Date.now(),
+      };
+    },
+    [
+      piece,
+      activeNoteIndex,
+      loopMeasure,
+      bpm,
+      settings.referenceA4Hz,
+      settings.pureListeningMode,
+      phase,
+      countdownBeat,
+      droneActive,
+      isPlayingRef,
+      lastMetrics,
+      evaluation,
+      liveFrame,
+    ],
+  );
+
+  // Keep remote command handler pointing to latest closures
+  useEffect(() => {
+    remoteHandlerRef.current = (command, value) => {
+      if (command === 'play_reference') {
+        handlePlayReference();
+      } else if (command === 'start_phrase') {
+        if (phase !== 'listening' && phase !== 'countdown' && phase !== 'evaluating') {
+          void handleStartLivePhrase();
+        }
+      } else if (command === 'stop') {
+        handleStopListening();
+        violinSynth.stopSequence();
+        setIsPlayingRef(false);
+      } else if (command === 'select_measure') {
+        if (value === null) {
+          handleExitLoop();
+        } else if (typeof value === 'number') {
+          setLoopMeasure(value);
+        }
+      } else if (command === 'toggle_drone') {
+        setDroneActive((d) => !d);
+      } else if (command === 'adjust_bpm' && typeof value === 'number') {
+        setBpm(Math.max(40, Math.min(140, Math.round(value))));
+      }
+    };
+  });
+
+  // Push structural studio state changes immediately to connected tablets
+  useEffect(() => {
+    if (!pupitreSharing || !pupitreClientRef.current) return;
+    pupitreClientRef.current.pushHostState(buildPupitreLiveState());
+  }, [
+    pupitreSharing,
+    piece,
+    activeNoteIndex,
+    loopMeasure,
+    bpm,
+    settings.referenceA4Hz,
+    settings.pureListeningMode,
+    phase,
+    countdownBeat,
+    droneActive,
+    isPlayingRef,
+    lastMetrics,
+    evaluation,
+    buildPupitreLiveState,
+  ]);
+
+  // Throttle live tuner frame updates (~9 Hz) during active listening
+  useEffect(() => {
+    if (!pupitreSharing || !pupitreClientRef.current || phase !== 'listening') return;
+    const now = Date.now();
+    if (now - lastLiveFramePushRef.current < 110) return;
+    lastLiveFramePushRef.current = now;
+    pupitreClientRef.current.pushHostState(buildPupitreLiveState(liveFrame));
+  }, [pupitreSharing, phase, liveFrame, buildPupitreLiveState]);
+
+  const handleTogglePupitreSharing = () => {
+    if (pupitreSharing) {
+      pupitreClientRef.current?.disconnect();
+      pupitreClientRef.current = null;
+      setPupitreSharing(false);
+      setPupitreCode(null);
+      setPupitreQrDataUrl(null);
+      setTabletCount(0);
+      setPupitreStatus('disconnected');
+      return;
+    }
+
+    const client = new PupitreSyncClient('host', {
+      onStatusChange: (status) => setPupitreStatus(status),
+      onRoomReady: (info) => {
+        setPupitreCode(info.code);
+        setTabletCount(info.tabletCount);
+      },
+      onPresenceChange: (info) => {
+        setTabletCount(info.tabletCount);
+      },
+      onRemoteCommand: (evt) => {
+        remoteHandlerRef.current(evt.command, evt.value);
+      },
+    });
+    pupitreClientRef.current = client;
+    setPupitreSharing(true);
+    client.connectAsHost(buildPupitreLiveState(), pupitreCode);
+  };
+
+  const handleCopyPupitreLink = async () => {
+    if (!pupitreCode) return;
+    const url = `${window.location.origin}/?pupitre=${pupitreCode}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // Fallback silent
+    }
+  };
+
+  const rubricItems = evaluation
+    ? [
+        {label: 'Justesse', data: evaluation.intonation},
+        {label: 'Dynamiques', data: evaluation.dynamics},
+        {label: 'Articulation', data: evaluation.articulation},
+        {label: 'Régularité', data: evaluation.stability},
+      ]
+    : [];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex min-h-[40px] items-center gap-1.5 text-sm font-medium text-[#57534E] transition-colors hover:text-[#1C1917]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Retour au parcours
+          </button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1C1917] sm:text-3xl text-balance">
+            {piece.title}
+          </h1>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#57534E]">
+            <span>{PILLAR_META[piece.pillar].label}</span>
+            {piece.stage && pillarProgression.total > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-semibold text-[#9A3412]">
+                  Étape {piece.stage}/{pillarProgression.total} (
+                  {piece.stageLabel ?? LEVEL_LABELS[piece.level]})
+                </span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span>{piece.keySignature}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">La = {settings.referenceA4Hz} Hz</span>
+            <span aria-hidden="true">·</span>
+            <span>{intonationMode === 'expressive' ? 'Justesse expressive' : 'Tempérament égal'}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Profil {profile.shortLabel} (±{profile.centsTolerance} c)
+            </span>
+          </div>
+        </div>
+
+        {onSelectPiece && (pillarProgression.prev || pillarProgression.next) && (
+          <div className="flex w-full items-center gap-2 sm:w-auto shrink-0">
+            {pillarProgression.prev && (
+              <button
+                type="button"
+                onClick={() => onSelectPiece(pillarProgression.prev!)}
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap sm:flex-initial"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-[#57534E]" />
+                Étape {pillarProgression.prev.stage}
+              </button>
+            )}
+            {pillarProgression.next && (
+              <button
+                type="button"
+                onClick={() => onSelectPiece(pillarProgression.next!)}
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap sm:flex-initial"
+              >
+                Étape {pillarProgression.next.stage}
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#9A3412]" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+        <div className="space-y-4 lg:col-span-8">
+          <div className="rounded-2xl border border-[#E4DBCD] bg-white p-4 sm:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-[#9A3412]">
+                  Objectif pédagogique{piece.techniqueFocus ? ` · ${piece.techniqueFocus}` : ''}
+                </div>
+                <p className="mt-1 text-sm leading-relaxed text-[#1C1917]">
+                  {piece.pedagogicalGoal}
+                </p>
+                {piece.keyCheckpoints && piece.keyCheckpoints.length > 0 && (
+                  <ul className="mt-2.5 grid grid-cols-1 gap-1 text-xs text-[#57534E] sm:grid-cols-3 sm:gap-3">
+                    {piece.keyCheckpoints.map((cp, idx) => (
+                      <li key={idx} className="leading-snug">
+                        • {cp}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              {loopMeasure !== null && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs font-semibold text-[#9A3412] tabular-nums">
+                    Boucle M.{loopMeasure} · {consecutiveLoopPasses}/
+                    {profile.requiredConsecutivePasses} validé
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleExitLoop}
+                    className="min-h-[36px] rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-3 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
+                  >
+                    Revenir à toute la phrase
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-[#E4DBCD] pt-3">
+              <span className="mr-1 text-xs text-[#57534E]">Zone travaillée :</span>
+              <button
+                type="button"
+                onClick={handleExitLoop}
+                className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  loopMeasure === null
+                    ? 'bg-[#1C1917] text-white'
+                    : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                Phrase entière
+              </button>
+              {measureNumbers.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setLoopMeasure(m)}
+                  className={`inline-flex min-h-[36px] min-w-[46px] items-center justify-center rounded-lg px-2.5 py-1 font-mono text-xs font-medium transition-colors tabular-nums whitespace-nowrap ${
+                    loopMeasure === m
+                      ? 'bg-[#9A3412] text-white'
+                      : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
+                  }`}
+                >
+                  M.{m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <EngravedScore
+              piece={piece}
+              activeNoteIndex={activeNoteIndex}
+              loopMeasure={loopMeasure}
+              noteMetrics={lastMetrics}
+              onSelectNote={(note) => {
+                if (note.isRest || note.midi <= 0) return;
+                violinSynth.playTone({
+                  freq: midiToFreq(
+                    note.midi,
+                    settings.referenceA4Hz,
+                    intonationMode,
+                    piece.sharpsOrFlats,
+                  ),
+                  durationSec: 0.9,
+                  dynamic: note.dynamic,
+                  articulation: note.articulation,
+                  vibrato: note.vibratoTarget,
+                });
+              }}
+            />
+            <p className="mt-2 text-xs text-[#57534E]">
+              Astuce : touchez n’importe quelle note sur la portée pour entendre sa hauteur juste au
+              diapason La = {settings.referenceA4Hz} Hz
+              {intonationMode === 'expressive' ? ' (intonation violoniste expressive)' : ''}.
+            </p>
+          </div>
+
+          {(phase === 'countdown' || phase === 'listening') && (
+            <div className="rounded-2xl border border-[#9A3412]/30 bg-white p-4">
+              {phase === 'countdown' ? (
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium text-[#1C1917]">
+                    Préparez l’archet — décompte en cours…
+                  </span>
+                  <span className="font-mono text-2xl font-semibold text-[#9A3412] tabular-nums">
+                    {countdownBeat} / {piece.timeSignature[0]}
+                  </span>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {waitHintText && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-[#9A3412]/10 px-3.5 py-2 text-xs font-semibold text-[#9A3412]">
+                      <span>{waitHintText}</span>
+                      {playMode === 'wait' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const ws = waitStateRef.current;
+                            if (ws) advanceAdaptiveCursor(ws.localIdx + 1);
+                          }}
+                          className="underline hover:text-[#7C2D12] whitespace-nowrap"
+                        >
+                          Passer cette note
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {settings.pureListeningMode && playMode !== 'wait' ? (
+                    <div className="flex items-center gap-2 text-sm font-medium text-[#1C1917]">
+                      <Ear className="h-4 w-4 text-[#9A3412]" />
+                      Mode Écoute pure actif — concentrez-vous sur votre oreille, bilan complet en
+                      fin de phrase.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-3 text-center">
+                      <div className="rounded-xl bg-[#F9F6F0] p-2.5">
+                        <div className="text-[11px] text-[#57534E]">Note perçue</div>
+                        <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
+                          {liveFrame?.frequency ? liveFrame.noteLabel : '—'}
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-[#F9F6F0] p-2.5">
+                        <div className="text-[11px] text-[#57534E]">Écart</div>
+                        <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
+                          {liveFrame?.frequency
+                            ? `${liveFrame.cents > 0 ? '+' : ''}${liveFrame.cents} c`
+                            : '—'}
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-[#F9F6F0] p-2.5">
+                        <div className="text-[11px] text-[#57534E]">Nuance (vs mf)</div>
+                        <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
+                          {liveFrame
+                            ? `${liveFrame.relativeDb > 0 ? '+' : ''}${liveFrame.relativeDb} dB`
+                            : '—'}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {phase === 'evaluating' && (
+            <div className="flex items-center gap-3 rounded-2xl border border-[#E4DBCD] bg-white p-5">
+              <RefreshCw className="h-5 w-5 animate-spin text-[#9A3412]" />
+              <div>
+                <div className="text-sm font-semibold text-[#1C1917]">
+                  Le professeur analyse votre phrase…
+                </div>
+                <p className="text-xs text-[#57534E]">
+                  Évaluation calibrée de la justesse, des dynamiques et de l’articulation selon le
+                  profil {profile.label}.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="rounded-2xl border border-[#B91C1C]/30 bg-[#B91C1C]/5 p-4 text-sm text-[#B91C1C]">
+              {errorMsg}
+            </div>
+          )}
+
+          {phase === 'results' && evaluation && (
+            <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
+              {/* Auto-chain banner when smart loop passes required consecutive times */}
+              {loopReadyToChain && loopMeasure !== null && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#15803D]/30 bg-[#15803D]/5 px-4 py-3">
+                  <div>
+                    <div className="text-sm font-semibold text-[#15803D]">
+                      Mesure {loopMeasure} validée {consecutiveLoopPasses} fois de suite
+                    </div>
+                    <p className="text-xs text-[#1C1917]">
+                      Réintégrez-la immédiatement dans toute la phrase à 90 % du tempo pour ancrer
+                      les enchaînements.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleChainBackToFullPhrase}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] whitespace-nowrap shrink-0"
+                  >
+                    Enchaîner sur toute la phrase
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                    {evaluation.shouldLoopMeasure.decision ? (
+                      <>
+                        <AlertTriangle className="h-4 w-4 text-[#B45309]" />
+                        <span className="text-[#B45309]">
+                          Mesure {evaluation.weakestMeasure} à reprendre
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="h-4 w-4 text-[#15803D]" />
+                        <span className="text-[#15803D]">Phrase validée</span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-[#57534E]">
+                      ·
+                    </span>
+                    <span className="font-mono font-normal text-[#57534E] tabular-nums">
+                      Confiance {Math.round(evaluation.recommendedAction.confidence * 100)} %
+                    </span>
+                    {evaluation.isOfflineLocal && (
+                      <>
+                        <span aria-hidden="true" className="text-[#57534E]">
+                          ·
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-normal text-[#57534E]">
+                          <WifiOff className="h-3.5 w-3.5" />
+                          Mode hors-ligne local
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <h2 className="mt-1.5 font-display text-xl font-semibold text-[#1C1917]">
+                    Bilan du professeur
+                  </h2>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#1C1917]">
+                    {evaluation.teacherFeedback}
+                  </p>
+                </div>
+
+                {evaluation.shouldLoopMeasure.decision ? (
+                  <button
+                    type="button"
+                    onClick={() => handleActivateSmartLoop(evaluation.weakestMeasure)}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#7C2D12] whitespace-nowrap shrink-0 sm:w-auto"
+                  >
+                    <Repeat className="h-4 w-4 shrink-0" />
+                    Boucle lente M.{evaluation.weakestMeasure}
+                  </button>
+                ) : onSelectPiece && pillarProgression.next ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectPiece(pillarProgression.next!)}
+                    className="inline-flex min-h-[44px] w-full max-w-full items-center justify-center gap-2 rounded-xl bg-[#15803D] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#166534] shrink-0 sm:w-auto"
+                  >
+                    <span className="truncate">
+                      Étape {pillarProgression.next.stage} · {pillarProgression.next.stageLabel}
+                    </span>
+                    <ArrowRight className="h-4 w-4 shrink-0" />
+                  </button>
+                ) : null}
+              </div>
+
+              {/* Side-by-side Ear Comparison: Own Recorded Take vs Tuned Reference */}
+              {takeAudioUrl && (
+                <div className="mt-4 flex flex-wrap items-center gap-2.5 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1C1917]">
+                    <Headphones className="h-4 w-4 text-[#9A3412]" />
+                    Comparaison auditive :
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleTogglePlayOwnTake}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      isPlayingTake
+                        ? 'bg-[#1C1917] text-white'
+                        : 'border border-[#E4DBCD] bg-white text-[#1C1917] hover:bg-[#F2ECE1]'
+                    }`}
+                  >
+                    {isPlayingTake ? (
+                      <>
+                        <Square className="h-3.5 w-3.5" />
+                        Arrêter ma prise
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3.5 w-3.5 text-[#9A3412]" />
+                        Réécouter ma prise
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePlayReference()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
+                  >
+                    <Volume2 className="h-3.5 w-3.5 text-[#9A3412]" />
+                    {isPlayingRef ? 'Arrêter la référence' : 'Comparer à la référence'}
+                  </button>
+                </div>
+              )}
+
+              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {rubricItems.map((item) => {
+                  const pct = item.data.normalized;
+                  const tone =
+                    pct >= 75
+                      ? 'text-[#15803D] bg-[#15803D]'
+                      : pct >= 50
+                        ? 'text-[#B45309] bg-[#B45309]'
+                        : 'text-[#B91C1C] bg-[#B91C1C]';
+                  const [textTone, barTone] = tone.split(' ');
+                  return (
+                    <div
+                      key={item.label}
+                      className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3"
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-medium text-[#57534E]">{item.label}</span>
+                        <span className={`font-mono text-base font-semibold tabular-nums ${textTone}`}>
+                          {pct} %
+                        </span>
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#E4DBCD]">
+                        <div className={`h-full rounded-full ${barTone}`} style={{width: `${pct}%`}} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-5 grid grid-cols-1 gap-4 border-t border-[#E4DBCD] pt-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-[#57534E]">Vérifications calibrées</div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span>Respect des dynamiques</span>
+                    <span
+                      className={`font-medium ${
+                        evaluation.dynamicsRespected.decision ? 'text-[#15803D]' : 'text-[#B45309]'
+                      }`}
+                    >
+                      {evaluation.dynamicsRespected.decision ? '✓ Respectées' : '▲ À accentuer'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span>Coup d’archet / Articulation</span>
+                    <span
+                      className={`font-medium ${
+                        evaluation.articulationRespected.decision
+                          ? 'text-[#15803D]'
+                          : 'text-[#B45309]'
+                      }`}
+                    >
+                      {evaluation.articulationRespected.decision ? '✓ Conforme' : '▲ À préciser'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span>Action recommandée</span>
+                    <span className="font-medium text-[#9A3412]">
+                      {evaluation.shouldLoopMeasure.decision ? 'Répétition ciblée' : 'Étape suivante'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-[#57534E]">Notes à surveiller</div>
+                  <ul className="space-y-1 text-sm text-[#1C1917]">
+                    {evaluation.specificTips.map((tip, idx) => (
+                      <li key={idx} className="leading-snug">
+                        • {tip}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-4 lg:col-span-4">
+          <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5">
+            <h2 className="font-display text-lg font-semibold text-[#1C1917]">Pupitre de travail</h2>
+
+            {/* 3 Play Modes: Métronome / Mode Attente / Souple */}
+            <div className="mt-3">
+              <div className="text-xs font-medium text-[#57534E]">Suivi du curseur</div>
+              <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-xl bg-[#F2ECE1] p-1">
+                {(
+                  [
+                    {id: 'metronome', label: 'Métronome'},
+                    {id: 'wait', label: 'Attente'},
+                    {id: 'flexible', label: 'Souple'},
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    disabled={phase === 'listening' || phase === 'countdown'}
+                    onClick={() => setPlayMode(mode.id)}
+                    className={`min-h-[34px] rounded-lg px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      playMode === mode.id
+                        ? 'bg-white text-[#9A3412] shadow-sm'
+                        : 'text-[#57534E] hover:text-[#1C1917]'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[11px] leading-snug text-[#57534E]">
+                {playMode === 'wait'
+                  ? 'Le curseur attend que chaque note soit tenue juste avant d’avancer.'
+                  : playMode === 'flexible'
+                    ? 'Suivi souple adapté au rubato : avance dès le changement de note.'
+                    : 'Cadence régulière calée sur le tempo BPM choisi.'}
+              </p>
+            </div>
+
+            <div className="mt-4 space-y-2.5">
+              {phase === 'countdown' || phase === 'listening' ? (
+                <button
+                  type="button"
+                  onClick={handleStopListening}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#1C1917] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#292524]"
+                >
+                  <Square className="h-4 w-4" />
+                  Arrêter l’écoute
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={phase === 'evaluating'}
+                  onClick={handleStartLivePhrase}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
+                >
+                  <Mic className="h-4 w-4" />
+                  {loopMeasure !== null
+                    ? `Jouer la mesure ${loopMeasure} au micro`
+                    : playMode === 'wait'
+                      ? 'Démarrer en Mode Attente'
+                      : 'Jouer la phrase au micro'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => handlePlayReference()}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2.5 text-sm font-medium text-[#1C1917] transition-colors hover:bg-[#F2ECE1]"
+              >
+                {isPlayingRef ? (
+                  <>
+                    <Square className="h-4 w-4 text-[#9A3412]" />
+                    Arrêter la référence
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4 text-[#9A3412]" />
+                    Écouter la référence ({bpm} BPM)
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={phase === 'evaluating' || phase === 'listening' || phase === 'countdown'}
+                onClick={handleGuidedAttemptWithoutMic}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-white px-4 py-2 text-xs font-medium text-[#57534E] transition-colors hover:bg-[#F9F6F0] hover:text-[#1C1917] disabled:opacity-50"
+              >
+                <Gauge className="h-3.5 w-3.5" />
+                Essai guidé sans micro (tester le bilan)
+              </button>
+            </div>
+
+            <div className="mt-5 border-t border-[#E4DBCD] pt-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-[#57534E]">Tempo de travail</span>
+                <span className="font-mono text-sm font-semibold text-[#1C1917] tabular-nums">
+                  {bpm} BPM{' '}
+                  <span className="font-normal text-[#57534E]">(cible {piece.targetBpm})</span>
+                </span>
+              </div>
+              <input
+                type="range"
+                min={40}
+                max={140}
+                step={2}
+                value={bpm}
+                onChange={(e) => setBpm(Number(e.target.value))}
+                aria-label="Tempo en battements par minute"
+                className="mt-2 h-2 w-full cursor-pointer accent-[#9A3412]"
+              />
+              <div className="mt-2 grid grid-cols-3 gap-1.5">
+                {[0.65, 0.8, 1].map((ratio) => {
+                  const val = Math.round(piece.targetBpm * ratio);
+                  return (
+                    <button
+                      key={ratio}
+                      type="button"
+                      onClick={() => setBpm(val)}
+                      className="min-h-[36px] w-full min-w-0 truncate rounded-lg bg-[#F2ECE1] px-1.5 py-1 text-center font-mono text-xs text-[#1C1917] hover:bg-[#E4DBCD] tabular-nums"
+                    >
+                      {Math.round(ratio * 100)} % ({val})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mt-5 space-y-2.5 border-t border-[#E4DBCD] pt-4">
+              <button
+                type="button"
+                onClick={() => setDroneActive((d) => !d)}
+                className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
+                  droneActive
+                    ? 'border-[#9A3412] bg-[#9A3412]/10 text-[#9A3412]'
+                    : 'border-[#E4DBCD] bg-[#F9F6F0] text-[#1C1917]'
+                }`}
+              >
+                <span className="flex items-center gap-2 font-medium">
+                  <Volume2 className="h-4 w-4" />
+                  Bourdon ({midiToFrenchLabel(piece.droneMidi ?? 69)})
+                </span>
+                <span className="text-xs font-semibold">{droneActive ? 'Actif' : 'Inactif'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({metronomeEnabled: !settings.metronomeEnabled})
+                }
+                className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
+                  settings.metronomeEnabled
+                    ? 'border-[#1C1917] bg-[#1C1917]/5 text-[#1C1917]'
+                    : 'border-[#E4DBCD] bg-[#F9F6F0] text-[#57534E]'
+                }`}
+              >
+                <span className="font-medium">Métronome</span>
+                <span className="text-xs font-semibold">
+                  {settings.metronomeEnabled ? 'Actif' : 'Inactif'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({pureListeningMode: !settings.pureListeningMode})
+                }
+                className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
+                  settings.pureListeningMode
+                    ? 'border-[#9A3412] bg-[#9A3412]/10 text-[#9A3412]'
+                    : 'border-[#E4DBCD] bg-[#F9F6F0] text-[#1C1917]'
+                }`}
+              >
+                <span className="flex items-center gap-2 font-medium">
+                  {settings.pureListeningMode ? (
+                    <Ear className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                  Mode Écoute pure
+                </span>
+                <span className="text-xs font-semibold">
+                  {settings.pureListeningMode ? 'Actif' : 'Inactif'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isCalibrating}
+                onClick={handleCalibrateMf}
+                className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2.5 text-sm text-[#1C1917] hover:bg-[#F9F6F0] disabled:opacity-60"
+              >
+                <span className="font-medium">
+                  {isCalibrating ? 'Calibration en cours…' : 'Calibrer niveau mf'}
+                </span>
+                <span className="font-mono text-xs text-[#57534E] tabular-nums">
+                  {settings.calibratedMfDb} dB
+                </span>
+              </button>
+
+              {calibrationMsg && (
+                <p className="text-xs text-[#57534E]">{calibrationMsg}</p>
+              )}
+            </div>
+          </div>
+
+          {/* Live Tablet Pupitre Pairing Card with QR Code */}
+          <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
+                <Tablet className="h-4 w-4" />
+                Pupitre Tablette (iPad / Android)
+              </div>
+              {pupitreSharing && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#15803D]">
+                  <Wifi className="h-3.5 w-3.5" />
+                  {tabletCount > 0
+                    ? `${tabletCount} tablette${tabletCount > 1 ? 's' : ''}`
+                    : 'En attente'}
+                </span>
+              )}
+            </div>
+
+            {!pupitreSharing ? (
+              <>
+                <p className="mt-2 text-xs leading-relaxed text-[#57534E]">
+                  Affichez cette partition en plein écran sur votre tablette posée sur le pupitre :
+                  curseur, boucle et couleurs de justesse suivent votre jeu en direct.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleTogglePupitreSharing}
+                  className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2.5 text-xs font-semibold text-[#1C1917] transition-colors hover:bg-[#F2ECE1]"
+                >
+                  <Tablet className="h-4 w-4 text-[#9A3412]" />
+                  Partager vers une tablette
+                </button>
+              </>
+            ) : (
+              <div className="mt-3 space-y-3">
+                <div className="flex flex-col items-center rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-3 text-center">
+                  {pupitreQrDataUrl && (
+                    <img
+                      src={pupitreQrDataUrl}
+                      alt="QR Code de jumelage Pupitre Tablette"
+                      className="mb-2.5 h-36 w-36 rounded-lg border border-[#E4DBCD] bg-[#FFFDF9] p-1"
+                    />
+                  )}
+                  <div className="text-[11px] text-[#57534E]">
+                    Scannez sur iPad/tablette ou saisissez le code
+                  </div>
+                  <div className="mt-1 font-mono text-2xl font-bold tracking-[0.2em] text-[#1C1917] tabular-nums">
+                    {pupitreCode
+                      ? `${pupitreCode.slice(0, 3)} ${pupitreCode.slice(3)}`
+                      : pupitreStatus === 'connecting'
+                        ? '…'
+                        : '—'}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!pupitreCode}
+                    onClick={handleCopyPupitreLink}
+                    className="flex min-h-[40px] w-full min-w-0 items-center justify-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#F9F6F0] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {copiedLink ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[#15803D]" />
+                        Lien copié
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 shrink-0 text-[#9A3412]" />
+                        Copier le lien
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTogglePupitreSharing}
+                    className="flex min-h-[40px] w-full items-center justify-center rounded-xl border border-[#E4DBCD] bg-[#F2ECE1] px-3 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#E4DBCD] whitespace-nowrap"
+                  >
+                    Arrêter
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
