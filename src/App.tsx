@@ -75,11 +75,9 @@ import {DiapasonControl} from './components/DiapasonControl';
 import {LevelPicker, settingsForProfile} from './components/LevelPicker';
 import {Modal} from './components/Modal';
 import {WorkPointsHistory} from './components/WorkPointsHistory';
-import {LessonsView} from './components/LessonsView';
 import {OfflineIndicator, PWAInstallButton} from './components/PWAInstall';
 import {PracticeStudio} from './components/PracticeStudio';
 import {ProgressAnalytics} from './components/ProgressAnalytics';
-import {SettingsView} from './components/SettingsView';
 import {TechniqueView} from './components/TechniqueView';
 import {lazyWithReload} from './services/lazyWithReload';
 import {clearStorageError, useStorageError} from './services/storageHealth';
@@ -88,6 +86,12 @@ import {useOtherTabsOpen} from './services/tabPresence';
 // Écrans rarement ouverts : chargés seulement quand on en a besoin.
 const RepertoireView = lazyWithReload(() =>
   import('./components/RepertoireView').then((m) => ({default: m.RepertoireView})),
+);
+const LessonsView = lazyWithReload(() =>
+  import('./components/LessonsView').then((m) => ({default: m.LessonsView})),
+);
+const SettingsView = lazyWithReload(() =>
+  import('./components/SettingsView').then((m) => ({default: m.SettingsView})),
 );
 const TabletPupitreView = lazyWithReload(() =>
   import('./components/TabletPupitreView').then((m) => ({default: m.TabletPupitreView})),
@@ -778,6 +782,7 @@ export default function App() {
           />
           </Suspense>
         ) : activeTab === 'cours' ? (
+          <Suspense fallback={<p className="text-sm text-[#57534E]">Chargement des cours…</p>}>
           <LessonsView
             lessons={lessons}
             repertoire={fullRepertoire}
@@ -789,7 +794,9 @@ export default function App() {
             onStartPiece={(p, loopMeasure) => openStudio(p, loopMeasure ?? null)}
             onOpenSettings={() => navigateTab('reglages')}
           />
+          </Suspense>
         ) : activeTab === 'reglages' ? (
+          <Suspense fallback={<p className="text-sm text-[#57534E]">Chargement des réglages…</p>}>
           <SettingsView
             settings={settings}
             drive={{
@@ -811,6 +818,7 @@ export default function App() {
             onEraseDevice={handleEraseDevice}
             onDeleteDriveCopy={handleDeleteDriveCopy}
           />
+          </Suspense>
         ) : (
           /* PUPITRE DU JOUR (Home Dashboard) */
           <div className="space-y-8">
