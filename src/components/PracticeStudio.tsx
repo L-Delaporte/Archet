@@ -678,6 +678,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     setLiveFrame(null);
     setPhase('idle');
   };
+  const stopListeningRef = useRef(handleStopListening);
+  stopListeningRef.current = handleStopListening;
 
   const advanceAdaptiveCursor = useCallback(
     (nextLocalIdx: number) => {
@@ -742,6 +744,14 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       const monitor = new ViolinAudioMonitor({
         referenceA4Hz: settings.referenceA4Hz,
         calibratedMfDb: settings.calibratedMfDb,
+        onInterrupted: () => {
+          // Une prise coupée par un appel ou un écran verrouillé donnerait un bilan absurde.
+          if (token !== takeTokenRef.current || !mountedRef.current) return;
+          stopListeningRef.current();
+          setErrorMsg(
+            'La prise a été interrompue (appel, écran verrouillé ou autre app qui utilise le micro). Rien n’a été noté : relancez-la quand vous êtes prêt.',
+          );
+        },
         onFrame: (frame) => {
           // Le micro envoie ~60 trames/s : on garde tout pour l'analyse, mais on ne redessine
           // le studio que ~15 fois par seconde (sinon la partition entière est recalculée à chaque trame).

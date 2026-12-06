@@ -386,6 +386,8 @@ export interface LiveAudioFrame {
   dspEngine: 'worklet' | 'analyser';
 }
 
+export type AudioInterruption = 'audio' | 'micro';
+
 /**
  * Real-time local microphone analyzer for tuner, drone calibration, and phrase practice.
  * Uses AudioWorklet (jitter-free fixed hop) with automatic AnalyserNode fallback,
@@ -408,15 +410,30 @@ export class ViolinAudioMonitor {
   private calibratedMfDb: number;
   private dspEngine: 'worklet' | 'analyser' = 'analyser';
   private onFrame: (frame: LiveAudioFrame) => void;
+  private onInterrupted?: (reason: AudioInterruption) => void;
+  private interrupted = false;
+  private onVisibility: (() => void) | null = null;
 
   constructor(options: {
     referenceA4Hz: number;
     calibratedMfDb: number;
     onFrame: (frame: LiveAudioFrame) => void;
+    /**
+     * Le son s'est coupé en cours de route : appel téléphonique, écran verrouillé,
+     * autre app qui prend le micro (fréquent sur iPhone). Appelé une seule fois.
+     */
+    onInterrupted?: (reason: AudioInterruption) => void;
   }) {
     this.referenceA4Hz = options.referenceA4Hz;
     this.calibratedMfDb = options.calibratedMfDb;
     this.onFrame = options.onFrame;
+    this.onInterrupted = options.onInterrupted;
+  }
+
+  private reportInterruption(reason: AudioInterruption) {
+    if (this.interrupted || !this.stream) return;
+    this.interrupted = true;
+    this.onInterrupted?.(reason);
   }
 
   getStream(): MediaStream | null {
@@ -445,6 +462,25 @@ export class ViolinAudioMonitor {
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
     }
+    const ctx = this.ctx;
+    // iOS passe le contexte en « interrupted » (appel, Siri, autre app audio), d'autres
+    // navigateurs en « suspended » quand la page passe en arrière-plan.
+    ctx.onstatechange = () => {
+      const state = ctx.state as string;
+      if (state === 'interrupted' || state === 'suspended') this.reportInterruption('audio');
+    };
+    // De retour sur la page : relancer le son pour que l'accordeur reparte de lui-même.
+    this.onVisibility = () => {
+      if (document.visibilityState === 'visible' && this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+        this.ctx.resume().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', this.onVisibility);
+    stream.getAudioTracks().forEach((track) => {
+      track.addEventListener('ended', () => this.reportInterruption('micro'));
+      // Coupé temporairement par le système (appel) : la prise en cours n'est plus fiable.
+      track.addEventListener('mute', () => this.reportInterruption('micro'));
+    });
 
     const source = this.ctx.createMediaStreamSource(stream);
     this.analyser = this.ctx.createAnalyser();
@@ -605,6 +641,11 @@ export class ViolinAudioMonitor {
   };
 
   stop() {
+    if (this.onVisibility) {
+      document.removeEventListener('visibilitychange', this.onVisibility);
+      this.onVisibility = null;
+    }
+    if (this.ctx) this.ctx.onstatechange = null;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
