@@ -15,28 +15,31 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {midiToFreq, violinSynth} from '../services/audioEngine';
+import QRCode from 'qrcode';
 import {
   type PupitreLiveState,
   type PupitreRemoteCommand,
+  type PupitreStatus,
   PupitreSyncClient,
 } from '../services/pupitreSync';
 import {EngravedScore} from './EngravedScore';
+import {QrScanner} from './QrScanner';
 
 interface TabletPupitreViewProps {
-  initialCode?: string;
+  /** Offre WebRTC reçue par l'URL `?pupitre=…` (QR du téléphone lu par l'appareil photo). */
+  initialOffer?: string;
   onExit: () => void;
 }
 
 export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
-  initialCode = '',
+  initialOffer = '',
   onExit,
 }) => {
-  const [codeInput, setCodeInput] = useState(initialCode.replace(/\D/g, '').slice(0, 6));
-  const [connectedCode, setConnectedCode] = useState<string | null>(null);
-  const [connectionStatus, setConnectionStatus] = useState<
-    'connecting' | 'connected' | 'reconnecting' | 'disconnected'
-  >('disconnected');
-  const [hostCount, setHostCount] = useState(0);
+  const [connectionStatus, setConnectionStatus] = useState<PupitreStatus>('disconnected');
+  const [scanning, setScanning] = useState(false);
+  const [answerCode, setAnswerCode] = useState<string | null>(null);
+  const [answerQrDataUrl, setAnswerQrDataUrl] = useState<string | null>(null);
+  const [copiedAnswer, setCopiedAnswer] = useState(false);
   const [liveState, setLiveState] = useState<PupitreLiveState | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [wakeLockActive, setWakeLockActive] = useState(false);
@@ -45,6 +48,8 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
   const clientRef = useRef<PupitreSyncClient | null>(null);
   const wakeLockRef = useRef<{release: () => Promise<void>} | null>(null);
   const pedalTimerRef = useRef<number | null>(null);
+
+  const isLinked = connectionStatus === 'connected' || connectionStatus === 'reconnecting';
 
   const flashPedalFeedback = useCallback((label: string) => {
     setPedalFeedback(label);
@@ -99,56 +104,80 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
     };
   }, []);
 
-  const connectWithCode = (rawCode: string) => {
-    const clean = rawCode.replace(/\D/g, '').slice(0, 6);
-    if (clean.length !== 6) {
-      setErrorMsg('Saisissez le code à 6 chiffres affiché sur votre téléphone.');
-      return;
-    }
-    setErrorMsg(null);
+  /** Étape 2 : applique l'offre du téléphone et prépare le QR de réponse. */
+  const answerOffer = useCallback(async (scanned: string) => {
     clientRef.current?.disconnect();
-
+    setErrorMsg(null);
+    setAnswerCode(null);
+    setLiveState(null);
     const client = new PupitreSyncClient('tablet', {
       onStatusChange: (status) => setConnectionStatus(status),
-      onRoomReady: (info) => {
-        setConnectedCode(info.code);
-        setHostCount(info.hostCount);
-        setErrorMsg(null);
-      },
-      onPresenceChange: (info) => {
-        setHostCount(info.hostCount);
-      },
-      onStateSync: (state) => {
-        setLiveState(state);
-      },
+      onStateSync: (state) => setLiveState(state),
       onError: (msg) => {
+        if (clientRef.current !== client) return;
+        clientRef.current = null;
         setErrorMsg(msg);
-        setConnectedCode(null);
-        setConnectionStatus('disconnected');
+        setAnswerCode(null);
       },
     });
     clientRef.current = client;
-    client.connectAsTablet(clean);
-  };
+    try {
+      const code = await client.acceptOffer(scanned);
+      if (clientRef.current === client) {
+        setAnswerCode(code);
+        setScanning(false);
+      }
+    } catch (e) {
+      if (clientRef.current === client) {
+        client.disconnect();
+        clientRef.current = null;
+      }
+      throw e;
+    }
+  }, []);
 
   useEffect(() => {
-    const cleanInit = initialCode.replace(/\D/g, '').slice(0, 6);
-    if (cleanInit.length === 6) {
-      connectWithCode(cleanInit);
+    if (initialOffer) {
+      answerOffer(initialOffer).catch((e: unknown) => {
+        setErrorMsg(e instanceof Error ? e.message : 'Code de jumelage illisible.');
+      });
     }
     return () => {
       clientRef.current?.disconnect();
       clientRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialCode]);
+  }, [initialOffer, answerOffer]);
+
+  // QR de la réponse, à scanner par le téléphone
+  useEffect(() => {
+    if (!answerCode) {
+      setAnswerQrDataUrl(null);
+      return;
+    }
+    void QRCode.toDataURL(answerCode, {
+      width: 360,
+      margin: 2,
+      errorCorrectionLevel: 'L',
+      color: {dark: '#1C1917', light: '#FFFDF9'},
+    })
+      .then(setAnswerQrDataUrl)
+      .catch(() => setAnswerQrDataUrl(null));
+  }, [answerCode]);
+
+  const copyAnswer = async () => {
+    if (!answerCode) return;
+    try {
+      await navigator.clipboard.writeText(answerCode);
+      setCopiedAnswer(true);
+      window.setTimeout(() => setCopiedAnswer(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
 
   const sendCommand = useCallback((command: PupitreRemoteCommand, value?: unknown) => {
     clientRef.current?.sendRemoteCommand(command, value);
   }, []);
-
-  const formatCode = (c: string) =>
-    c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c;
 
   const measureNumbers = useMemo(() => {
     if (!liveState?.piece) return [];
@@ -164,7 +193,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
 
   // Hands-free Bluetooth pedal (AirTurn, PageFlip, Donner) & keyboard remote shortcuts
   useEffect(() => {
-    if (!connectedCode || !liveState?.piece || hostCount === 0) return;
+    if (!isLinked || !liveState?.piece) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -240,7 +269,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [connectedCode, liveState, hostCount, isBusy, measureNumbers, sendCommand, flashPedalFeedback]);
+  }, [isLinked, liveState, isBusy, measureNumbers, sendCommand, flashPedalFeedback]);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F9F6F0] text-[#1C1917]">
@@ -263,11 +292,6 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
               <span className="font-display text-base font-semibold text-[#1C1917]">
                 L’Archet · Pupitre Tablette
               </span>
-              {connectedCode && (
-                <span className="ml-2 font-mono text-xs text-[#57534E] tabular-nums">
-                  Code {formatCode(connectedCode)}
-                </span>
-              )}
             </div>
           </div>
 
@@ -283,19 +307,19 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                 {pedalFeedback}
               </span>
             )}
-            {connectionStatus === 'connected' && hostCount > 0 ? (
+            {connectionStatus === 'connected' ? (
               <span className="inline-flex items-center gap-1.5 text-[#15803D]">
                 <Wifi className="h-4 w-4" />
                 Connecté au téléphone
               </span>
-            ) : connectionStatus === 'reconnecting' || connectionStatus === 'connecting' ? (
-              <span className="inline-flex items-center gap-1.5 text-[#B45309]">
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                Connexion…
-              </span>
-            ) : connectedCode && hostCount === 0 ? (
+            ) : connectionStatus === 'reconnecting' ? (
               <span className="inline-flex items-center gap-1.5 text-[#B45309]">
                 <WifiOff className="h-4 w-4" />
+                Liaison instable…
+              </span>
+            ) : answerCode ? (
+              <span className="inline-flex items-center gap-1.5 text-[#B45309]">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                 En attente du téléphone
               </span>
             ) : (
@@ -310,71 +334,111 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
 
       {/* Main Pupitre Area */}
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-6">
-        {!connectedCode ? (
+        {!isLinked ? (
           <div className="mx-auto my-auto w-full max-w-md rounded-2xl border border-[#E4DBCD] bg-white p-6 sm:p-8">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#9A3412]">
               <Tablet className="h-4 w-4" />
-              Synchronisation temps réel (iPad & Android)
+              Liaison directe en Wi-Fi (iPad & Android)
             </div>
-            <h1 className="mt-2 font-display text-2xl font-semibold text-[#1C1917]">
-              Relier cette tablette au téléphone
-            </h1>
-            <p className="mt-2 text-sm leading-relaxed text-[#57534E]">
-              Sur votre téléphone, ouvrez un exercice ou une partition dans L’Archet puis touchez{' '}
-              <strong className="font-semibold text-[#1C1917]">Partager vers tablette</strong> pour
-              afficher un code à 6 chiffres.
-            </p>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                connectWithCode(codeInput);
-              }}
-              className="mt-5 space-y-4"
-            >
-              <label className="block">
-                <span className="text-xs font-medium text-[#57534E]">Code pupitre à 6 chiffres</span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  value={codeInput}
-                  onChange={(e) =>
-                    setCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))
-                  }
-                  placeholder="482910"
-                  className="mt-1.5 w-full rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-3 text-center font-mono text-3xl font-semibold tracking-[0.25em] text-[#1C1917] focus:border-[#9A3412] focus:outline-none tabular-nums"
-                />
-              </label>
-
-              {errorMsg && (
-                <div className="rounded-xl border border-[#B91C1C]/30 bg-[#B91C1C]/5 p-3 text-xs text-[#B91C1C]">
-                  {errorMsg}
+            {answerCode ? (
+              <>
+                <h1 className="mt-2 font-display text-2xl font-semibold text-[#1C1917]">
+                  Scannez ce code avec le téléphone
+                </h1>
+                <p className="mt-2 text-sm leading-relaxed text-[#57534E]">
+                  Sur le téléphone, touchez{' '}
+                  <strong className="font-semibold text-[#1C1917]">Scanner le code de la tablette</strong>.
+                  La partition s’affichera ici dès que la liaison sera établie.
+                </p>
+                <div className="mt-5 flex justify-center">
+                  {answerQrDataUrl ? (
+                    <img
+                      src={answerQrDataUrl}
+                      alt="QR code de réponse à scanner avec le téléphone"
+                      className="h-72 w-72 rounded-xl border border-[#E4DBCD] bg-[#FFFDF9] p-1"
+                    />
+                  ) : (
+                    <div className="flex h-72 w-72 items-center justify-center">
+                      <RefreshCw className="h-7 w-7 animate-spin text-[#9A3412]" />
+                    </div>
+                  )}
                 </div>
-              )}
+                <div className="mt-4 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void copyAnswer()}
+                    className="min-h-[44px] rounded-xl border border-[#E4DBCD] bg-white px-3 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#F9F6F0]"
+                  >
+                    {copiedAnswer ? 'Code copié' : 'Copier le code'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clientRef.current?.disconnect();
+                      clientRef.current = null;
+                      setAnswerCode(null);
+                      setScanning(true);
+                    }}
+                    className="min-h-[44px] rounded-xl border border-[#E4DBCD] bg-[#F2ECE1] px-3 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#E4DBCD]"
+                  >
+                    Recommencer
+                  </button>
+                </div>
+              </>
+            ) : scanning ? (
+              <div className="mt-4">
+                <QrScanner
+                  title="Étape 1 · Scanner le téléphone"
+                  hint="Visez le QR code affiché par le téléphone dans Pupitre Tablette."
+                  onResult={answerOffer}
+                  onCancel={() => setScanning(false)}
+                />
+              </div>
+            ) : (
+              <>
+                <h1 className="mt-2 font-display text-2xl font-semibold text-[#1C1917]">
+                  Relier cette tablette au téléphone
+                </h1>
+                <p className="mt-2 text-sm leading-relaxed text-[#57534E]">
+                  Sur votre téléphone, ouvrez un exercice ou une partition dans L’Archet puis touchez{' '}
+                  <strong className="font-semibold text-[#1C1917]">Partager vers une tablette</strong>.
+                  Scannez le QR code qui s’affiche, puis faites scanner au téléphone celui de la tablette.
+                  Les deux appareils doivent être sur le même Wi-Fi.
+                </p>
 
-              <button
-                type="submit"
-                disabled={codeInput.length !== 6 || connectionStatus === 'connecting'}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
-              >
-                {connectionStatus === 'connecting' ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                    Connexion au studio…
-                  </>
-                ) : (
-                  'Afficher la partition en direct'
+                {errorMsg && (
+                  <div className="mt-4 rounded-xl border border-[#B91C1C]/30 bg-[#B91C1C]/5 p-3 text-xs text-[#B91C1C]">
+                    {errorMsg}
+                  </div>
                 )}
-              </button>
-            </form>
+
+                <button
+                  type="button"
+                  disabled={connectionStatus === 'preparing'}
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setScanning(true);
+                  }}
+                  className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
+                >
+                  {connectionStatus === 'preparing' ? (
+                    <>
+                      <RefreshCw className="h-4 w-4 animate-spin" />
+                      Préparation…
+                    </>
+                  ) : (
+                    'Scanner le QR code du téléphone'
+                  )}
+                </button>
+              </>
+            )}
           </div>
         ) : !liveState?.piece ? (
           <div className="mx-auto my-auto max-w-lg rounded-2xl border border-[#E4DBCD] bg-white p-8 text-center">
             <RefreshCw className="mx-auto h-7 w-7 animate-spin text-[#9A3412]" />
             <h2 className="mt-4 font-display text-xl font-semibold text-[#1C1917]">
-              Tablette reliée au code {formatCode(connectedCode)}
+              Tablette reliée au téléphone
             </h2>
             <p className="mt-2 text-sm text-[#57534E]">
               En attente de la partition depuis votre téléphone…
@@ -574,7 +638,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
       </main>
 
       {/* Bottom Sticky Remote-Control Dock (when connected with a piece) */}
-      {connectedCode && liveState?.piece && (
+      {isLinked && liveState?.piece && (
         <div className="fixed right-0 bottom-0 left-0 z-40 border-t border-[#E4DBCD] bg-[#FFFDF9]/95 backdrop-blur-md">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
             <div className="flex flex-1 flex-wrap items-center gap-2.5 sm:flex-initial">
@@ -590,7 +654,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={isBusy || hostCount === 0}
+                  disabled={isBusy || !isLinked}
                   onClick={() => sendCommand('start_phrase')}
                   className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#7C2D12] disabled:opacity-50 whitespace-nowrap sm:flex-initial"
                 >
@@ -603,7 +667,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
 
               <button
                 type="button"
-                disabled={hostCount === 0}
+                disabled={!isLinked}
                 onClick={() => sendCommand('play_reference')}
                 className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2.5 text-sm font-medium text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-50 whitespace-nowrap sm:flex-initial sm:min-w-[164px]"
               >
@@ -622,7 +686,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
 
               <button
                 type="button"
-                disabled={hostCount === 0}
+                disabled={!isLinked}
                 onClick={() => sendCommand('toggle_drone')}
                 className={`inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium transition-colors disabled:opacity-50 whitespace-nowrap sm:flex-initial sm:min-w-[158px] ${
                   liveState.droneActive
@@ -638,7 +702,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={hostCount === 0}
+                disabled={!isLinked}
                 onClick={() => sendCommand('adjust_bpm', Math.max(40, liveState.bpm - 4))}
                 className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E4DBCD] bg-white font-mono text-sm font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-50"
                 aria-label="Ralentir de 4 BPM"
@@ -650,7 +714,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
               </span>
               <button
                 type="button"
-                disabled={hostCount === 0}
+                disabled={!isLinked}
                 onClick={() => sendCommand('adjust_bpm', Math.min(140, liveState.bpm + 4))}
                 className="min-h-[44px] min-w-[44px] rounded-xl border border-[#E4DBCD] bg-white font-mono text-sm font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-50"
                 aria-label="Accélérer de 4 BPM"
