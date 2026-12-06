@@ -574,7 +574,11 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                 ref={audioInputRef}
                 type="file"
                 accept="audio/*"
-                onChange={(e) => handleAudioFileUpload(e.target.files?.[0])}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleAudioFileUpload(file);
+                }}
                 className="hidden"
               />
               {!isRecording && (

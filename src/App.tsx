@@ -22,6 +22,7 @@ import {
   hasValidDriveToken,
   isDriveConfigured,
   loadDriveMeta,
+  preloadGoogleSignIn,
   requestDriveToken,
   syncWithDrive,
   type DriveMeta,
@@ -157,6 +158,10 @@ export default function App() {
       void runDriveSync(false).catch(() => {});
     }, 4000);
   };
+
+  useEffect(() => {
+    preloadGoogleSignIn();
+  }, []);
 
   // Resynchroniser au retour sur l'app ou au retour du réseau (si la session Google est valide).
   useEffect(() => {

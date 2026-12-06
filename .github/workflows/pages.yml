@@ -31,6 +31,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       REPO_NAME: ${{ github.event.repository.name }}
+      # ID client OAuth Google (public) pour la synchro Drive : variable du dépôt
+      # Settings → Secrets and variables → Actions → Variables → GOOGLE_CLIENT_ID.
+      # Vide = carte Drive « non activée », le reste de l'app fonctionne.
+      VITE_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
     steps:
       - name: Récupérer main
         uses: actions/checkout@v4

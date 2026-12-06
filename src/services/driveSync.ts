@@ -102,6 +102,15 @@ function loadGis(): Promise<GisOAuth2> {
 }
 
 /**
+ * Charge le script Google à l'avance. Safari (iPad, iPhone) bloque la fenêtre de connexion
+ * si elle s'ouvre trop longtemps après le toucher : le script doit déjà être là au clic.
+ */
+export function preloadGoogleSignIn(): void {
+  if (!isDriveConfigured() || typeof document === 'undefined') return;
+  void loadGis().catch(() => {});
+}
+
+/**
  * Ouvre la fenêtre Google pour obtenir un jeton. À appeler depuis un clic de l'utilisateur,
  * sinon le navigateur bloque la fenêtre.
  */

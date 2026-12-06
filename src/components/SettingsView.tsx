@@ -523,7 +523,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ref={importInputRef}
               type="file"
               accept=".json,application/json"
-              onChange={(e) => handleImportBackup(e.target.files?.[0])}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                void handleImportBackup(file);
+              }}
               className="hidden"
             />
             <button
