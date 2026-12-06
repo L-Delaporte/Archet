@@ -1200,7 +1200,8 @@ export default function App() {
         aria-label="Navigation mobile"
         className="fixed right-0 bottom-0 left-0 z-40 border-t border-[#E4DBCD] bg-[#FFFDF9]/95 backdrop-blur-md md:hidden pb-safe"
       >
-        <div className="grid h-16 grid-cols-5 items-center">
+        {/* Écran bas (téléphone en paysage) : barre plus fine, icônes seules. */}
+        <div className="grid h-16 grid-cols-5 items-center [@media(max-height:500px)]:h-12">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = !activePiece && activeTab === item.id;
@@ -1210,12 +1211,14 @@ export default function App() {
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => navigateTab(item.id)}
-                className={`flex min-h-[48px] flex-col items-center justify-center transition-colors ${
+                className={`flex min-h-[48px] flex-col items-center justify-center transition-colors [@media(max-height:500px)]:min-h-[44px] ${
                   active ? 'text-[#9A3412]' : 'text-[#57534E]'
                 }`}
               >
                 <Icon className="h-5 w-5" />
-                <span className="mt-1 text-xs font-medium tracking-tight">{item.label}</span>
+                <span className="mt-1 text-xs font-medium tracking-tight [@media(max-height:500px)]:sr-only">
+                  {item.label}
+                </span>
               </button>
             );
           })}

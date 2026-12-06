@@ -478,8 +478,14 @@ export class ViolinAudioMonitor {
     document.addEventListener('visibilitychange', this.onVisibility);
     stream.getAudioTracks().forEach((track) => {
       track.addEventListener('ended', () => this.reportInterruption('micro'));
-      // Coupé temporairement par le système (appel) : la prise en cours n'est plus fiable.
-      track.addEventListener('mute', () => this.reportInterruption('micro'));
+      // Coupé par le système (appel) : la prise en cours n'est plus fiable. Un changement de
+      // sortie audio (écouteurs branchés) coupe parfois le micro un instant : on attend une
+      // seconde avant de conclure.
+      track.addEventListener('mute', () => {
+        window.setTimeout(() => {
+          if (track.muted && track.readyState === 'live') this.reportInterruption('micro');
+        }, 1000);
+      });
     });
 
     const source = this.ctx.createMediaStreamSource(stream);

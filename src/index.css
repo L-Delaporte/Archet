@@ -82,6 +82,12 @@
 .studio-thumb-bar {
   bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
 }
+/* Téléphone en paysage étroit : la barre d'onglets s'affine à 48 px (voir App.tsx). */
+@media (max-height: 500px) and (max-width: 767px) {
+  .studio-thumb-bar {
+    bottom: calc(3rem + env(safe-area-inset-bottom, 0px));
+  }
+}
 @media (min-width: 768px) {
   .studio-thumb-bar {
     bottom: 0;
