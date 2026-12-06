@@ -1,4 +1,7 @@
+import {PEDAGOGICAL_PROFILES} from '../data/curriculum';
 import type {
+  PedagogicalProfileConfig,
+  PedagogicalProfileId,
   PhraseTelemetry,
   TeacherEvaluation,
   TeacherNextAction,
@@ -51,12 +54,9 @@ export function evaluatePhraseLocallyOffline(
           ? 'À affiner'
           : 'À retravailler';
 
-  const passThreshold =
-    telemetry.profile === 'conservatoire'
-      ? 80
-      : telemetry.profile === 'bienveillant'
-        ? 70
-        : 60;
+  const passThreshold = (
+    PEDAGOGICAL_PROFILES[telemetry.profile as PedagogicalProfileId] ?? PEDAGOGICAL_PROFILES.bienveillant
+  ).passIntonationPct;
 
   const shouldLoop = intonationPct < passThreshold || aggregate.weakestMeasureAvgCents > centsTolerance * 1.35;
   const dynamicsRespected = dynamicsPct >= 68;
@@ -168,4 +168,32 @@ export function evaluatePhraseLocallyOffline(
     teacherFeedback,
     specificTips,
   };
+}
+
+/** Résultat d’une phrase au regard du niveau d’exigence choisi. */
+export interface ProfileCheck {
+  passed: boolean;
+  /** Critères en plus de la justesse qui empêchent de valider à ce niveau. */
+  missing: Array<'coups d’archet' | 'nuances'>;
+}
+
+/**
+ * Une phrase est validée si la justesse est suffisante (pas de boucle demandée) et,
+ * selon le niveau, si les coups d’archet et les nuances atteignent le minimum exigé.
+ */
+export function checkPhraseAgainstProfile(
+  evaluation: TeacherEvaluation,
+  profile: Pick<PedagogicalProfileConfig, 'minArticulationPct' | 'minDynamicsPct'>,
+): ProfileCheck {
+  const missing: ProfileCheck['missing'] = [];
+  if (
+    profile.minArticulationPct !== null &&
+    evaluation.articulation.normalized < profile.minArticulationPct
+  ) {
+    missing.push('coups d’archet');
+  }
+  if (profile.minDynamicsPct !== null && evaluation.dynamics.normalized < profile.minDynamicsPct) {
+    missing.push('nuances');
+  }
+  return {passed: !evaluation.shouldLoopMeasure.decision && missing.length === 0, missing};
 }

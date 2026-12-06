@@ -1,6 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import type {NotePerformanceMetric, PhraseTelemetry} from '../types';
-import {evaluatePhraseLocallyOffline} from './offlineEvaluator';
+import {PEDAGOGICAL_PROFILES} from '../data/curriculum';
+import {checkPhraseAgainstProfile, evaluatePhraseLocallyOffline} from './offlineEvaluator';
 
 function note(overrides: Partial<NotePerformanceMetric> = {}): NotePerformanceMetric {
   return {
@@ -152,5 +153,28 @@ describe('evaluatePhraseLocallyOffline', () => {
       15,
     );
     expect(shaky.stability.normalized).toBeLessThan(stable.stability.normalized);
+  });
+});
+
+describe('validation selon le niveau d’exigence', () => {
+  it('le niveau Débutant ne bloque pas sur les nuances, le niveau Avancé si', () => {
+    const t = telemetry({profile: 'debutant'}, {dynamicMatchRatio: 0.2, dynamicContrastDb: 0});
+    const evaluation = evaluatePhraseLocallyOffline(t, PEDAGOGICAL_PROFILES.debutant.centsTolerance);
+    expect(evaluation.shouldLoopMeasure.decision).toBe(false);
+    expect(checkPhraseAgainstProfile(evaluation, PEDAGOGICAL_PROFILES.debutant)).toEqual({
+      passed: true,
+      missing: [],
+    });
+    const strict = checkPhraseAgainstProfile(evaluation, PEDAGOGICAL_PROFILES.conservatoire);
+    expect(strict.passed).toBe(false);
+    expect(strict.missing).toContain('nuances');
+  });
+
+  it('chaque niveau est plus exigeant que le précédent', () => {
+    const {debutant, bienveillant, conservatoire} = PEDAGOGICAL_PROFILES;
+    expect(debutant.centsTolerance).toBeGreaterThan(bienveillant.centsTolerance);
+    expect(bienveillant.centsTolerance).toBeGreaterThan(conservatoire.centsTolerance);
+    expect(debutant.passIntonationPct).toBeLessThan(bienveillant.passIntonationPct);
+    expect(bienveillant.passIntonationPct).toBeLessThan(conservatoire.passIntonationPct);
   });
 });

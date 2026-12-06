@@ -51,6 +51,8 @@ import type {
 } from './types';
 import {kvGet, kvSet} from './services/localDb';
 import {DiapasonControl} from './components/DiapasonControl';
+import {LevelPicker, settingsForProfile} from './components/LevelPicker';
+import {Modal} from './components/Modal';
 import {LessonsView} from './components/LessonsView';
 import {OfflineIndicator, PWAInstallButton} from './components/PWAInstall';
 import {PracticeStudio} from './components/PracticeStudio';
@@ -74,6 +76,7 @@ export default function App() {
   const [activePiece, setActivePiece] = useState<ScorePiece | null>(null);
   const [activeLoopMeasure, setActiveLoopMeasure] = useState<number | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [homeDialog, setHomeDialog] = useState<'diapason' | 'level' | null>(null);
   const [welcomeDismissed, setWelcomeDismissed] = useState<boolean>(
     () => kvGet<boolean>(WELCOME_DISMISSED_KEY) === true,
   );
@@ -626,28 +629,26 @@ export default function App() {
             <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <button
                 type="button"
-                onClick={() => navigateTab('reglages')}
+                onClick={() => setHomeDialog('diapason')}
                 className="rounded-2xl border border-[#E4DBCD] bg-white p-4 text-left transition-colors hover:bg-[#F2ECE1]/40"
               >
                 <div className="text-xs text-[#57534E]">Note de référence (La)</div>
                 <div className="mt-1 font-mono text-2xl font-semibold text-[#1C1917] tabular-nums">
                   {settings.referenceA4Hz} Hz
                 </div>
-                <div className="mt-0.5 text-[11px] text-[#9A3412]">Modifiable dans Réglages</div>
+                <div className="mt-0.5 text-[11px] text-[#9A3412]">Toucher pour changer</div>
               </button>
 
               <button
                 type="button"
-                onClick={() => navigateTab('reglages')}
+                onClick={() => setHomeDialog('level')}
                 className="rounded-2xl border border-[#E4DBCD] bg-white p-4 text-left transition-colors hover:bg-[#F2ECE1]/40"
               >
                 <div className="text-xs text-[#57534E]">Niveau d’exigence</div>
                 <div className="mt-1 font-display text-xl font-semibold text-[#1C1917]">
                   {profile.shortLabel}
                 </div>
-                <div className="mt-0.5 font-mono text-[11px] text-[#57534E] tabular-nums">
-                  Tolérance ±{profile.centsTolerance} cents
-                </div>
+                <div className="mt-0.5 text-[11px] text-[#9A3412]">Toucher pour changer</div>
               </button>
 
               <button
@@ -808,7 +809,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* Right: Quick Diapason & Open Strings */}
+              {/* Right: accordage guidé (le diapason se règle dans sa fenêtre) */}
               <div className="lg:col-span-5">
                 <DiapasonControl
                   referenceA4Hz={settings.referenceA4Hz}
@@ -817,6 +818,8 @@ export default function App() {
                   intonationMode={settings.intonationMode}
                   onChangeA4Hz={(hz) => handleUpdateSettings({referenceA4Hz: hz})}
                   compact
+                  section="tuner"
+                  onEditDiapason={() => setHomeDialog('diapason')}
                 />
               </div>
             </section>
@@ -858,6 +861,45 @@ export default function App() {
       </nav>
 
       <OfflineIndicator />
+
+      {homeDialog === 'diapason' && (
+        <Modal title="Diapason" onClose={() => setHomeDialog(null)}>
+          <DiapasonControl
+            referenceA4Hz={settings.referenceA4Hz}
+            calibratedMfDb={settings.calibratedMfDb}
+            centsTolerance={profile.centsTolerance}
+            intonationMode={settings.intonationMode}
+            onChangeA4Hz={(hz) => handleUpdateSettings({referenceA4Hz: hz})}
+            compact
+            section="diapason"
+          />
+          <button
+            type="button"
+            onClick={() => setHomeDialog(null)}
+            className="mt-4 min-h-[48px] w-full rounded-xl bg-[#1C1917] py-3 text-sm font-semibold text-white hover:bg-[#292524]"
+          >
+            Terminé
+          </button>
+        </Modal>
+      )}
+
+      {homeDialog === 'level' && (
+        <Modal title="Niveau d’exigence" onClose={() => setHomeDialog(null)}>
+          <p className="text-sm text-[#57534E]">
+            Choisissez ce qu’il faut réussir pour valider une phrase. Vous pourrez en changer à
+            tout moment.
+          </p>
+          <div className="mt-3">
+            <LevelPicker
+              value={settings.profile}
+              onSelect={(id) => {
+                handleUpdateSettings(settingsForProfile(id));
+                setHomeDialog(null);
+              }}
+            />
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

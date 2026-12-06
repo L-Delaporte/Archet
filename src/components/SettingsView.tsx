@@ -26,6 +26,7 @@ import type {
 } from '../types';
 import {DiapasonControl} from './DiapasonControl';
 import {GeminiKeySettings} from './GeminiKeySettings';
+import {LevelPicker, settingsForProfile} from './LevelPicker';
 import {PWAInstallButton} from './PWAInstall';
 
 interface SettingsViewProps {
@@ -75,17 +76,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [driveBusy, setDriveBusy] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
-
-  const profileOrder: PedagogicalProfileId[] = ['debutant', 'bienveillant', 'conservatoire'];
-
-  const handleSelectProfile = (id: PedagogicalProfileId) => {
-    const cfg = PEDAGOGICAL_PROFILES[id];
-    onUpdateSettings({
-      profile: id,
-      droneEnabled: cfg.autoDrone,
-      pureListeningMode: cfg.defaultPureListening,
-    });
-  };
 
   const runDriveAction = async (action: () => Promise<void>, success: string) => {
     setErrorMsg(null);
@@ -177,40 +167,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           Niveau d’exigence
         </h2>
         <p className="mt-1 text-xs text-[#57534E]">
-          Plus le niveau est exigeant, plus une note doit être juste pour être validée. Vous pouvez
-          en changer à tout moment.
+          Choisissez ce qu’il faut réussir pour valider une phrase. Vous pouvez en changer à tout
+          moment.
         </p>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-          {profileOrder.map((pid) => {
-            const p = PEDAGOGICAL_PROFILES[pid];
-            const active = settings.profile === pid;
-            return (
-              <button
-                key={pid}
-                type="button"
-                onClick={() => handleSelectProfile(pid)}
-                className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition-colors ${
-                  active
-                    ? 'border-[#9A3412] bg-[#9A3412]/8'
-                    : 'border-[#E4DBCD] bg-[#F9F6F0] hover:bg-[#F2ECE1]'
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-display text-base font-semibold text-[#1C1917]">
-                      {p.label}
-                    </span>
-                    {active && <CheckCircle2 className="h-4 w-4 shrink-0 text-[#9A3412]" />}
-                  </div>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[#57534E]">{p.description}</p>
-                </div>
-                <div className="mt-3 border-t border-[#E4DBCD] pt-2.5 font-mono text-[11px] font-medium text-[#9A3412]">
-                  {p.strictnessNote}
-                </div>
-              </button>
-            );
-          })}
+        <div className="mt-4">
+          <LevelPicker
+            value={settings.profile}
+            onSelect={(id) => onUpdateSettings(settingsForProfile(id))}
+            columns
+          />
         </div>
       </div>
 
