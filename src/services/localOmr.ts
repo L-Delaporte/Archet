@@ -184,6 +184,21 @@ export interface CropRegionPct {
 
 const C_MAJOR_STEPS = [0, 2, 4, 5, 7, 9, 11]; // C D E F G A B
 
+/** Armure : nombre de dièses (positif) ou de bémols (négatif), ou détection automatique. */
+export type KeySignatureChoice = number | 'auto';
+
+export const KEY_SIGNATURE_NAMES: Record<number, string> = {
+  [-4]: 'Lab majeur',
+  [-3]: 'Mib majeur',
+  [-2]: 'Sib majeur',
+  [-1]: 'Fa majeur',
+  0: 'Do majeur',
+  1: 'Sol majeur',
+  2: 'Ré majeur',
+  3: 'La majeur',
+  4: 'Mi majeur',
+};
+
 const KEY_SHARP_ORDER = [3, 0, 4, 1]; // F, C, G, D (degree index in C..B)
 const KEY_FLAT_ORDER = [6, 2, 5, 1]; // B, E, A, D
 
@@ -707,6 +722,259 @@ function detectStemAndBeam(
   return {hasStem: true, beamed: Math.max(left, right) > 0.3};
 }
 
+type AccidentalKind = 'sharp' | 'flat' | 'natural';
+
+interface DetectedAccidental {
+  kind: AccidentalKind;
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+}
+
+/**
+ * Looks for a sharp, flat or natural just left of a notehead. They are made of short
+ * vertical strokes (about 2 to 3 staff spaces) centred near the note:
+ * - sharp: two strokes of the same height;
+ * - natural: two strokes, the left one higher than the right one;
+ * - flat: one stroke rising above the note, with a bowl on its right.
+ * Strokes that end on another notehead are stems and are ignored.
+ */
+function detectAccidental(
+  binary: Uint8Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  sp: number,
+  otherHeads: ReadonlyArray<{cx: number; cy: number}>,
+): DetectedAccidental | null {
+  const inkAt = (x: number, y: number) =>
+    x >= 0 && x < width && y >= 0 && y < height && binary[y * width + x] === 1;
+  const xFrom = Math.round(cx - sp * 2.4);
+  const xTo = Math.round(cx - sp * 0.8);
+  const yc = Math.round(cy);
+  const cols: Array<{x: number; top: number; bot: number}> = [];
+  for (let x = xFrom; x <= xTo; x++) {
+    // Ink run through the note's row (allowing for the gap between strokes and centre).
+    let start = -1;
+    for (let d = 0; d <= Math.round(sp * 0.6); d++) {
+      if (inkAt(x, yc - d)) { start = yc - d; break; }
+      if (inkAt(x, yc + d)) { start = yc + d; break; }
+    }
+    if (start < 0) continue;
+    let top = start;
+    while (top > 0 && inkAt(x, top - 1) && start - top < sp * 5) top--;
+    let bot = start;
+    while (bot < height - 1 && inkAt(x, bot + 1) && bot - start < sp * 5) bot++;
+    const len = bot - top + 1;
+    if (len >= sp * 1.6 && len <= sp * 3.4) cols.push({x, top, bot});
+  }
+  // Group neighbouring columns into strokes.
+  const strokes: Array<{x: number; top: number; bot: number}> = [];
+  let group: typeof cols = [];
+  const flush = () => {
+    if (!group.length) return;
+    if (group.length <= Math.max(2, sp * 0.35)) {
+      const mid = group[Math.floor(group.length / 2)];
+      strokes.push({x: group.reduce((a, c) => a + c.x, 0) / group.length, top: mid.top, bot: mid.bot});
+    }
+    group = [];
+  };
+  for (const c of cols) {
+    if (group.length && c.x - group[group.length - 1].x > 1) flush();
+    group.push(c);
+  }
+  flush();
+  const isStem = (st: {x: number; top: number; bot: number}) =>
+    otherHeads.some(
+      (h) =>
+        Math.abs(h.cx - st.x) < sp * 0.9 &&
+        (Math.abs(h.cy - st.top) < sp * 0.7 || Math.abs(h.cy - st.bot) < sp * 0.7),
+    );
+  const real = strokes.filter((st) => !isStem(st));
+  if (real.length === 0) return null;
+
+  const box = (list: typeof real, kind: AccidentalKind): DetectedAccidental => ({
+    kind,
+    x0: Math.min(...list.map((l) => l.x)) - sp * 0.35,
+    x1: Math.max(...list.map((l) => l.x)) + sp * 0.35,
+    y0: Math.min(...list.map((l) => l.top)),
+    y1: Math.max(...list.map((l) => l.bot)),
+  });
+
+  // Two strokes close together: sharp or natural (keep the pair nearest the note).
+  for (let i = real.length - 1; i > 0; i--) {
+    const a = real[i - 1];
+    const b = real[i];
+    const dx = b.x - a.x;
+    if (dx < sp * 0.25 || dx > sp * 1.05) continue;
+    const dTop = a.top - b.top; // > 0 : left stroke starts lower
+    const dBot = a.bot - b.bot;
+    if (Math.abs(dTop) < sp * 0.45 && Math.abs(dBot) < sp * 0.45) return box([a, b], 'sharp');
+    if (dTop < -sp * 0.5 && dBot < -sp * 0.5) return box([a, b], 'natural');
+  }
+
+  // Single stroke rising above the note with a bowl on its right: flat.
+  const last = real[real.length - 1];
+  if (last.top < cy - sp * 1.1 && Math.abs(last.bot - (cy + sp * 0.45)) < sp * 0.55) {
+    let ink = 0;
+    let total = 0;
+    for (let y = Math.round(cy - sp * 0.3); y <= Math.round(cy + sp * 0.3); y++) {
+      for (let x = Math.round(last.x + sp * 0.15); x <= Math.round(last.x + sp * 0.75); x++) {
+        total++;
+        if (inkAt(x, y)) ink++;
+      }
+    }
+    if (total && ink / total > 0.15) {
+      const b = box([last], 'flat');
+      b.x1 = last.x + sp * 0.85;
+      return b;
+    }
+  }
+  return null;
+}
+
+/**
+ * Key signature at the start of a staff: sharps (pairs of equal strokes) or flats (one
+ * stroke with a bowl) between the clef and the time signature / first note.
+ */
+function detectKeySignatureOnStaff(
+  binary: Uint8Array,
+  width: number,
+  height: number,
+  staff: DetectedStaff,
+  firstHeadX: number,
+): number {
+  const sp = staff.spacePx;
+  const inkAt = (x: number, y: number) =>
+    x >= 0 && x < width && y >= 0 && y < height && binary[y * width + x] === 1;
+  const lineHalf = Math.max(1, Math.round(sp * 0.12));
+  const blankColumn = (x: number) => {
+    for (let y = Math.round(staff.linesY[0] - sp * 1.5); y <= Math.round(staff.linesY[4] + sp * 1.5); y++) {
+      if (staff.linesY.some((ly) => Math.abs(y - ly) <= lineHalf)) continue;
+      if (inkAt(x, y)) return false;
+    }
+    return true;
+  };
+  // Skip the clef: the key signature starts after the first blank column past it.
+  let xFrom = Math.round(staff.xStart + sp * 1.5);
+  const clefLimit = Math.round(staff.xStart + sp * 4.5);
+  while (xFrom < clefLimit && !blankColumn(xFrom)) xFrom++;
+  let xTo = Math.round(Math.min(firstHeadX - sp * 1.2, staff.xStart + sp * 12));
+  // Stop before a time signature: its two stacked digits put ink in all four spaces of
+  // a narrow column, which no sharp or flat (at most 3 spaces tall) does.
+  const halfW = Math.max(1, Math.round(sp * 0.3));
+  for (let x = xFrom + halfW + 1; x < xTo; x++) {
+    let filled = 0;
+    for (let i = 0; i < 4; i++) {
+      let hit = false;
+      for (let y = Math.round(staff.linesY[i] + sp * 0.25); y <= Math.round(staff.linesY[i + 1] - sp * 0.25) && !hit; y++) {
+        for (let dx = -halfW; dx <= halfW; dx++) {
+          if (inkAt(x + dx, y)) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) filled++;
+    }
+    if (filled === 4) {
+      xTo = x - halfW - Math.round(sp * 0.3);
+      break;
+    }
+  }
+  const yMin = Math.round(staff.linesY[0] - sp * 1.6);
+  const yMax = Math.round(staff.linesY[4] + sp * 1.2);
+  const cols: Array<{x: number; top: number; bot: number}> = [];
+  for (let x = xFrom; x <= xTo; x++) {
+    let y = yMin;
+    while (y <= yMax) {
+      if (!inkAt(x, y)) {
+        y++;
+        continue;
+      }
+      const top = y;
+      while (y <= yMax + sp * 2 && inkAt(x, y)) y++;
+      const len = y - top;
+      if (len >= sp * 1.5 && len <= sp * 3.4) cols.push({x, top, bot: y - 1});
+    }
+  }
+  const strokes: Array<{x: number; top: number; bot: number}> = [];
+  let group: typeof cols = [];
+  const flush = () => {
+    if (group.length && group.length <= Math.max(2, sp * 0.35)) {
+      const mid = group[Math.floor(group.length / 2)];
+      strokes.push({x: group.reduce((a, c) => a + c.x, 0) / group.length, top: mid.top, bot: mid.bot});
+    }
+    group = [];
+  };
+  for (const c of cols.sort((a, b) => a.x - b.x || a.top - b.top)) {
+    const last = group[group.length - 1];
+    if (last && (c.x - last.x > 1 || Math.abs(c.top - last.top) > sp * 0.5)) flush();
+    group.push(c);
+  }
+  flush();
+  strokes.sort((a, b) => a.x - b.x);
+
+  let sharps = 0;
+  let flats = 0;
+  for (let i = 0; i < strokes.length; i++) {
+    const a = strokes[i];
+    const b = strokes[i + 1];
+    if (b && b.x - a.x >= sp * 0.25 && b.x - a.x <= sp * 1.05 && Math.abs(a.top - b.top) < sp * 0.45) {
+      sharps++;
+      i++;
+      continue;
+    }
+    // Flat: bowl on the right of the lower part of the stroke.
+    let ink = 0;
+    let total = 0;
+    for (let y = Math.round(a.bot - sp * 0.7); y <= Math.round(a.bot - sp * 0.15); y++) {
+      for (let x = Math.round(a.x + sp * 0.2); x <= Math.round(a.x + sp * 0.7); x++) {
+        total++;
+        if (inkAt(x, y)) ink++;
+      }
+    }
+    if (total && ink / total > 0.15) flats++;
+  }
+  if (sharps > 0 && sharps >= flats) return Math.min(4, sharps);
+  if (flats > 0) return -Math.min(4, flats);
+  return 0;
+}
+
+/** x positions of bar lines: vertical strokes covering exactly the staff, not stems. */
+function detectBarlines(
+  binary: Uint8Array,
+  width: number,
+  height: number,
+  staff: DetectedStaff,
+  heads: ReadonlyArray<{cx: number}>,
+): number[] {
+  const sp = staff.spacePx;
+  const inkAt = (x: number, y: number) =>
+    x >= 0 && x < width && y >= 0 && y < height && binary[y * width + x] === 1;
+  const y0 = Math.round(staff.linesY[0]);
+  const y1 = Math.round(staff.linesY[4]);
+  const above = Math.round(staff.linesY[0] - sp * 0.8);
+  const below = Math.round(staff.linesY[4] + sp * 0.8);
+  const xs: number[] = [];
+  for (let x = Math.round(staff.xStart + sp * 2); x <= Math.min(width - 1, staff.xEnd + 1); x++) {
+    let covered = 0;
+    for (let y = y0; y <= y1; y++) if (inkAt(x, y)) covered++;
+    if (covered < (y1 - y0 + 1) * 0.95) continue;
+    if (inkAt(x, above) || inkAt(x, below)) continue; // stem or text running past the staff
+    if (heads.some((h) => Math.abs(h.cx - x) < sp * 1.0)) continue; // stem of a note
+    xs.push(x);
+  }
+  const bars: number[] = [];
+  for (const x of xs) {
+    if (bars.length && x - bars[bars.length - 1] < sp * 1.2) continue; // thick / double bar
+    bars.push(x);
+  }
+  return bars;
+}
+
 /** Ink ratio of a box, staff-line rows excluded. */
 function boxInkNoLines(
   binary: Uint8Array,
@@ -875,7 +1143,7 @@ export function runLocalOmrOnCanvas(
     sourceType: 'pdf-local' | 'photo-local';
     beatsPerMeasure?: number;
     targetBpm?: number;
-    sharpsOrFlats?: number;
+    sharpsOrFlats?: KeySignatureChoice;
     cropRegion?: CropRegionPct;
     autoDeskew?: boolean;
     allowEmptyFallback?: boolean;
@@ -939,7 +1207,6 @@ export function runLocalOmrOnCanvas(
 
   const detectedBlobs: RawBlob[] = [];
   const beatsPerMeasure = options.beatsPerMeasure ?? 4;
-  const sharpsOrFlats = options.sharpsOrFlats ?? 0;
 
   // Process up to 16 staves per page
   staves.slice(0, 16).forEach((staff, staffIdx) => {
@@ -1208,17 +1475,92 @@ export function runLocalOmrOnCanvas(
     }
   }
 
-  const limitedBlobs = mergedBlobs.slice(0, maxNotes);
+  // Accidentals: find them left of each head, then drop heads that were really
+  // part of an accidental (the hole of a sharp, the bowl of a flat).
+  const accidentalOf = new Map<RawBlob, DetectedAccidental>();
+  for (const blob of mergedBlobs) {
+    const sp = staves[blob.staffIdx].spacePx;
+    const others = mergedBlobs.filter((b) => b !== blob && b.staffIdx === blob.staffIdx && Math.abs(b.cx - blob.cx) < sp * 4);
+    const acc = detectAccidental(binary, width, height, blob.cx, blob.cy, sp, others);
+    if (acc) accidentalOf.set(blob, acc);
+  }
+  const withoutAccidentalParts = mergedBlobs.filter((blob) => {
+    const sp = staves[blob.staffIdx].spacePx;
+    for (const [owner, acc] of accidentalOf) {
+      if (owner === blob || owner.staffIdx !== blob.staffIdx) continue;
+      if (
+        blob.cx > acc.x0 - sp * 0.2 &&
+        blob.cx < acc.x1 + sp * 0.2 &&
+        blob.cy > acc.y0 - sp * 0.2 &&
+        blob.cy < acc.y1 + sp * 0.2
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const limitedBlobs = withoutAccidentalParts.slice(0, maxNotes);
+
+  // Armure : celle choisie, ou la plus fréquente sur les premières portées.
+  let sharpsOrFlats = typeof options.sharpsOrFlats === 'number' ? options.sharpsOrFlats : 0;
+  if (options.sharpsOrFlats === 'auto' || options.sharpsOrFlats === undefined) {
+    const votes = new Map<number, number>();
+    staves.slice(0, 4).forEach((staff, i) => {
+      const first = limitedBlobs.find((b) => b.staffIdx === i);
+      if (!first) return;
+      const k = detectKeySignatureOnStaff(binary, width, height, staff, first.cx);
+      votes.set(k, (votes.get(k) ?? 0) + 1);
+    });
+    let best = 0;
+    let bestCount = 0;
+    for (const [k, c] of votes) {
+      if (c > bestCount || (c === bestCount && k !== 0)) {
+        best = k;
+        bestCount = c;
+      }
+    }
+    sharpsOrFlats = best;
+  }
+  const barlinesByStaff = staves.map((staff, i) =>
+    detectBarlines(binary, width, height, staff, limitedBlobs.filter((b) => b.staffIdx === i)),
+  );
   const notes: ScoreNote[] = [];
   let currentMeasure = 1;
   let currentBeat = 1;
+  let barCursor = 0;
+  let measureAccidentals = new Map<number, number>();
 
   limitedBlobs.forEach((blob, idx) => {
     const staff = staves[blob.staffIdx];
+    const bars = barlinesByStaff[blob.staffIdx] ?? [];
+    const prevBlob = limitedBlobs[idx - 1];
+    if (prevBlob && prevBlob.staffIdx !== blob.staffIdx) {
+      // New system: always a new measure.
+      barCursor = 0;
+      if (currentBeat > 1) {
+        currentMeasure++;
+        currentBeat = 1;
+      }
+      measureAccidentals = new Map();
+    }
+    while (barCursor < bars.length && bars[barCursor] < blob.cx) {
+      barCursor++;
+      if (prevBlob && prevBlob.staffIdx === blob.staffIdx && currentBeat > 1) {
+        currentMeasure++;
+        currentBeat = 1;
+      }
+      measureAccidentals = new Map();
+    }
     const bottomLineY = staff.linesY[4];
     const halfSpace = staff.spacePx / 2;
     const stepFromE4 = Math.round((bottomLineY - blob.cy) / halfSpace);
-    const midi = diatonicStepFromE4ToMidi(stepFromE4, sharpsOrFlats);
+    const naturalMidi = diatonicStepFromE4ToMidi(stepFromE4, 0);
+    const acc = accidentalOf.get(blob);
+    if (acc) measureAccidentals.set(stepFromE4, acc.kind === 'sharp' ? 1 : acc.kind === 'flat' ? -1 : 0);
+    const carried = measureAccidentals.get(stepFromE4);
+    const midi =
+      carried !== undefined ? naturalMidi + carried : diatonicStepFromE4ToMidi(stepFromE4, sharpsOrFlats);
 
     const next = limitedBlobs[idx + 1];
     const gapX = next && next.staffIdx === blob.staffIdx ? next.cx - blob.cx : staff.spacePx * 3;
@@ -1235,7 +1577,8 @@ export function runLocalOmrOnCanvas(
       durationBeats = 0.5;
     }
 
-    if (currentBeat + durationBeats - 1 > beatsPerMeasure + 0.01) {
+    // Without bar lines on this staff, measures are cut by counting beats.
+    if (bars.length === 0 && currentBeat + durationBeats - 1 > beatsPerMeasure + 0.01) {
       currentMeasure++;
       currentBeat = 1;
     }
@@ -1252,7 +1595,7 @@ export function runLocalOmrOnCanvas(
     });
 
     currentBeat += durationBeats;
-    if (currentBeat > beatsPerMeasure) {
+    if (bars.length === 0 && currentBeat > beatsPerMeasure) {
       currentMeasure++;
       currentBeat = 1;
     }
@@ -1277,7 +1620,7 @@ export function runLocalOmrOnCanvas(
         articulation: 'detache',
       });
       currentBeat += 1;
-      if (currentBeat > beatsPerMeasure) {
+      if (bars.length === 0 && currentBeat > beatsPerMeasure) {
         currentMeasure++;
         currentBeat = 1;
       }
@@ -1360,15 +1703,7 @@ export function runLocalOmrOnCanvas(
     workingCanvas.height = 0;
   }
 
-  const keyNames: Record<number, string> = {
-    [-2]: 'Sib majeur',
-    [-1]: 'Fa majeur',
-    0: 'Do majeur',
-    1: 'Sol majeur',
-    2: 'Ré majeur',
-    3: 'La majeur',
-  };
-  const keySignature = keyNames[sharpsOrFlats] ?? 'Do majeur';
+  const keySignature = KEY_SIGNATURE_NAMES[sharpsOrFlats] ?? 'Do majeur';
 
   const piece: ScorePiece = {
     id: `local-${Date.now()}`,
@@ -1419,7 +1754,7 @@ export async function runLocalOmrOnPdfRange(
   options: {
     title: string;
     beatsPerMeasure: number;
-    sharpsOrFlats: number;
+    sharpsOrFlats: KeySignatureChoice;
     cropRegion?: CropRegionPct;
     splitPagesPerChapter?: number; // 0 or undefined = single unified ScorePiece (up to 1500 notes)
     signal?: AbortSignal;
@@ -1438,15 +1773,9 @@ export async function runLocalOmrOnPdfRange(
       ? options.splitPagesPerChapter
       : 0;
 
-  const keyNames: Record<number, string> = {
-    [-2]: 'Sib majeur',
-    [-1]: 'Fa majeur',
-    0: 'Do majeur',
-    1: 'Sol majeur',
-    2: 'Ré majeur',
-    3: 'La majeur',
-  };
-  const keySignature = keyNames[options.sharpsOrFlats] ?? 'Do majeur';
+  // 'auto' : l'armure trouvée sur la première page musicale vaut pour tout le recueil.
+  let resolvedKey: number | null = typeof options.sharpsOrFlats === 'number' ? options.sharpsOrFlats : null;
+  const keyName = () => KEY_SIGNATURE_NAMES[resolvedKey ?? 0] ?? 'Do majeur';
   const baseTitle = options.title.trim() || 'Partition PDF';
 
   const pieces: ScorePiece[] = [];
@@ -1475,8 +1804,8 @@ export async function runLocalOmrOnPdfRange(
       composer: `Import PDF local · ${chapterEndPage - currentChapterStartPage + 1} p.`,
       pillar: 'repertoire',
       level: 'intermediaire',
-      keySignature,
-      sharpsOrFlats: options.sharpsOrFlats,
+      keySignature: keyName(),
+      sharpsOrFlats: resolvedKey ?? 0,
       timeSignature: [options.beatsPerMeasure, 4],
       targetBpm: 80,
       droneMidi: 69,
@@ -1519,13 +1848,14 @@ export async function runLocalOmrOnPdfRange(
           title: baseTitle,
           sourceType: 'pdf-local',
           beatsPerMeasure: options.beatsPerMeasure,
-          sharpsOrFlats: options.sharpsOrFlats,
+          sharpsOrFlats: resolvedKey ?? 'auto',
           cropRegion: options.cropRegion,
           allowEmptyFallback: false,
           maxNotes: 400,
           skipPreviewRender: Boolean(currentPreview),
         });
 
+        if (res.piece.notes.length > 0 && resolvedKey === null) resolvedKey = res.piece.sharpsOrFlats;
         if (res.piece.notes.length === 0) {
           skippedPages++;
         } else {
@@ -1587,7 +1917,7 @@ export async function runLocalOmrOnPdfRange(
       notesDetected: totalNotes,
       avgStaffSpacePx: 12,
       deskewAngleDeg: 0,
-      estimatedKeySignature: keySignature,
+      estimatedKeySignature: keyName(),
       processingMs: Math.round(performance.now() - t0),
       confidenceLabel: totalNotes >= 12 ? 'Élevée' : 'Moyenne',
       pagesAnalyzed: processedCount,

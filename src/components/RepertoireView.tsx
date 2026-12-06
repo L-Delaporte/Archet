@@ -24,6 +24,8 @@ import {midiToFreq, midiToFrenchLabel, violinSynth} from '../services/audioEngin
 import {
   type CropRegionPct,
   isPdfFile,
+  KEY_SIGNATURE_NAMES,
+  type KeySignatureChoice,
   type LocalOmrDiagnostics,
   type MultiPageOmrProgress,
   openPdfSession,
@@ -100,7 +102,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
   const [stagedSourceType, setStagedSourceType] = useState<'pdf-local' | 'photo-local'>('pdf-local');
   const [importTitle, setImportTitle] = useState('');
   const [importBeats, setImportBeats] = useState<3 | 4>(4);
-  const [importKeySig, setImportKeySig] = useState<number>(0);
+  const [importKeySig, setImportKeySig] = useState<KeySignatureChoice>('auto');
   const [cropRegion, setCropRegion] = useState<CropRegionPct>(DEFAULT_CROP);
   const [showCropControls, setShowCropControls] = useState(false);
 
@@ -147,7 +149,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
     setStagedPreviewUrl(null);
     setStagedCanvas(null);
     setImportTitle('');
-    setImportKeySig(0);
+    setImportKeySig('auto');
     setCropRegion(DEFAULT_CROP);
     setShowCropControls(false);
     setOmrDiag(null);
@@ -588,28 +590,23 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
               value={editingPiece.sharpsOrFlats}
               onChange={(e) => {
                 const sf = Number(e.target.value);
-                const labels: Record<number, string> = {
-                  '-2': 'Sib majeur',
-                  '-1': 'Fa majeur',
-                  0: 'Do majeur / La mineur',
-                  1: 'Sol majeur',
-                  2: 'Ré majeur',
-                  3: 'La majeur',
-                };
                 setEditingPiece({
                   ...editingPiece,
                   sharpsOrFlats: sf,
-                  keySignature: labels[sf] ?? 'Do majeur',
+                  keySignature: KEY_SIGNATURE_NAMES[sf] ?? 'Do majeur',
                 });
               }}
               className="mt-1 w-full rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-3 py-2 text-sm text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
             >
+              <option value={-4}>4 bémols (Lab majeur)</option>
+              <option value={-3}>3 bémols (Mib majeur)</option>
               <option value={-2}>2 bémols (Sib majeur)</option>
               <option value={-1}>1 bémol (Fa majeur)</option>
               <option value={0}>Aucune altération (Do majeur)</option>
               <option value={1}>1 dièse (Sol majeur)</option>
               <option value={2}>2 dièses (Ré majeur)</option>
               <option value={3}>3 dièses (La majeur)</option>
+              <option value={4}>4 dièses (Mi majeur)</option>
             </select>
           </label>
           <label className="block">
@@ -1052,18 +1049,24 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                   />
                 </label>
                 <label className="block">
-                  <span className="text-xs font-medium text-[#57534E]">Armure connue</span>
+                  <span className="text-xs font-medium text-[#57534E]">Armure (dièses / bémols à la clé)</span>
                   <select
-                    value={importKeySig}
-                    onChange={(e) => setImportKeySig(Number(e.target.value))}
+                    value={String(importKeySig)}
+                    onChange={(e) =>
+                      setImportKeySig(e.target.value === 'auto' ? 'auto' : Number(e.target.value))
+                    }
                     className="mt-1 w-full rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3 py-2 text-sm text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
                   >
+                    <option value="auto">Détecter automatiquement</option>
+                    <option value={-4}>4 bémols (Lab)</option>
+                    <option value={-3}>3 bémols (Mib)</option>
                     <option value={-2}>2 bémols (Sib)</option>
                     <option value={-1}>1 bémol (Fa)</option>
-                    <option value={0}>Do / La min.</option>
+                    <option value={0}>Aucune (Do / La min.)</option>
                     <option value={1}>1 dièse (Sol)</option>
                     <option value={2}>2 dièses (Ré)</option>
                     <option value={3}>3 dièses (La)</option>
+                    <option value={4}>4 dièses (Mi)</option>
                   </select>
                 </label>
                 <div>
