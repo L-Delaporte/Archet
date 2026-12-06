@@ -501,7 +501,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     });
   }
 
-  async function submitTelemetryToTeacher(telemetry: PhraseTelemetry) {
+  /** Vrai si la prise a été abandonnée (arrêt, autre exercice, studio quitté) pendant un `await`. */
+  const isTakeSuperseded = (token: number) => token !== takeTokenRef.current || !mountedRef.current;
+
+  async function submitTelemetryToTeacher(telemetry: PhraseTelemetry, token = takeTokenRef.current) {
     setPhase('evaluating');
     setErrorMsg(null);
     setLastMetrics(telemetry.noteMetrics);
@@ -527,16 +530,20 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         }),
         15_000,
       );
+      // Le bilan d'un exercice quitté entre-temps ne doit pas s'afficher sur le nouveau.
+      if (isTakeSuperseded(token)) return;
       applyTeacherEvaluation(data, telemetry);
     } catch (err) {
       // Repli automatique sur l’évaluation locale (réseau, quota, clé refusée…)
       console.warn('Évaluation Gemini indisponible, repli local :', await describeAiFailure(err));
+      if (isTakeSuperseded(token)) return;
       applyTeacherEvaluation(localEval, telemetry);
     }
   }
 
   const finishLivePhrase = useCallback(
     async (notesToEvaluate: ScoreNote[]) => {
+      const token = takeTokenRef.current;
       clearAllTimers();
       waitStateRef.current = null;
       setWaitHintText(null);
@@ -546,8 +553,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       setLiveFrame(null);
 
       // Finalize student take audio recording
-      const recordedBlob = await (takeRecorderRef.current?.stop() ?? Promise.resolve(null));
+      const recorder = takeRecorderRef.current;
       takeRecorderRef.current = null;
+      const recordedBlob = await (recorder?.stop() ?? Promise.resolve(null));
+      if (token !== takeTokenRef.current || !mountedRef.current) return;
       if (recordedBlob && recordedBlob.size > 0) {
         const nextUrl = URL.createObjectURL(recordedBlob);
         setTakeAudioUrl((prev) => {
@@ -560,7 +569,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       monitorRef.current = null;
 
       const telemetry = computeMetricsFromSamples(notesToEvaluate, capturedSamplesRef.current);
-      void submitTelemetryToTeacher(telemetry);
+      void submitTelemetryToTeacher(telemetry, token);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [piece, settings, bpm, loopMeasure, profile, playMode, intonationMode],
@@ -568,6 +577,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
   const handleStopListening = () => {
     takeTokenRef.current++;
+    startingTakeRef.current = false;
+    setIsStartingTake(false);
     clearAllTimers();
     waitStateRef.current = null;
     setWaitHintText(null);
@@ -623,6 +634,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     // Un double toucher pendant que le navigateur demande le micro ne doit pas ouvrir deux micros.
     if (startingTakeRef.current || takeInProgress) return;
     const token = ++takeTokenRef.current;
+    lastLiveFrameRenderRef.current = 0;
     setErrorMsg(null);
     setEvaluation(null);
     setLastMetrics([]);
@@ -738,8 +750,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       try {
         await monitor.start();
       } finally {
-        startingTakeRef.current = false;
-        if (mountedRef.current) setIsStartingTake(false);
+        // Une ouverture déjà abandonnée ne doit pas lever la garde d'une prise plus récente.
+        if (token === takeTokenRef.current) {
+          startingTakeRef.current = false;
+          if (mountedRef.current) setIsStartingTake(false);
+        }
       }
       // Entre-temps, l'élève a arrêté, changé d'exercice ou quitté le studio : on referme le micro.
       if (token !== takeTokenRef.current || !mountedRef.current) {
