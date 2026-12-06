@@ -192,6 +192,21 @@ describe('fichier de sauvegarde', () => {
   });
 });
 
+describe('heure de l’appareil en retard', () => {
+  it('une modification faite ici passe après tout ce qui est déjà connu', async () => {
+    await initLocalDb();
+    // La tablette (à l'heure) a modifié la pièce à 12 h ; ce téléphone croit qu'il est 10 h.
+    applySyncedSnapshot({
+      ...getLocalSnapshot(),
+      repertoire: [piece('p', 'Tablette')],
+      clock: {[scoreKey('p')]: {t: '2026-12-06T12:00:00.000Z'}},
+    });
+    saveRepertoire([piece('p', 'Corrigée sur le téléphone')]);
+    const stamp = (kvGet(KEYS.clock) as Record<string, {t: string}>)[scoreKey('p')].t;
+    expect(stamp > '2026-12-06T12:00:00.000Z').toBe(true);
+  });
+});
+
 describe('application d’un état synchronisé', () => {
   it('écrit les données et l’horloge fusionnée sans re-dater', async () => {
     await initLocalDb();

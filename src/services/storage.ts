@@ -37,6 +37,22 @@ export function setClockForTests(fn: (() => string) | null) {
   clockNow = fn ?? (() => new Date().toISOString());
 }
 
+/**
+ * Date d'une modification faite ici : l'heure de l'appareil, mais toujours après tout ce
+ * que l'horloge connaît déjà. Un téléphone qui retarde ne perd ainsi jamais ses nouvelles
+ * modifications face à des modifications plus anciennes reçues d'un autre appareil.
+ */
+function stampNow(): string {
+  const now = clockNow();
+  let latest = now;
+  for (const entry of Object.values(loadClock())) {
+    if (entry && typeof entry.t === 'string' && entry.t > latest) latest = entry.t;
+  }
+  if (latest === now) return now;
+  const ms = Date.parse(latest);
+  return Number.isFinite(ms) ? new Date(ms + 1).toISOString() : now;
+}
+
 function loadClock(): SyncClock {
   const c = kvGet<SyncClock>(KEYS.clock);
   return c && typeof c === 'object' ? c : {};
@@ -64,7 +80,7 @@ export function saveSettings(settings: AppSettings) {
   const previous = loadSettings();
   const entries: Array<[string, unknown]> = [[KEYS.settings, settings]];
   if (comparableSettings(previous) !== comparableSettings(settings)) {
-    entries.push([KEYS.clock, {...loadClock(), [SETTINGS_CLOCK_KEY]: {t: clockNow()}}]);
+    entries.push([KEYS.clock, {...loadClock(), [SETTINGS_CLOCK_KEY]: {t: stampNow()}}]);
   }
   kvSetMany(entries);
 }
@@ -95,7 +111,7 @@ function toLightPieces(pieces: ScorePiece[]): ScorePiece[] {
  */
 export function saveRepertoire(pieces: ScorePiece[]) {
   const light = toLightPieces(pieces);
-  const clock = stampListChanges(loadClock(), scoreKey, loadRepertoire(), light, clockNow());
+  const clock = stampListChanges(loadClock(), scoreKey, loadRepertoire(), light, stampNow());
   kvSetMany([
     [KEYS.repertoire, light],
     [KEYS.clock, clock],
@@ -113,7 +129,7 @@ export function loadLessonReports(): LessonReport[] {
 }
 
 export function saveLessonReports(reports: LessonReport[]) {
-  const clock = stampListChanges(loadClock(), lessonKey, loadLessonReports(), reports, clockNow());
+  const clock = stampListChanges(loadClock(), lessonKey, loadLessonReports(), reports, stampNow());
   kvSetMany([
     [KEYS.lessons, reports],
     [KEYS.clock, clock],
@@ -239,7 +255,7 @@ export function restoreFromBackupJson(jsonText: string): FullBackupPayload {
   // Une restauration est un choix délibéré : tout ce qu'elle remet en place prend la date
   // d'aujourd'hui, pour l'emporter à la prochaine synchro sur les autres appareils, même
   // pour les éléments identiques à ceux de cet appareil (que saveRepertoire ne re-date pas).
-  const now = clockNow();
+  const now = stampNow();
   const clock: SyncClock = {...loadClock(), [SETTINGS_CLOCK_KEY]: {t: now}};
   loadRepertoire().forEach((p) => (clock[scoreKey(p.id)] = {t: now}));
   loadLessonReports().forEach((l) => (clock[lessonKey(l.id)] = {t: now}));
