@@ -8,9 +8,9 @@ import {runLocalOmrOnCanvas} from './localOmr';
 const SP = 12; // interligne en pixels
 const WIDTH = 1200;
 
-type NoteSpec = {step: number; kind: 'quarter' | 'half' | 'eighth'};
+type NoteSpec = {step: number; kind: 'quarter' | 'half' | 'eighth'; sharp?: boolean};
 
-function drawScore(staves: NoteSpec[][]) {
+function drawScore(staves: NoteSpec[][], opts: {keySharps?: number[]; barEvery?: number} = {}) {
   const height = 120 + staves.length * SP * 10;
   const ink = new Uint8Array(WIDTH * height);
   const set = (x: number, y: number) => {
@@ -29,10 +29,27 @@ function drawScore(staves: NoteSpec[][]) {
     for (let l = 0; l < 5; l++) rect(40, top + l * SP, 1160, top + l * SP + 1);
     rect(1159, top, 1161, bottom + 1); // barre finale
 
+    // Dièse : deux traits verticaux de 2,8 interlignes et deux barres épaisses.
+    const drawSharp = (x: number, y: number) => {
+      rect(x - SP * 0.25, y - SP * 1.4, x - SP * 0.25 + 1, y + SP * 1.4);
+      rect(x + SP * 0.25, y - SP * 1.5, x + SP * 0.25 + 1, y + SP * 1.3);
+      rect(x - SP * 0.5, y - SP * 0.55, x + SP * 0.5, y - SP * 0.25);
+      rect(x - SP * 0.5, y + SP * 0.25, x + SP * 0.5, y + SP * 0.55);
+    };
+    // Clé (bloc plein qui touche les 4 interlignes), puis armure.
+    rect(48, top - SP * 1.2, 48 + SP * 2.2, bottom + SP * 1.2);
+    (opts.keySharps ?? []).forEach((step, k) => drawSharp(48 + SP * 3.2 + k * SP, bottom - (step * SP) / 2));
+    if (opts.barEvery) {
+      for (let i = opts.barEvery; i < notes.length; i += opts.barEvery) {
+        rect(120 + i * 40 - 20, top, 120 + i * 40 - 19, bottom);
+      }
+    }
+
     let prevEighthStem: {x: number; y: number} | null = null;
     notes.forEach((n, i) => {
       const cx = 120 + i * 40;
       const cy = bottom - (n.step * SP) / 2;
+      if (n.sharp) drawSharp(cx - SP * 1.6, cy);
       const rx = SP * 0.6;
       const ry = SP * 0.48;
       for (let y = -ry; y <= ry; y++) {
@@ -75,11 +92,12 @@ function drawScore(staves: NoteSpec[][]) {
   return canvas as unknown as HTMLCanvasElement;
 }
 
-function run(canvas: HTMLCanvasElement) {
+function run(canvas: HTMLCanvasElement, sharpsOrFlats: number | 'auto' = 0) {
   return runLocalOmrOnCanvas(canvas, {
     title: 'Test',
     sourceType: 'pdf-local',
     beatsPerMeasure: 4,
+    sharpsOrFlats,
     skipPreviewRender: true,
     allowEmptyFallback: false,
   });
@@ -119,5 +137,24 @@ describe('runLocalOmrOnCanvas', () => {
     const pitched = res.piece.notes.filter((n) => !n.isRest);
     expect(pitched.map((n) => n.midi)).toEqual(notes.map((n) => STEP_TO_MIDI[n.step]));
     expect(pitched.map((n) => n.durationBeats)).toEqual([2, 1, 1, 0.5, 0.5, 0.5, 0.5, 2, 2, 2, 2, 2]);
+  });
+
+  it("lit l'armure, les dièses accidentels et les barres de mesure", () => {
+    // Armure : un dièse (fa, ligne du haut = pas 8). Le dièse accidentel vaut jusqu'à la barre.
+    const notes: NoteSpec[] = [
+      {step: 1, kind: 'quarter'}, // Fa4 -> Fa#4 (armure)
+      {step: 5, kind: 'quarter', sharp: true}, // Do#5
+      {step: 5, kind: 'quarter'}, // Do#5 (même mesure)
+      {step: 4, kind: 'quarter'},
+      {step: 5, kind: 'quarter'}, // nouvelle mesure : Do5
+      {step: 3, kind: 'quarter'},
+      {step: 2, kind: 'quarter'},
+      {step: 8, kind: 'quarter'}, // Fa5 -> Fa#5
+    ];
+    const res = run(drawScore([notes], {keySharps: [8], barEvery: 4}), 'auto');
+    expect(res.piece.sharpsOrFlats).toBe(1);
+    const pitched = res.piece.notes.filter((n) => !n.isRest);
+    expect(pitched.map((n) => n.midi)).toEqual([66, 73, 73, 71, 72, 69, 67, 78]);
+    expect(pitched.map((n) => n.measure)).toEqual([1, 1, 1, 1, 2, 2, 2, 2]);
   });
 });
