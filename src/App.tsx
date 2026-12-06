@@ -83,6 +83,7 @@ import {SettingsView} from './components/SettingsView';
 import {TechniqueView} from './components/TechniqueView';
 import {lazyWithReload} from './services/lazyWithReload';
 import {clearStorageError, useStorageError} from './services/storageHealth';
+import {useOtherTabsOpen} from './services/tabPresence';
 
 // Écrans rarement ouverts : chargés seulement quand on en a besoin.
 const RepertoireView = lazyWithReload(() =>
@@ -126,6 +127,8 @@ function LoadingScreen() {
 
 export default function App() {
   const storageError = useStorageError();
+  const otherTabsOpen = useOtherTabsOpen();
+  const [tabsWarningDismissed, setTabsWarningDismissed] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>('pupitre');
   const [activePiece, setActivePiece] = useState<ScorePiece | null>(null);
   const [activeLoopMeasure, setActiveLoopMeasure] = useState<number | null>(null);
@@ -705,6 +708,24 @@ export default function App() {
             <button
               type="button"
               onClick={clearStorageError}
+              className="min-h-[44px] shrink-0 rounded-lg px-3 font-medium underline"
+            >
+              Compris
+            </button>
+          </div>
+        )}
+        {otherTabsOpen > 0 && !tabsWarningDismissed && (
+          <div
+            role="alert"
+            className="mb-4 flex items-start gap-3 rounded-xl border border-[#B45309]/30 bg-[#FFFBEB] px-4 py-3 text-sm text-[#78350F]"
+          >
+            <span className="min-w-0 flex-1">
+              L’Archet est aussi ouvert dans un autre onglet ou dans l’app installée. Gardez-en un seul
+              ouvert : sinon, ce que vous faites dans l’un peut effacer ce que vous faites dans l’autre.
+            </span>
+            <button
+              type="button"
+              onClick={() => setTabsWarningDismissed(true)}
               className="min-h-[44px] shrink-0 rounded-lg px-3 font-medium underline"
             >
               Compris
