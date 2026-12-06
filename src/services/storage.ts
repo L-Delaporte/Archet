@@ -1,8 +1,4 @@
-import {
-  DEFAULT_SETTINGS,
-  INITIAL_LESSON_REPORTS,
-  STARTER_REPERTOIRE,
-} from '../data/curriculum';
+import {DEFAULT_SETTINGS, STARTER_REPERTOIRE} from '../data/curriculum';
 import type {
   AppSettings,
   LessonReport,
@@ -106,7 +102,8 @@ export function removeStoredPieceMedia(pieceId: string) {
 
 export function loadLessonReports(): LessonReport[] {
   const stored = kvGet<LessonReport[]>(KEYS.lessons);
-  return Array.isArray(stored) ? stored : INITIAL_LESSON_REPORTS;
+  // Pas de cours d'exemple : un nouvel élève commence avec une liste vide.
+  return Array.isArray(stored) ? stored : [];
 }
 
 export function saveLessonReports(reports: LessonReport[]) {
@@ -185,7 +182,7 @@ export function parseSnapshot(input: unknown): SyncSnapshot {
     exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : clockNow(),
     settings: normalizeSettings(parsed.settings),
     repertoire: Array.isArray(parsed.repertoire) ? parsed.repertoire : STARTER_REPERTOIRE,
-    lessons: Array.isArray(parsed.lessons) ? parsed.lessons : INITIAL_LESSON_REPORTS,
+    lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [],
     history: Array.isArray(parsed.history) ? parsed.history.slice(0, HISTORY_LIMIT) : [],
     completedExercises: Array.isArray(parsed.completedExercises)
       ? parsed.completedExercises.filter((x): x is string => typeof x === 'string')

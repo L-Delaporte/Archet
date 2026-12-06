@@ -15,7 +15,9 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import {PILLAR_META, TECHNICAL_EXERCISES} from '../data/curriculum';
+import {PILLAR_META} from '../data/curriculum';
+import {TECHNICAL_EXERCISES} from '../data/techniquePath';
+import {validatedIds} from '../services/techniqueProgress';
 import {
   clearLessonDraftFromIdb,
   deleteLessonAudioFromIdb,
@@ -140,15 +142,14 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     mimeType: mediaRecorderRef.current?.mimeType || 'audio/webm',
   };
 
-  // Compute student's next uncompleted exercise ID per technical pillar (stage 1..6)
+  // Prochain exercice jouable non validé, par domaine, dans l'ordre du parcours
   const nextStageByPillar = useMemo(() => {
     const map: Record<string, string> = {};
     const pillars: SkillPillar[] = ['justesse', 'demanche', 'vibrato', 'archet_dynamiques'];
     pillars.forEach((pillar) => {
-      const list = TECHNICAL_EXERCISES.filter((e) => e.pillar === pillar).sort(
-        (a, b) => (a.stage ?? 0) - (b.stage ?? 0),
-      );
-      const next = list.find((e) => !completedExercises.includes(e.id)) ?? list[list.length - 1];
+      const done = validatedIds(completedExercises);
+      const list = TECHNICAL_EXERCISES.filter((e) => e.pillar === pillar && e.notes.length > 0);
+      const next = list.find((e) => !done.has(e.id)) ?? list[list.length - 1];
       if (next) map[pillar] = next.id;
     });
     return map;
@@ -503,7 +504,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     return {
       piece: target,
       loopMeasure: null,
-      label: target?.stage ? `Étape ${target.stage}` : 'Pratiquer',
+      label: target?.pathLevel !== undefined ? `Niveau ${target.pathLevel}` : 'Pratiquer',
     };
   };
 

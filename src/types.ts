@@ -85,7 +85,23 @@ export interface ScorePiece {
   hasStoredPreview?: boolean;
   notes: ScoreNote[];
   createdAt?: string;
+  /** Parcours technique : niveau 0 (Premiers pas) à 7 (Perfectionnement). */
+  pathLevel?: number;
+  /** Ordre dans le niveau. */
+  pathOrder?: number;
+  /** Explication pas à pas, avant de jouer. */
+  steps?: string[];
+  /** Ce que l'exercice travaille et qui doit être réussi pour le valider, en plus de la justesse. */
+  checks?: ExerciseCheck[];
+  /**
+   * Exercice qui ne s'entend pas au micro (tenue, doubles cordes…) : l'élève coche ces points
+   * lui-même pour le valider. L'exercice n'a alors pas de notes à jouer dans le Studio.
+   */
+  selfCheck?: string[];
 }
+
+/** Critère propre à un exercice technique, en plus de la justesse. */
+export type ExerciseCheck = 'vibrato' | 'articulation' | 'dynamics';
 
 export interface NotePerformanceMetric {
   noteId: string;
@@ -256,4 +272,6 @@ export interface AppSettings {
   cloudProvider: CloudProviderId;
   cloudSyncEndpoint?: string;
   lastExportIso?: string;
+  /** Niveau du parcours technique où l'élève a choisi de commencer (0 par défaut). */
+  pathStartLevel?: number;
 }

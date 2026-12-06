@@ -12,11 +12,15 @@ import {
   Sliders,
   Tablet,
 } from 'lucide-react';
+import {PEDAGOGICAL_PROFILES, PILLAR_META} from './data/curriculum';
+import {TECHNICAL_EXERCISES} from './data/techniquePath';
 import {
-  PEDAGOGICAL_PROFILES,
-  PILLAR_META,
-  TECHNICAL_EXERCISES,
-} from './data/curriculum';
+  clampStartLevel,
+  nextPathExercise,
+  nextPlayableExercise,
+  validatedIds,
+  withPass,
+} from './services/techniqueProgress';
 import {
   DriveAuthError,
   disconnectDrive,
@@ -213,6 +217,12 @@ export default function App() {
   };
 
   const profile = PEDAGOGICAL_PROFILES[settings.profile];
+  const pathStartLevel = clampStartLevel(settings.pathStartLevel);
+  const [focusExerciseId, setFocusExerciseId] = useState<string | null>(null);
+  const validatedCount = useMemo(() => {
+    const ids = validatedIds(completedExercises);
+    return TECHNICAL_EXERCISES.filter((e) => ids.has(e.id)).length;
+  }, [completedExercises]);
 
   const handleUpdateSettings = (partial: Partial<AppSettings>) => {
     setSettings((prev) => {
@@ -287,14 +297,18 @@ export default function App() {
       return next;
     });
     scheduleDriveSync();
-    if (record.passed) {
-      setCompletedExercises((prev) => {
-        if (prev.includes(record.pieceId)) return prev;
-        const next = [...prev, record.pieceId];
-        saveCompletedExercises(next);
-        return next;
-      });
-    }
+    if (record.passed) markExercisePassed(record.pieceId);
+  };
+
+  /** Enregistre une réussite du jour : valide l'exercice et compte le jour pour la maîtrise. */
+  const markExercisePassed = (exerciseId: string) => {
+    setCompletedExercises((prev) => {
+      const next = withPass(prev, exerciseId);
+      if (next.length === prev.length) return prev;
+      saveCompletedExercises(next);
+      return next;
+    });
+    scheduleDriveSync();
   };
 
   const handleRestoreBackup = (data: RestoredData) => {
@@ -324,12 +338,16 @@ export default function App() {
         return {piece: repPiece, loopMeasure: wp.targetMeasure ?? null};
       }
     }
-    const pillarExercises = TECHNICAL_EXERCISES.filter((e) => e.pillar === wp.pillar);
-    const nextUncompletedInPillar = pillarExercises.find(
-      (e) => !completedExercises.includes(e.id),
+    const pillarExercises = TECHNICAL_EXERCISES.filter(
+      (e) => e.pillar === wp.pillar && e.notes.length > 0,
+    );
+    const nextUncompletedInPillar = nextPlayableExercise(
+      completedExercises,
+      pathStartLevel,
+      (e) => e.pillar === wp.pillar,
     );
     const directRecommended = wp.recommendedExerciseId
-      ? TECHNICAL_EXERCISES.find((e) => e.id === wp.recommendedExerciseId)
+      ? TECHNICAL_EXERCISES.find((e) => e.id === wp.recommendedExerciseId && e.notes.length > 0)
       : undefined;
     const chosen =
       (directRecommended && !completedExercises.includes(directRecommended.id)
@@ -347,16 +365,22 @@ export default function App() {
         return {piece: resolved.piece, loopMeasure: resolved.loopMeasure};
       }
     }
-    const nextUnfinished = TECHNICAL_EXERCISES.find(
-      (e) => !completedExercises.includes(e.id),
-    );
-    return {piece: nextUnfinished ?? TECHNICAL_EXERCISES[0], loopMeasure: null};
+    return {piece: nextPathExercise(completedExercises, pathStartLevel), loopMeasure: null};
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openDeskPoints, completedExercises, repertoire]);
+  }, [openDeskPoints, completedExercises, repertoire, pathStartLevel]);
 
   const nextRecommendedPiece = nextRecommendedTarget.piece;
 
   const openStudio = (piece: ScorePiece, initialLoopMeasure: number | null = null) => {
+    // Exercice à cocher soi-même (tenue, doubles cordes…) : sa fiche s'ouvre dans le parcours.
+    if (piece.notes.length === 0) {
+      setActivePiece(null);
+      setActiveLoopMeasure(null);
+      setActiveTab('technique');
+      setFocusExerciseId(piece.id);
+      window.scrollTo({top: 0, behavior: 'smooth'});
+      return;
+    }
     setActiveLoopMeasure(initialLoopMeasure);
     setActivePiece(piece);
     window.scrollTo({top: 0, behavior: 'smooth'});
@@ -459,6 +483,12 @@ export default function App() {
             completedExercises={completedExercises}
             activeWorkPoints={allWorkPoints}
             onStartPiece={(p) => openStudio(p, null)}
+            startLevel={pathStartLevel}
+            startLevelChosen={settings.pathStartLevel !== undefined}
+            onSetStartLevel={(level) => handleUpdateSettings({pathStartLevel: level})}
+            onSelfValidate={markExercisePassed}
+            focusExerciseId={focusExerciseId}
+            onFocusHandled={() => setFocusExerciseId(null)}
           />
         ) : activeTab === 'repertoire' ? (
           <RepertoireView
@@ -673,7 +703,7 @@ export default function App() {
               >
                 <div className="text-xs text-[#57534E]">Parcours technique</div>
                 <div className="mt-1 font-mono text-2xl font-semibold text-[#1C1917] tabular-nums">
-                  {completedExercises.length}/{TECHNICAL_EXERCISES.length}
+                  {validatedCount}/{TECHNICAL_EXERCISES.length}
                 </div>
                 <div className="mt-0.5 text-[11px] text-[#57534E]">Exercices validés</div>
               </button>

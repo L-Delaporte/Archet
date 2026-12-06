@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import {IDBFactory} from 'fake-indexeddb';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {INITIAL_LESSON_REPORTS, STARTER_REPERTOIRE} from '../data/curriculum';
+import {STARTER_REPERTOIRE} from '../data/curriculum';
 import {installMemoryLocalStorage} from '../test-utils/memoryStorage';
 import type {ScorePiece} from '../types';
 import {flushLocalDb, getLocalBackend, initLocalDb, kvGet, resetLocalDbForTests} from './localDb';
@@ -48,7 +48,7 @@ describe('stockage local IndexedDB', () => {
   it('démarre avec le contenu par défaut sur un appareil neuf', async () => {
     expect(await initLocalDb()).toBe('indexeddb');
     expect(loadRepertoire()).toEqual(STARTER_REPERTOIRE);
-    expect(loadLessonReports()).toEqual(INITIAL_LESSON_REPORTS);
+    expect(loadLessonReports()).toEqual([]);
     expect(loadPracticeHistory()).toEqual([]);
     expect(loadSettings().cloudProvider).toBe('local_only');
   });
