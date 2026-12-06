@@ -38,6 +38,71 @@ function midiToStaffPosition(midi: number, sharpsOrFlats: number) {
   return {step, accidental};
 }
 
+function prefersReducedMotion() {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+/** Hauteur masquée en haut et en bas de l’écran par les barres fixes (en-tête, menu du bas). */
+function getViewportInsets() {
+  let top = 0;
+  let bottom = 0;
+  const vh = window.innerHeight;
+  document.querySelectorAll<HTMLElement>('header, nav').forEach((el) => {
+    const position = window.getComputedStyle(el).position;
+    if (position !== 'fixed' && position !== 'sticky') return;
+    const r = el.getBoundingClientRect();
+    if (r.height === 0 || r.height > vh / 2) return;
+    if (r.top <= 1 && r.bottom > 0) top = Math.max(top, r.bottom);
+    else if (r.bottom >= vh - 1 && r.top < vh) bottom = Math.max(bottom, vh - r.top);
+  });
+  return {top, bottom};
+}
+
+function findScrollParent(el: HTMLElement): HTMLElement | null {
+  let node = el.parentElement;
+  while (node && node !== document.body && node !== document.documentElement) {
+    const oy = window.getComputedStyle(node).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight + 1) {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function scrollSystemIntoReadingView(
+  sysEl: HTMLElement,
+  nextEl: HTMLElement | null,
+  behavior: ScrollBehavior,
+) {
+  const margin = 12;
+  const parent = findScrollParent(sysEl);
+  let viewTop: number;
+  let viewBottom: number;
+  if (parent) {
+    const pr = parent.getBoundingClientRect();
+    viewTop = pr.top;
+    viewBottom = pr.bottom;
+  } else {
+    const insets = getViewportInsets();
+    viewTop = insets.top;
+    viewBottom = window.innerHeight - insets.bottom;
+  }
+  const r = sysEl.getBoundingClientRect();
+  const lastBottom = nextEl ? nextEl.getBoundingClientRect().bottom : r.bottom;
+  const comfortable = r.top >= viewTop && lastBottom <= viewBottom;
+  if (comfortable) return;
+
+  const delta = r.top - viewTop - margin;
+  if (Math.abs(delta) < 2) return;
+  if (parent) parent.scrollBy({top: delta, behavior});
+  else window.scrollBy({top: delta, behavior});
+}
+
 interface PositionedNote {
   note: ScoreNote;
   globalIdx: number;
@@ -263,7 +328,7 @@ export const EngravedScore: React.FC<EngravedScoreProps> = ({
     setScorePage(0);
   }, [piece.id]);
 
-  // Auto-turn score page & scroll smoothly to the system containing the active note or loop measure
+  // Auto-turn score page to the system containing the active note or loop measure
   useEffect(() => {
     let targetSysIdx = -1;
     if (activeNoteIndex >= 0) {
@@ -283,14 +348,46 @@ export const EngravedScore: React.FC<EngravedScoreProps> = ({
       if (targetPage !== scorePage) {
         setScorePage(targetPage);
       }
-      if (activeNoteIndex >= 0 && systemRefs.current[targetSysIdx]) {
-        systemRefs.current[targetSysIdx]?.scrollIntoView({
-          behavior: 'smooth',
-          block: 'nearest',
-        });
-      }
     }
   }, [activeNoteIndex, loopMeasure, selectedNoteId, systems, scorePage]);
+
+  // Défilement automatique : pendant le jeu, la partition suit la note en cours.
+  // Vertical : quand la note passe sur une nouvelle portée et que cette portée ou la
+  // suivante sort de l’écran (en tenant compte de l’en-tête et de la barre du bas),
+  // la portée en cours remonte en haut de l’écran pour qu’on lise la suite.
+  // Horizontal : sur petit écran, une portée déborde ; elle glisse pour garder la note visible.
+  const lastFollowedSysRef = useRef(-1);
+  useEffect(() => {
+    if (activeNoteIndex < 0) {
+      lastFollowedSysRef.current = -1;
+      return;
+    }
+    const sysIdx = systems.findIndex((sys) =>
+      sys.positions.some((p) => p.globalIdx === activeNoteIndex),
+    );
+    const sysEl = sysIdx >= 0 ? systemRefs.current[sysIdx] : null;
+    if (!sysEl || !sysEl.isConnected) return; // page pas encore tournée : on réessaiera
+    const behavior = prefersReducedMotion() ? 'auto' : 'smooth';
+
+    if (lastFollowedSysRef.current !== sysIdx) {
+      lastFollowedSysRef.current = sysIdx;
+      const nextEl = systemRefs.current[sysIdx + 1];
+      scrollSystemIntoReadingView(sysEl, nextEl?.isConnected ? nextEl : null, behavior);
+    }
+
+    const sys = systems[sysIdx];
+    const pos = sys.positions.find((p) => p.globalIdx === activeNoteIndex);
+    const overflow = sysEl.scrollWidth - sysEl.clientWidth;
+    if (pos && overflow > 4) {
+      const noteX = (pos.x / sys.width) * sysEl.scrollWidth;
+      const left = sysEl.scrollLeft;
+      const w = sysEl.clientWidth;
+      if (noteX < left + w * 0.15 || noteX > left + w * 0.8) {
+        const target = Math.max(0, Math.min(overflow, noteX - w * 0.3));
+        sysEl.scrollTo({left: target, behavior});
+      }
+    }
+  }, [activeNoteIndex, systems, scorePage]);
 
   const safePage = Math.min(scorePage, totalPages - 1);
   const visibleSystems = useMemo(
