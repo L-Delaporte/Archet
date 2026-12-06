@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type {ScoreNote, ScorePiece} from '../types';
+import {isStaleChunkError, reloadForNewVersion} from './staleChunk';
 
 let bundledPdfWorkerReady: Promise<void> | null = null;
 
@@ -27,6 +28,14 @@ async function ensureBundledPdfWorker(): Promise<void> {
   await bundledPdfWorkerReady;
 }
 
+/**
+ * Charge le moteur PDF en arrière-plan (à l'ouverture du répertoire), pendant que les
+ * fichiers de la version affichée sont encore disponibles.
+ */
+export function prefetchPdfEngine(): void {
+  void ensureBundledPdfWorker().catch(() => {});
+}
+
 export interface PdfSession {
   pageCount: number;
   renderPage: (pageNumber: number, targetScale?: number) => Promise<HTMLCanvasElement>;
@@ -38,7 +47,18 @@ export interface PdfSession {
  * never re-reads the file or duplicates multi-megabyte buffers.
  */
 export async function openPdfSession(file: File): Promise<PdfSession> {
-  await ensureBundledPdfWorker();
+  try {
+    await ensureBundledPdfWorker();
+  } catch (err) {
+    if (!isStaleChunkError(err)) throw err;
+    // Fichier du moteur PDF d'une version précédente, effacé par une mise à jour du site.
+    if (reloadForNewVersion()) {
+      throw new Error('Une nouvelle version de L’Archet vient d’être installée : rechargement de la page…');
+    }
+    throw new Error(
+      'Le moteur PDF n’a pas pu être chargé. Vérifiez votre connexion, puis fermez et rouvrez l’application.',
+    );
+  }
   const rawBytes = new Uint8Array(await file.arrayBuffer());
 
   let task: pdfjsLib.PDFDocumentLoadingTask;
