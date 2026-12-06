@@ -231,7 +231,8 @@ export interface LessonReport {
   hasLocalAudio?: boolean;
 }
 
-export type CloudProviderId = 'local_only' | 'firebase_cloud' | 'google_drive' | 'webdav' | 'firebase_future';
+/** 'local_only' : données sur l'appareil seulement ; 'google_drive' : copie synchronisée sur Drive. */
+export type CloudProviderId = 'local_only' | 'google_drive';
 
 export interface AppSettings {
   referenceA4Hz: number; // Free integer 390..466 (presets 415, 432, 440, 442)
