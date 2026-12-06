@@ -21,6 +21,7 @@ import {
   setClockForTests,
 } from './storage';
 import {scoreKey} from './syncMerge';
+import {loadTrash} from './trash';
 
 let ls: Map<string, string>;
 
@@ -186,5 +187,15 @@ describe('application d’un état synchronisé', () => {
     const data = applySyncedSnapshot(snap);
     expect(data.repertoire.map((p) => p.id)).toEqual(['d']);
     expect(kvGet<Record<string, unknown>>(KEYS.clock)).toEqual(snap.clock);
+  });
+
+  it('met dans la corbeille ce qui a été supprimé sur un autre appareil', async () => {
+    await initLocalDb();
+    saveRepertoire([piece('garde'), piece('supprime', 'Morceau supprimé ailleurs')]);
+    const snap = {...getLocalSnapshot(), repertoire: [piece('garde')]};
+    applySyncedSnapshot(snap);
+    const trash = loadTrash();
+    expect(trash.map((e) => e.label)).toEqual(['Morceau supprimé ailleurs']);
+    expect(loadRepertoire().map((p) => p.id)).toEqual(['garde']);
   });
 });

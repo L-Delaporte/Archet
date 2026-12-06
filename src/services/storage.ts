@@ -6,6 +6,7 @@ import type {
   ScorePiece,
 } from '../types';
 import {kvGet, kvSet, kvSetMany} from './localDb';
+import {trashLesson, trashPiece} from './trash';
 import {deleteScorePreviewFromIdb, saveScorePreviewToIdb} from './mediaStore';
 import {reportStorageError} from './storageHealth';
 import {
@@ -240,6 +241,17 @@ export function restoreFromBackupJson(jsonText: string): FullBackupPayload {
 
 /** Applique le résultat d'une fusion sans re-dater les éléments (l'horloge fusionnée fait foi). */
 export function applySyncedSnapshot(snap: SyncSnapshot): RestoredData {
+  // Ce qui a été supprimé sur un autre appareil passe par la corbeille de celui-ci : l'audio
+  // et les images restent récupérables ici, au lieu de rester orphelins sans rien pour les retrouver.
+  const keptLessons = new Set(snap.lessons.map((l) => l.id));
+  const keptPieces = new Set(snap.repertoire.map((p) => p.id));
+  loadLessonReports()
+    .filter((l) => !keptLessons.has(l.id))
+    .forEach((l) => trashLesson(l));
+  loadRepertoire()
+    .filter((p) => !keptPieces.has(p.id))
+    .forEach((p) => trashPiece(p));
+
   const light = toLightPieces(snap.repertoire);
   kvSetMany([
     [KEYS.settings, snap.settings],
