@@ -44,7 +44,14 @@ interface TechniqueViewProps {
   onFocusHandled?: () => void;
 }
 
-const TECHNICAL_PILLARS: SkillPillar[] = ['justesse', 'demanche', 'vibrato', 'archet_dynamiques'];
+const TECHNICAL_PILLARS: SkillPillar[] = [
+  'gammes',
+  'main_gauche',
+  'justesse',
+  'archet_dynamiques',
+  'demanche',
+  'vibrato',
+];
 
 const LEVEL_STATUS_LABEL: Record<LevelStatus, string> = {
   passe: 'Déjà acquis',
@@ -70,19 +77,29 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
   focusExerciseId,
   onFocusHandled,
 }) => {
+  // Domaine affiché : tout le parcours, ou un seul domaine (gammes, main gauche…)
+  const [domain, setDomain] = useState<SkillPillar | 'all'>('all');
+  const domainFilter = useMemo(
+    () => (domain === 'all' ? () => true : (e: ScorePiece) => e.pillar === domain),
+    [domain],
+  );
   const validated = useMemo(() => validatedIds(completedExercises), [completedExercises]);
   const passDays = useMemo(() => passDaysById(completedExercises), [completedExercises]);
   const levels = useMemo(
+    () => levelProgress(completedExercises, startLevel, domainFilter),
+    [completedExercises, startLevel, domainFilter],
+  );
+  const globalLevels = useMemo(
     () => levelProgress(completedExercises, startLevel),
     [completedExercises, startLevel],
   );
   const curLevel = useMemo(
-    () => currentLevel(completedExercises, startLevel),
-    [completedExercises, startLevel],
+    () => currentLevel(completedExercises, startLevel, domainFilter),
+    [completedExercises, startLevel, domainFilter],
   );
   const nextExercise = useMemo(
-    () => nextPathExercise(completedExercises, startLevel),
-    [completedExercises, startLevel],
+    () => nextPathExercise(completedExercises, startLevel, domainFilter),
+    [completedExercises, startLevel, domainFilter],
   );
   const toReview = useMemo(() => reviewCandidates(completedExercises), [completedExercises]);
 
@@ -94,6 +111,11 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
   useEffect(() => {
     setOpenLevels((prev) => (prev.has(curLevel) ? prev : new Set([...prev, curLevel])));
   }, [curLevel]);
+
+  useEffect(() => {
+    setOpenLevels(new Set([curLevel]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [domain]);
 
   useEffect(() => {
     if (focusExerciseId) {
@@ -125,7 +147,8 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
     (wp) => wp.status !== 'maitrise' && TECHNICAL_PILLARS.includes(wp.pillar),
   );
 
-  const allDone = totalValidated === TECHNICAL_EXERCISES.length;
+  const domainItems = TECHNICAL_EXERCISES.filter(domainFilter);
+  const allDone = domainItems.every((e) => validated.has(e.id));
   const nextLevelMeta = PATH_LEVELS[nextExercise.pathLevel ?? 0];
 
   return (
@@ -145,12 +168,17 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
       {/* Séance du jour */}
       <section className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
         <div className="text-xs font-semibold text-[#9A3412]">
+          {domain !== 'all' ? `${PILLAR_META[domain].label} · ` : ''}
           {allDone
             ? 'Parcours terminé'
             : `Niveau ${nextExercise.pathLevel} · ${nextLevelMeta?.title ?? ''}`}
         </div>
         <h2 className="mt-1 font-display text-xl font-semibold text-[#1C1917]">
-          {allDone ? 'Bravo, tout le parcours est validé' : nextExercise.title}
+          {allDone
+            ? domain === 'all'
+              ? 'Bravo, tout le parcours est validé'
+              : 'Bravo, tout ce domaine est validé'
+            : nextExercise.title}
         </h2>
         {!allDone && (
           <p className="mt-1 text-sm text-[#57534E]">
@@ -221,31 +249,74 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
         </div>
       </section>
 
-      {/* Progression par domaine */}
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {pillarStats.map(({pillar, done, total, openPoints}) => (
-          <div key={pillar} className="rounded-2xl border border-[#E4DBCD] bg-white p-4">
+      {/* Parcours par domaine */}
+      <section>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="font-display text-lg font-semibold text-[#1C1917]">Parcours par domaine</h2>
+          <span className="text-xs text-[#57534E]">Touchez un domaine pour ne suivre que lui</span>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <button
+            type="button"
+            aria-pressed={domain === 'all'}
+            onClick={() => setDomain('all')}
+            className={`rounded-2xl border p-4 text-left transition-colors ${
+              domain === 'all'
+                ? 'border-[#9A3412] bg-[#9A3412] text-white'
+                : 'border-[#E4DBCD] bg-white text-[#1C1917] hover:bg-[#F2ECE1]/60'
+            }`}
+          >
             <div className="flex items-baseline justify-between gap-2">
-              <span className="font-display text-sm font-semibold text-[#1C1917]">
-                {PILLAR_META[pillar].shortLabel}
-              </span>
-              <span className="font-mono text-xs tabular-nums text-[#57534E]">
-                {done}/{total}
+              <span className="font-display text-sm font-semibold">Tout le parcours</span>
+              <span className={`font-mono text-xs tabular-nums ${domain === 'all' ? 'text-white/85' : 'text-[#57534E]'}`}>
+                {totalValidated}/{TECHNICAL_EXERCISES.length}
               </span>
             </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#E4DBCD]">
+            <div className={`mt-2 h-1.5 w-full overflow-hidden rounded-full ${domain === 'all' ? 'bg-white/25' : 'bg-[#E4DBCD]'}`}>
               <div
-                className="h-full rounded-full bg-[#9A3412] transition-all"
-                style={{width: `${Math.round((done / Math.max(1, total)) * 100)}%`}}
+                className={`h-full rounded-full transition-all ${domain === 'all' ? 'bg-white' : 'bg-[#9A3412]'}`}
+                style={{width: `${Math.round((totalValidated / Math.max(1, TECHNICAL_EXERCISES.length)) * 100)}%`}}
               />
             </div>
-            {openPoints > 0 && (
-              <div className="mt-1.5 text-[11px] font-medium text-[#9A3412]">
-                {openPoints} point{openPoints > 1 ? 's' : ''} de vos cours
-              </div>
-            )}
-          </div>
-        ))}
+          </button>
+          {pillarStats.map(({pillar, done, total, openPoints}) => {
+            const active = domain === pillar;
+            return (
+              <button
+                key={pillar}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setDomain(active ? 'all' : pillar)}
+                className={`rounded-2xl border p-4 text-left transition-colors ${
+                  active
+                    ? 'border-[#9A3412] bg-[#9A3412] text-white'
+                    : 'border-[#E4DBCD] bg-white text-[#1C1917] hover:bg-[#F2ECE1]/60'
+                }`}
+              >
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-display text-sm font-semibold">{PILLAR_META[pillar].shortLabel}</span>
+                  <span className={`font-mono text-xs tabular-nums ${active ? 'text-white/85' : 'text-[#57534E]'}`}>
+                    {done}/{total}
+                  </span>
+                </div>
+                <div className={`mt-2 h-1.5 w-full overflow-hidden rounded-full ${active ? 'bg-white/25' : 'bg-[#E4DBCD]'}`}>
+                  <div
+                    className={`h-full rounded-full transition-all ${active ? 'bg-white' : 'bg-[#9A3412]'}`}
+                    style={{width: `${Math.round((done / Math.max(1, total)) * 100)}%`}}
+                  />
+                </div>
+                {openPoints > 0 && (
+                  <div className={`mt-1.5 text-[11px] font-medium ${active ? 'text-white' : 'text-[#9A3412]'}`}>
+                    {openPoints} point{openPoints > 1 ? 's' : ''} de vos cours
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {domain !== 'all' && (
+          <p className="mt-2.5 text-xs text-[#57534E]">{PILLAR_META[domain].description}</p>
+        )}
       </section>
 
       {/* Points issus des cours */}
@@ -290,11 +361,15 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
 
       {/* Niveaux */}
       <section className="space-y-3">
-        <h2 className="font-display text-lg font-semibold text-[#1C1917]">Les niveaux</h2>
-        {levels.map(({level, status, done, total}) => {
+        <h2 className="font-display text-lg font-semibold text-[#1C1917]">
+          {domain === 'all' ? 'Les niveaux' : `Les niveaux · ${PILLAR_META[domain].label}`}
+        </h2>
+        {levels.filter((l) => l.total > 0).map(({level, status, done, total}) => {
           const meta = PATH_LEVELS[level];
           const isOpen = openLevels.has(level);
-          const list = TECHNICAL_EXERCISES.filter((e) => (e.pathLevel ?? 0) === level);
+          const list = TECHNICAL_EXERCISES.filter(
+            (e) => (e.pathLevel ?? 0) === level && domainFilter(e),
+          );
           return (
             <div
               key={level}
@@ -417,7 +492,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
             const state = exerciseState(fiche.id, validated, passDays);
             const days = passDays.get(fiche.id)?.length ?? 0;
             const lvl = fiche.pathLevel ?? 0;
-            const lvlStatus = levels[lvl]?.status;
+            const lvlStatus = globalLevels[lvl]?.status;
             const isSelf = fiche.notes.length === 0;
             return (
               <div className="space-y-4 text-sm">

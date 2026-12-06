@@ -115,6 +115,16 @@ export const PILLAR_META: Record<
     shortLabel: 'Archet & Nuances',
     description: 'Détaché, legato, martelé, staccato, spiccato et maîtrise des nuances p / mf / f.',
   },
+  gammes: {
+    label: 'Gammes & arpèges',
+    shortLabel: 'Gammes',
+    description: 'Gammes majeures et mineures, arpèges et gamme chromatique, d’une à trois octaves.',
+  },
+  main_gauche: {
+    label: 'Technique de main gauche',
+    shortLabel: 'Main gauche',
+    description: 'Placement et indépendance des doigts, 4ème doigt, extensions, trilles et agilité.',
+  },
   repertoire: {
     label: 'Répertoire',
     shortLabel: 'Répertoire',

@@ -72,8 +72,11 @@ export function exerciseState(id: string, validated: Set<string>, days: Map<stri
   return count >= MASTERY_DAYS ? 'maitrise' : 'valide';
 }
 
-export function exercisesOfLevel(level: number): ScorePiece[] {
-  return TECHNICAL_EXERCISES.filter((e) => (e.pathLevel ?? 0) === level);
+export type ExerciseFilter = (e: ScorePiece) => boolean;
+const ALL: ExerciseFilter = () => true;
+
+export function exercisesOfLevel(level: number, filter: ExerciseFilter = ALL): ScorePiece[] {
+  return TECHNICAL_EXERCISES.filter((e) => (e.pathLevel ?? 0) === level && filter(e));
 }
 
 export function clampStartLevel(level: number | undefined): number {
@@ -94,11 +97,15 @@ export interface LevelProgress {
  * Statut de chaque niveau. Les niveaux sous le point de départ choisi sont « passés ».
  * Le premier niveau non terminé est « en cours » ; les suivants sont « à venir ».
  */
-export function levelProgress(entries: string[], startLevel: number): LevelProgress[] {
+export function levelProgress(
+  entries: string[],
+  startLevel: number,
+  filter: ExerciseFilter = ALL,
+): LevelProgress[] {
   const validated = validatedIds(entries);
   let currentFound = false;
   return PATH_LEVELS.map(({level}) => {
-    const list = exercisesOfLevel(level);
+    const list = exercisesOfLevel(level, filter);
     const done = list.filter((e) => validated.has(e.id)).length;
     let status: LevelStatus;
     if (done === list.length) status = 'termine';
@@ -112,18 +119,26 @@ export function levelProgress(entries: string[], startLevel: number): LevelProgr
 }
 
 /** Niveau en cours (le premier non terminé à partir du point de départ). */
-export function currentLevel(entries: string[], startLevel: number): number {
-  const cur = levelProgress(entries, startLevel).find((l) => l.status === 'en_cours');
+export function currentLevel(entries: string[], startLevel: number, filter: ExerciseFilter = ALL): number {
+  const cur = levelProgress(entries, startLevel, filter).find(
+    (l) => l.status === 'en_cours' && l.total > 0,
+  );
   return cur?.level ?? MAX_PATH_LEVEL;
 }
 
 /** Prochain exercice du parcours, à partir du point de départ. */
-export function nextPathExercise(entries: string[], startLevel: number): ScorePiece {
+export function nextPathExercise(
+  entries: string[],
+  startLevel: number,
+  filter: ExerciseFilter = ALL,
+): ScorePiece {
   const validated = validatedIds(entries);
+  const list = TECHNICAL_EXERCISES.filter(filter);
   return (
-    TECHNICAL_EXERCISES.find((e) => (e.pathLevel ?? 0) >= startLevel && !validated.has(e.id)) ??
-    TECHNICAL_EXERCISES.find((e) => !validated.has(e.id)) ??
-    TECHNICAL_EXERCISES[TECHNICAL_EXERCISES.length - 1]
+    list.find((e) => (e.pathLevel ?? 0) >= startLevel && !validated.has(e.id)) ??
+    list.find((e) => !validated.has(e.id)) ??
+    list[list.length - 1] ??
+    TECHNICAL_EXERCISES[0]
   );
 }
 

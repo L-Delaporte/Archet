@@ -72,7 +72,9 @@ const ACTION_LABELS: Record<TeacherNextAction, string> = {
 const SKILL_PILLARS: SkillPillar[] = [
   'archet_dynamiques',
   'demanche',
+  'gammes',
   'justesse',
+  'main_gauche',
   'repertoire',
   'vibrato',
 ];
@@ -210,6 +212,10 @@ export function getExerciseIdForPillar(
       return 'tech-vibrato-1';
     case 'archet_dynamiques':
       return 'tech-archet-1';
+    case 'gammes':
+      return 'path-1-gamme-re';
+    case 'main_gauche':
+      return 'path-1-corde-la';
     default:
       return 'rep-menuet-sol';
   }
