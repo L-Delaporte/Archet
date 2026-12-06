@@ -2303,8 +2303,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           </div>
         </div>
       </div>
-      {/* Téléphone : le bouton principal reste sous le pouce, au-dessus de la barre d'onglets */}
-      <div className="fixed inset-x-0 bottom-16 z-30 border-t border-[#E4DBCD] bg-[#FFFDF9]/95 px-3 py-2 backdrop-blur-md lg:hidden pb-safe">
+      {/* Téléphone : le bouton principal reste sous le pouce, au-dessus de la barre d'onglets.
+          my-0 : le parent espace ses enfants (space-y), la barre flottait sinon 24 px trop haut. */}
+      <div className="studio-thumb-bar fixed inset-x-0 z-30 my-0 border-t border-[#E4DBCD] bg-[#FFFDF9]/95 px-3 py-2 backdrop-blur-md lg:hidden">
         {phase === 'countdown' || phase === 'listening' ? (
           <button
             type="button"

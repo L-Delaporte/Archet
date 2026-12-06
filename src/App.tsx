@@ -718,6 +718,7 @@ export default function App() {
             </button>
           </div>
         )}
+        <OfflineIndicator />
         {otherTabsOpen > 0 && !tabsWarningDismissed && (
           <div
             role="alert"
@@ -1219,8 +1220,6 @@ export default function App() {
           })}
         </div>
       </nav>
-
-      <OfflineIndicator />
 
       {homeDialog === 'points' && (
         <Modal title="Mes points à retravailler" onClose={() => setHomeDialog(null)} wide>

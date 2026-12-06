@@ -169,8 +169,12 @@ export const OfflineIndicator: React.FC = () => {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-20 left-4 z-50 flex items-center gap-2 rounded-xl border border-[#B45309]/40 bg-[#FFFDF9] px-3.5 py-2 text-xs font-medium text-[#B45309] shadow-sm md:bottom-4">
-      <WifiOff className="h-3.5 w-3.5" />
+    // Dans la page, en haut : un bandeau fixe en bas cachait le bouton « Jouer ».
+    <div
+      role="status"
+      className="mb-4 flex items-center gap-2 rounded-xl border border-[#B45309]/40 bg-[#FFFDF9] px-3.5 py-2 text-xs font-medium text-[#B45309]"
+    >
+      <WifiOff className="h-3.5 w-3.5 shrink-0" />
       Hors connexion : l’accordeur, le métronome et les exercices restent disponibles
     </div>
   );
