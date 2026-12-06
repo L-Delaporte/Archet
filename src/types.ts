@@ -296,4 +296,6 @@ export interface AppSettings {
   lastExportIso?: string;
   /** Niveau du parcours technique où l'élève a choisi de commencer (0 par défaut). */
   pathStartLevel?: number;
+  /** Demander à l'élève, avant le bilan, quelle mesure lui a semblé la moins juste (oui par défaut). */
+  askSelfAssessment?: boolean;
 }
