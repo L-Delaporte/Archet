@@ -65,6 +65,7 @@ const ARTICULATIONS: Array<{id: ArticulationType; label: string}> = [
   {id: 'spiccato', label: 'Spiccato'},
 ];
 const DURATIONS: Array<{val: number; label: string}> = [
+  {val: 0.25, label: 'Double croche'},
   {val: 0.5, label: 'Croche'},
   {val: 1, label: 'Noire'},
   {val: 1.5, label: 'Noire .'},

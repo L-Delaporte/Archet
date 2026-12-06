@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {pdfjsAssets} from './pdfjsAssets';
 
 // Chemin de publication : « / » en local, « /Archet/ » sur GitHub Pages
 // (fixé par le workflow .github/workflows/pages.yml via BASE_PATH).
@@ -14,6 +15,7 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      pdfjsAssets(),
       VitePWA({
         // « prompt » : la nouvelle version attend que l'app soit libre (src/services/appUpdate.ts).
         registerType: 'prompt',
@@ -56,7 +58,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//, /confidentialite\.html$/],
-          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,jpg,webp}'],
+          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,jpg,webp,wasm}'],
           // Les aperçus de PR sont publiés sous <base>pr-N/ avec leur propre
           // service worker : celui de l'app principale ne doit pas leur
           // servir sa page index.html.
