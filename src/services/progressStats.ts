@@ -141,6 +141,26 @@ export function weeklyPlayMinutes(history: PracticeSessionRecord[], now: number 
   return Math.ceil(sec / 60);
 }
 
+/**
+ * Prises réussies sur les 7 derniers jours (et nombre de prises). On compte les répétitions
+ * justes plutôt que le temps passé : c'est ce qui fait progresser, et ce qu'on peut viser.
+ */
+export function weeklyGoodTakes(
+  history: PracticeSessionRecord[],
+  now: number = Date.now(),
+): {good: number; total: number} {
+  const week = 7 * 24 * 3600 * 1000;
+  let good = 0;
+  let total = 0;
+  history.forEach((r) => {
+    const t = new Date(r.dateIso).getTime();
+    if (Number.isNaN(t) || now - t > week) return;
+    total++;
+    if (r.passed) good++;
+  });
+  return {good, total};
+}
+
 /** Exercices du parcours réussis pour la première fois dans les 7 derniers jours. */
 export function exercisesValidatedThisWeek(
   completedExercises: string[],

@@ -5,6 +5,7 @@ import {
   filterHistory,
   recentDays,
   streakDays,
+  weeklyGoodTakes,
   weeklyPlayMinutes,
   weeklyStreak,
 } from './progressStats';
@@ -52,6 +53,11 @@ describe('statistiques de progression', () => {
     expect(days).toHaveLength(28);
     expect(days[27]).toEqual({day: '2026-12-06', phrases: 2});
     expect(days.filter((d) => d.phrases > 0)).toHaveLength(3);
+  });
+
+  it('compte les prises réussies de la semaine plutôt que le temps passé', () => {
+    expect(weeklyGoodTakes(history, now.getTime())).toEqual({good: 1, total: 3});
+    expect(weeklyGoodTakes([], now.getTime())).toEqual({good: 0, total: 0});
   });
 
   it('additionne le temps de jeu de la semaine', () => {
