@@ -9,6 +9,7 @@
  * - gemini-4-hydrogen : compte rendu structuré (refuse temperature/top_p/top_k)
  */
 import {GoogleGenAI, Type} from '@google/genai';
+import {INLINE_AUDIO_MAX_BYTES} from './geminiLazy';
 import type {
   LessonMarker,
   LessonReport,
@@ -28,7 +29,7 @@ export class GeminiError extends Error {
 
 /** Sous-ensemble des clients @google/genai utilisé ici (permet de les simuler en test). */
 export interface GeminiClients {
-  ai: Pick<GoogleGenAI, 'models'>;
+  ai: Pick<GoogleGenAI, 'models'> & Partial<Pick<GoogleGenAI, 'files'>>;
   decisionsAi: Pick<GoogleGenAI, 'decisions'>;
 }
 
@@ -48,6 +49,7 @@ export function createGeminiClients(apiKey: string): GeminiClients {
 /** Traduit une erreur du SDK en message compréhensible (clé invalide, quota…). */
 export function describeGeminiFailure(err: unknown): string {
   if (err instanceof GeminiError) return err.message;
+  if (err instanceof Error && err.name === 'AiTimeoutError') return err.message;
   const raw = err instanceof Error ? err.message : String(err ?? '');
   if (/API[_ ]?KEY[_ ]?INVALID|API key not valid|PERMISSION_DENIED|\b(401|403)\b/i.test(raw)) {
     return 'Google a refusé la clé : elle est peut-être incomplète ou a été supprimée. Recopiez-la dans Réglages, rubrique « Aide de l’intelligence artificielle ».';
@@ -153,10 +155,26 @@ export function buildTeacherFeedbackText(params: {
   dynamicsOk: boolean;
   articulationOk: boolean;
   actionChoice: string;
-  weakNotes: Array<{expectedNoteLabel: string; measuredCentsError: number; measure: number}>;
+  weakNotes: Array<{
+    expectedNoteLabel: string;
+    measuredCentsError: number;
+    measure: number;
+    issue?: 'non_entendue' | 'mauvaise_note';
+    playedNoteLabel?: string;
+  }>;
 }): {teacherFeedback: string; specificTips: string[]} {
   const tips: string[] = [];
   for (const n of params.weakNotes.slice(0, 3)) {
+    if (n.issue === 'mauvaise_note') {
+      tips.push(
+        `Mesure ${n.measure} : ${n.expectedNoteLabel} attendu, ${n.playedNoteLabel ?? 'une autre note'} entendu. Vérifiez l’armure et les altérations.`,
+      );
+      continue;
+    }
+    if (n.issue === 'non_entendue') {
+      tips.push(`Mesure ${n.measure} : le ${n.expectedNoteLabel} n’a pas été entendu. Donnez-lui assez d’archet.`);
+      continue;
+    }
     const dir = n.measuredCentsError > 0 ? 'trop haut' : 'trop bas';
     const sign = n.measuredCentsError > 0 ? '+' : '';
     tips.push(
@@ -234,6 +252,12 @@ export function parseWorkPointMeasure(measureRef?: string): number | undefined {
 export async function evaluatePhraseWithGemini(
   clients: GeminiClients,
   telemetry: PhraseTelemetry,
+  /**
+   * Décisions calculées sur l'appareil (boucle, nuances, coups d'archet). Quand elles sont
+   * fournies, elles remplacent celles de l'IA : la validation d'un exercice ne doit pas
+   * dépendre de la connexion. L'IA apporte les notes détaillées et le texte.
+   */
+  localDecisions?: {shouldLoop: boolean; dynamicsOk: boolean; articulationOk: boolean},
 ): Promise<TeacherEvaluation> {
   if (
     !telemetry ||
@@ -263,6 +287,7 @@ export async function evaluatePhraseWithGemini(
       playedBpm: telemetry.playedBpm,
       isLoopAttempt: Boolean(telemetry.isLoopAttempt),
       loopMeasure: telemetry.loopMeasure ?? null,
+      loopEndMeasure: telemetry.loopEndMeasure ?? telemetry.loopMeasure ?? null,
     },
     pedagogical_profile: profileGuidance[telemetry.profile] ?? profileGuidance.bienveillant,
     aggregate_metrics: telemetry.aggregate,
@@ -275,7 +300,9 @@ export async function evaluatePhraseWithGemini(
       {
         type: 'text',
         text:
-          'Violin performance telemetry recorded locally on device (Web Audio DSP YIN pitch in cents, RMS relative dB vs mf=0dB, onset attack slope 0..1, inter-note silence ratio 0..1):\n' +
+          'Violin performance telemetry recorded locally on device (Web Audio DSP YIN pitch in cents, RMS relative dB vs mf=0dB, onset attack slope 0..1, inter-note silence ratio 0..1). ' +
+          'Notes with issue "non_entendue" were not picked up by the microphone (their cents are meaningless); notes with issue "mauvaise_note" were a different pitch (see playedNoteLabel), a reading error rather than an intonation error. ' +
+          'aggregate_metrics.dynamicsWritten / articulationWritten false means the score has no such markings: do not judge them.\n' +
           JSON.stringify(inputPayload),
       },
     ],
@@ -385,9 +412,9 @@ export async function evaluatePhraseWithGemini(
     throw new GeminiError('La réponse de l’IA était incomplète. Réessayez dans un instant.');
   }
 
-  const shouldLoop = loopAns.noul >= 0.5;
-  const dynamicsOk = dynAns.noul >= 0.5;
-  const articulationOk = artAns.noul >= 0.5;
+  const shouldLoop = localDecisions?.shouldLoop ?? loopAns.noul >= 0.5;
+  const dynamicsOk = localDecisions?.dynamicsOk ?? dynAns.noul >= 0.5;
+  const articulationOk = localDecisions?.articulationOk ?? artAns.noul >= 0.5;
   const actionChoice: TeacherNextAction =
     actionAns.choice in ACTION_LABELS
       ? (actionAns.choice as TeacherNextAction)
@@ -400,9 +427,15 @@ export async function evaluatePhraseWithGemini(
     expectedNoteLabel: string;
     measuredCentsError: number;
     status: string;
+    issue?: 'non_entendue' | 'mauvaise_note';
+    playedNoteLabel?: string;
   }>)
     .filter((n) => n.status !== 'juste')
-    .sort((a, b) => Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError));
+    .sort(
+      (a, b) =>
+        Number(b.issue === 'mauvaise_note') - Number(a.issue === 'mauvaise_note') ||
+        Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError),
+    );
 
   const {teacherFeedback, specificTips} = buildTeacherFeedbackText({
     profile: telemetry.profile,
@@ -454,6 +487,9 @@ export interface AnalyzeLessonInput {
   title?: string;
   teacherName?: string;
   durationSec?: number;
+  /** Enregistrement du cours : envoyé dans la requête s'il est petit, sinon téléversé. */
+  audioBlob?: Blob;
+  /** Ancienne forme, déjà encodée (toujours envoyée dans la requête). */
   audioBase64?: string;
   audioMimeType?: string;
   rawNotes?: string;
@@ -462,15 +498,74 @@ export interface AnalyzeLessonInput {
   nextStageByPillar?: Record<string, string>;
 }
 
+export {INLINE_AUDIO_MAX_BYTES};
+const FILE_READY_TIMEOUT_MS = 2 * 60_000;
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+type AudioPart =
+  | {inlineData: {mimeType: string; data: string}}
+  | {fileData: {mimeType: string; fileUri: string}};
+
+/** Prépare l'audio pour la transcription ; `cleanup` efface le fichier téléversé, s'il y en a un. */
+async function prepareAudioPart(
+  clients: GeminiClients,
+  blob: Blob | undefined,
+  base64: string | undefined,
+  mimeType: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<{part: AudioPart; cleanup: () => Promise<void>} | null> {
+  const none = async () => {};
+  if (blob && blob.size > INLINE_AUDIO_MAX_BYTES) {
+    const files = clients.ai.files;
+    if (!files) throw new GeminiError('Cet enregistrement est trop long pour être envoyé à l’IA.');
+    let uploaded = await files.upload({file: blob, config: {mimeType}});
+    const name = uploaded.name;
+    const cleanup = async () => {
+      if (name) await files.delete({name}).catch(() => undefined);
+    };
+    // Google prépare le fichier avant qu'on puisse s'en servir.
+    const deadline = Date.now() + FILE_READY_TIMEOUT_MS;
+    try {
+      while (uploaded.state === 'PROCESSING' && name && Date.now() < deadline) {
+        await sleep(2000);
+        uploaded = await files.get({name});
+      }
+    } catch (err) {
+      await cleanup();
+      throw err;
+    }
+    if (uploaded.state === 'FAILED' || uploaded.state === 'PROCESSING' || !uploaded.uri) {
+      await cleanup();
+      throw new GeminiError(
+        'Google n’a pas pu préparer l’enregistrement du cours. Réessayez plus tard, ou écrivez quelques notes du cours.',
+      );
+    }
+    return {part: {fileData: {mimeType: uploaded.mimeType ?? mimeType, fileUri: uploaded.uri}}, cleanup};
+  }
+  const data = blob ? await blobToBase64(blob) : base64;
+  return data ? {part: {inlineData: {mimeType, data}}, cleanup: none} : null;
+}
+
 /** Cours enregistré → transcription, compte rendu structuré et points à retravailler classés. */
 export async function analyzeLessonWithGemini(
   clients: GeminiClients,
   input: AnalyzeLessonInput,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
 ): Promise<LessonReport> {
   const {
     title = 'Cours de violon',
     teacherName = 'Professeur',
     durationSec = 0,
+    audioBlob,
     audioBase64,
     audioMimeType,
     rawNotes,
@@ -479,7 +574,8 @@ export async function analyzeLessonWithGemini(
     nextStageByPillar = {},
   } = input ?? {};
 
-  if (!audioBase64 && (!rawNotes || typeof rawNotes !== 'string' || !rawNotes.trim())) {
+  const hasAudio = (audioBlob && audioBlob.size > 0) || (typeof audioBase64 === 'string' && audioBase64.length > 0);
+  if (!hasAudio && (!rawNotes || typeof rawNotes !== 'string' || !rawNotes.trim())) {
     throw new GeminiError(
       'Enregistrez le cours ou écrivez quelques notes pour obtenir le compte rendu.',
     );
@@ -488,29 +584,34 @@ export async function analyzeLessonWithGemini(
   let transcript = typeof rawNotes === 'string' ? rawNotes.trim() : '';
 
   // Step A: Transcribe audio if provided using gemini-3.5-transcribe
-  if (audioBase64 && typeof audioBase64 === 'string') {
+  if (hasAudio) {
+    const rawMime = audioMimeType ?? audioBlob?.type;
     const cleanMime =
-      typeof audioMimeType === 'string' && audioMimeType.startsWith('audio/')
-        ? audioMimeType.split(';')[0]
-        : 'audio/webm';
-    const transcribeRes = await clients.ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: cleanMime,
-              data: audioBase64,
-            },
+      typeof rawMime === 'string' && rawMime.startsWith('audio/') ? rawMime.split(';')[0] : 'audio/webm';
+    const audio = await prepareAudioPart(clients, audioBlob, audioBase64, cleanMime, sleep);
+    if (audio) {
+      try {
+        const transcribeRes = await clients.ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              audio.part,
+              {
+                text: 'Transcris fidèlement cet enregistrement d’un cours de violon en français. Préserve les termes techniques musicaux (noms de notes, positions, démanché, vibrato, coups d’archet, nuances, mesures).',
+              },
+            ],
           },
-          {
-            text: 'Transcris fidèlement cet enregistrement d’un cours de violon en français. Préserve les termes techniques musicaux (noms de notes, positions, démanché, vibrato, coups d’archet, nuances, mesures).',
-          },
-        ],
-      },
-    });
-    const audioText = (transcribeRes.text ?? '').trim();
-    transcript = transcript ? `${audioText}\n\nNotes complémentaires :\n${transcript}` : audioText;
+        });
+        const audioText = (transcribeRes.text ?? '').trim();
+        transcript = transcript ? `${audioText}
+
+Notes complémentaires :
+${transcript}` : audioText;
+      } finally {
+        // L'enregistrement ne reste pas chez Google une fois transcrit.
+        await audio.cleanup();
+      }
+    }
   }
 
   if (!transcript) {

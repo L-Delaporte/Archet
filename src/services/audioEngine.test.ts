@@ -5,6 +5,7 @@ import {
   detectPitchYin,
   freqToMidiFloat,
   getExpressiveCentsOffset,
+  isMinorKey,
   getViolinOpenStrings,
   midiToFreq,
   midiToFrenchLabel,
@@ -86,18 +87,40 @@ describe('getExpressiveCentsOffset', () => {
   });
 
   it('monte la sensible et la tierce majeure selon la tonique', () => {
-    // Do majeur : Si (71) sensible, Mi 4 (64) tierce
+    // Do majeur : Si (71) sensible, Mi 4 (64) accordé sur la corde de Mi
     expect(getExpressiveCentsOffset(71, 0)).toBe(8);
-    expect(getExpressiveCentsOffset(64, 0)).toBe(4);
+    expect(getExpressiveCentsOffset(64, 0)).toBe(2);
+    // Sol majeur : Si (71) tierce majeure brillante
+    expect(getExpressiveCentsOffset(71, 1)).toBe(4);
     // Ré majeur (2 dièses) : Do# (73) sensible
     expect(getExpressiveCentsOffset(73, 2)).toBe(8);
-    // Si bémol majeur (2 bémols) : La 5 (81) sensible
+    // Si bémol majeur (2 bémols) : La 5 (81) sensible, plus haute que la corde de La
     expect(getExpressiveCentsOffset(81, -2)).toBe(8);
   });
 
-  it('borne l’armure entre -4 et +4', () => {
-    expect(getExpressiveCentsOffset(68, 7)).toBe(getExpressiveCentsOffset(68, 4));
-    expect(getExpressiveCentsOffset(68, -9)).toBe(getExpressiveCentsOffset(68, -4));
+  it('les notes de corde à vide sont accordées pareil à toutes les octaves', () => {
+    expect(getExpressiveCentsOffset(74, 1)).toBe(getExpressiveCentsOffset(62, 1));
+    expect(getExpressiveCentsOffset(67, 2)).toBe(getExpressiveCentsOffset(55, 2));
+  });
+
+  it('en mineur, la sensible est haute (Sol# en La mineur)', () => {
+    expect(getExpressiveCentsOffset(68, 0, true)).toBe(8);
+    // Do est la tierce mineure de La mineur : basse.
+    expect(getExpressiveCentsOffset(72, 0, true)).toBe(-5);
+    // Mi mineur (1 dièse) : Ré# sensible.
+    expect(getExpressiveCentsOffset(75, 1, true)).toBe(8);
+  });
+
+  it('reconnaît une tonalité mineure à son nom', () => {
+    expect(isMinorKey('La mineur')).toBe(true);
+    expect(isMinorKey('Ré majeur')).toBe(false);
+    expect(isMinorKey(undefined)).toBe(false);
+  });
+
+  it('accepte les armures jusqu’à 7 altérations', () => {
+    // Si majeur (5 dièses) : La# (70) sensible.
+    expect(getExpressiveCentsOffset(70, 5)).toBe(8);
+    expect(getExpressiveCentsOffset(70, 9)).toBe(getExpressiveCentsOffset(70, 7));
   });
 
   it('arrondit le MIDI flottant à la note la plus proche', () => {
@@ -217,6 +240,20 @@ describe('detectPitchYin', () => {
       expect(clarity).toBeGreaterThan(0.8);
     },
   );
+
+  it('entend le Sol grave avec un diapason baroque (La = 392 Hz), même un peu bas', () => {
+    const sol392 = 392 * Math.pow(2, -14 / 12); // 174,6 Hz
+    for (const f of [sol392, sol392 * Math.pow(2, -30 / 1200)]) {
+      const {frequency} = detectPitchYin(harmonicTone(f), SAMPLE_RATE);
+      expect(frequency).not.toBeNull();
+      expect(Math.abs(cents(frequency!, f))).toBeLessThan(5);
+    }
+  });
+
+  it('entend un pianissimo (amplitude 0,01)', () => {
+    const {frequency} = detectPitchYin(sine(440, 2048, 0.01), SAMPLE_RATE);
+    expect(frequency).not.toBeNull();
+  });
 
   it('détecte la fondamentale d’un son riche en harmoniques', () => {
     const {frequency} = detectPitchYin(harmonicTone(196), SAMPLE_RATE);

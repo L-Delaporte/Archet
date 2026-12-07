@@ -3,6 +3,9 @@
  * - wasm/ : décodeurs d'images JBIG2 et JPEG 2000. Les scans d'IMSLP sont en JBIG2 ;
  *   sans ce décodeur, leurs pages s'affichent en blanc et aucune portée n'est trouvée.
  * - standard_fonts/ : polices des PDF qui ne les embarquent pas.
+ * quickjs-eval (≈ 470 ko) n'est pas publié : il ne sert qu'aux scripts des formulaires PDF
+ * (pdf.sandbox), que la lecture de partition n'utilise jamais. Le service worker
+ * n'a donc pas à le télécharger à l'installation.
  */
 import fs from 'fs';
 import path from 'path';
@@ -11,6 +14,7 @@ import type {Plugin} from 'vite';
 const ROOT = path.resolve('node_modules/pdfjs-dist');
 const DIRS = ['wasm', 'standard_fonts'];
 const WANTED = /\.(wasm|js|pfb|ttf)$/;
+const UNUSED = /^quickjs/;
 
 function listAssets(): Array<{rel: string; abs: string}> {
   const out: Array<{rel: string; abs: string}> = [];
@@ -18,7 +22,7 @@ function listAssets(): Array<{rel: string; abs: string}> {
     const absDir = path.join(ROOT, dir);
     if (!fs.existsSync(absDir)) continue;
     for (const f of fs.readdirSync(absDir)) {
-      if (WANTED.test(f)) out.push({rel: `${dir}/${f}`, abs: path.join(absDir, f)});
+      if (WANTED.test(f) && !UNUSED.test(f)) out.push({rel: `${dir}/${f}`, abs: path.join(absDir, f)});
     }
   }
   return out;

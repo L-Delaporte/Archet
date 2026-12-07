@@ -13,6 +13,8 @@ class FakeDrive {
   files = new Map<string, {name: string; content: string; modifiedTime: string}>();
   private seq = 0;
   requests: string[] = [];
+  /** Appelé après chaque téléchargement d'une copie : simule un autre appareil qui écrit. */
+  afterRead: (() => void) | null = null;
 
   fetch = vi.fn(async (input: string, init: RequestInit = {}) => {
     const url = new URL(input);
@@ -35,7 +37,11 @@ class FakeDrive {
     const fileMatch = url.pathname.match(/^\/(?:upload\/)?drive\/v3\/files\/([^/]+)$/);
     if (method === 'GET' && fileMatch) {
       const f = this.files.get(fileMatch[1]);
-      return f ? new Response(f.content) : new Response('', {status: 404});
+      const res = f ? new Response(f.content) : new Response('', {status: 404});
+      const hook = this.afterRead;
+      this.afterRead = null;
+      hook?.();
+      return res;
     }
     if (method === 'PATCH' && fileMatch) {
       const f = this.files.get(fileMatch[1])!;
@@ -132,6 +138,24 @@ describe('synchro Google Drive', () => {
     expect(drive.requests.some((r) => r.startsWith('PATCH') || r.startsWith('POST'))).toBe(false);
   });
 
+  it('n’écrase pas ce qu’un autre appareil vient d’envoyer pendant la synchro', async () => {
+    const base = getLocalSnapshot();
+    drive.addRaw('distant', base, '2026-12-05T00:00:00.000Z');
+    saveRepertoire([...loadRepertoire(), piece('ici', 'Pièce de ce téléphone')]);
+    // Entre le téléchargement et l'envoi, la tablette ajoute sa pièce sur Drive.
+    drive.afterRead = () => {
+      drive.addRaw(
+        'distant',
+        {...base, repertoire: [...base.repertoire, piece('tablette')], clock: {...base.clock, 'score:tablette': {t: '2026-12-06T09:00:00.000Z'}}},
+        '2026-12-06T09:00:00.000Z',
+      );
+    };
+    await syncWithDrive();
+    const ids = drive.only().repertoire.map((p: ScorePiece) => p.id);
+    expect(ids).toEqual(expect.arrayContaining(['ici', 'tablette']));
+    expect(loadRepertoire().map((p) => p.id)).toContain('tablette');
+  });
+
   it('fusionne puis supprime les doublons créés par deux appareils', async () => {
     const base = getLocalSnapshot();
     drive.addRaw('f-a', {...base, repertoire: [piece('a')], clock: {'score:a': {t: '2026-12-05T00:00:00.000Z'}}}, '2026-12-05T00:00:00.000Z');
@@ -139,6 +163,51 @@ describe('synchro Google Drive', () => {
     await syncWithDrive();
     const ids = drive.only().repertoire.map((p: ScorePiece) => p.id);
     expect(ids).toEqual(expect.arrayContaining(['a', 'b']));
+  });
+
+  it('n’écrase jamais la copie Drive si son téléchargement échoue', async () => {
+    drive.addRaw('distant', {...getLocalSnapshot(), repertoire: [piece('precieux')]}, '2026-12-01T00:00:00.000Z');
+    const realFetch = drive.fetch.getMockImplementation()!;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init: RequestInit = {}) => {
+        if (new URL(input).pathname === '/drive/v3/files/distant' && (init.method ?? 'GET') === 'GET') {
+          return new Response('', {status: 503});
+        }
+        return realFetch(input, init);
+      }),
+    );
+    await expect(syncWithDrive()).rejects.toThrow();
+    expect(drive.only().repertoire.map((p: ScorePiece) => p.id)).toEqual(['precieux']);
+  });
+
+  it('remplace une copie Drive réellement illisible', async () => {
+    drive.files.set('abime', {name: SYNC_FILE_NAME, content: '{pas du json', modifiedTime: '2026-12-01T00:00:00.000Z'});
+    await syncWithDrive();
+    expect(drive.only().schemaVersion).toBe(2);
+  });
+
+  it('refuse de toucher une copie venue d’une version plus récente de l’app', async () => {
+    drive.addRaw('futur', {schemaVersion: 99, settings: {}}, '2026-12-01T00:00:00.000Z');
+    await expect(syncWithDrive()).rejects.toThrow(/plus récente/);
+    expect(drive.only().schemaVersion).toBe(99);
+  });
+
+  it('met l’interface à jour avant l’envoi, même si l’envoi échoue', async () => {
+    drive.addRaw('distant', {...getLocalSnapshot(), repertoire: [piece('venu-dailleurs')]}, '2026-12-01T00:00:00.000Z');
+    const realFetch = drive.fetch.getMockImplementation()!;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init: RequestInit = {}) => {
+        if ((init.method ?? 'GET') === 'PATCH') return new Response('', {status: 500});
+        return realFetch(input, init);
+      }),
+    );
+    saveRepertoire([piece('local')]);
+    const seen: string[][] = [];
+    await expect(syncWithDrive((data) => seen.push(data.repertoire.map((p) => p.id)))).rejects.toThrow();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEqual(expect.arrayContaining(['venu-dailleurs', 'local']));
   });
 
   it('signale une session expirée pour redemander la connexion', async () => {

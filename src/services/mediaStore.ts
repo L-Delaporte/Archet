@@ -24,7 +24,36 @@ export interface StoredLessonAudio {
   updatedAt: number;
 }
 
+/** Une seule connexion, gardée ouverte (on en ouvrait une nouvelle à chaque lecture). */
+let mediaDb: Promise<IDBDatabase> | null = null;
+
 function openMediaDb(): Promise<IDBDatabase> {
+  if (!mediaDb) {
+    mediaDb = openMediaDbOnce().catch((err) => {
+      mediaDb = null;
+      throw err;
+    });
+    return mediaDb;
+  }
+  // Le navigateur peut fermer la connexion sans prévenir (iPhone après l'arrière-plan) :
+  // une transaction sur une connexion fermée échoue tout de suite, on rouvre alors la base.
+  return mediaDb.then((db) => {
+    try {
+      db.transaction(STORE_PREVIEWS, 'readonly');
+      return db;
+    } catch {
+      mediaDb = null;
+      return openMediaDb();
+    }
+  });
+}
+
+/** Réservé aux tests : ferme la connexion comme le ferait le navigateur, sans prévenir. */
+export async function closeMediaDbSilentlyForTests(): Promise<void> {
+  if (mediaDb) (await mediaDb).close();
+}
+
+function openMediaDbOnce(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB indisponible'));
@@ -43,7 +72,17 @@ function openMediaDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_LESSON_DRAFTS, {keyPath: 'id'});
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // Une version plus récente de l'app (autre onglet) doit pouvoir transformer la base.
+      const forget = () => {
+        db.close();
+        mediaDb = null;
+      };
+      db.onversionchange = forget;
+      db.onclose = forget;
+      resolve(db);
+    };
     req.onerror = () => reject(req.error ?? new Error('Erreur IndexedDB'));
   });
 }
@@ -51,17 +90,14 @@ function openMediaDb(): Promise<IDBDatabase> {
 // === Score OMR Preview Images (prevents localStorage 5MB quota errors) ===
 
 export async function saveScorePreviewToIdb(pieceId: string, dataUrl: string): Promise<void> {
-  try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_PREVIEWS, 'readwrite');
-      tx.objectStore(STORE_PREVIEWS).put(dataUrl, pieceId);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Graceful no-op if IDB blocked
-  }
+  const db = await openMediaDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_PREVIEWS, 'readwrite');
+    tx.objectStore(STORE_PREVIEWS).put(dataUrl, pieceId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('Écriture annulée'));
+  });
 }
 
 export async function loadScorePreviewFromIdb(pieceId: string): Promise<string | null> {
@@ -86,6 +122,7 @@ export async function deleteScorePreviewFromIdb(pieceId: string): Promise<void> 
       tx.objectStore(STORE_PREVIEWS).delete(pieceId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Écriture annulée'));
     });
   } catch {
     // ignore
@@ -99,23 +136,20 @@ export async function saveLessonAudioToIdb(
   blob: Blob,
   mimeType: string,
 ): Promise<void> {
-  try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_LESSON_AUDIO, 'readwrite');
-      const record: StoredLessonAudio = {
-        lessonId,
-        blob,
-        mimeType,
-        updatedAt: Date.now(),
-      };
-      tx.objectStore(STORE_LESSON_AUDIO).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // ignore
-  }
+  const db = await openMediaDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_LESSON_AUDIO, 'readwrite');
+    const record: StoredLessonAudio = {
+      lessonId,
+      blob,
+      mimeType,
+      updatedAt: Date.now(),
+    };
+    tx.objectStore(STORE_LESSON_AUDIO).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('Écriture annulée'));
+  });
 }
 
 export async function loadLessonAudioFromIdb(lessonId: string): Promise<StoredLessonAudio | null> {
@@ -140,6 +174,7 @@ export async function deleteLessonAudioFromIdb(lessonId: string): Promise<void> 
       tx.objectStore(STORE_LESSON_AUDIO).delete(lessonId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Écriture annulée'));
     });
   } catch {
     // ignore
@@ -173,37 +208,34 @@ type DraftMetaRecord = Omit<LessonDraftRecord, 'chunks'> & {chunkCount: number; 
  */
 export async function saveLessonDraftToIdb(
   draft: Omit<LessonDraftRecord, 'id' | 'updatedAt' | 'chunks'> & {
-    newChunks: Blob[];
-    firstNewChunkIndex: number;
+  newChunks: Blob[];
+  firstNewChunkIndex: number;
   },
 ): Promise<void> {
-  try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_LESSON_DRAFTS, 'readwrite');
-      const store = tx.objectStore(STORE_LESSON_DRAFTS);
-      draft.newChunks.forEach((blob, i) => {
-        const index = draft.firstNewChunkIndex + i;
-        const rec: DraftChunkRecord = {id: draftChunkId(index), index, blob};
-        store.put(rec);
-      });
-      const meta: DraftMetaRecord = {
-        id: ACTIVE_DRAFT_ID,
-        title: draft.title,
-        teacherName: draft.teacherName,
-        elapsedSec: draft.elapsedSec,
-        markers: draft.markers,
-        mimeType: draft.mimeType,
-        chunkCount: draft.firstNewChunkIndex + draft.newChunks.length,
-        updatedAt: Date.now(),
-      };
-      store.put(meta);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+  const db = await openMediaDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_LESSON_DRAFTS, 'readwrite');
+    const store = tx.objectStore(STORE_LESSON_DRAFTS);
+    draft.newChunks.forEach((blob, i) => {
+      const index = draft.firstNewChunkIndex + i;
+      const rec: DraftChunkRecord = {id: draftChunkId(index), index, blob};
+      store.put(rec);
     });
-  } catch {
-    // ignore
-  }
+    const meta: DraftMetaRecord = {
+      id: ACTIVE_DRAFT_ID,
+      title: draft.title,
+      teacherName: draft.teacherName,
+      elapsedSec: draft.elapsedSec,
+      markers: draft.markers,
+      mimeType: draft.mimeType,
+      chunkCount: draft.firstNewChunkIndex + draft.newChunks.length,
+      updatedAt: Date.now(),
+    };
+    store.put(meta);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('Écriture annulée'));
+  });
 }
 
 export async function loadLessonDraftFromIdb(): Promise<LessonDraftRecord | null> {
@@ -247,6 +279,7 @@ export async function clearLessonDraftFromIdb(): Promise<void> {
       tx.objectStore(STORE_LESSON_DRAFTS).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Écriture annulée'));
     });
   } catch {
     // ignore
@@ -267,6 +300,7 @@ export async function clearAllMediaFromIdb(): Promise<void> {
       tx.objectStore(STORE_LESSON_DRAFTS).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Écriture annulée'));
     });
   } catch {
     // ignore

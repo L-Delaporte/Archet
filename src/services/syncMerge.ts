@@ -98,6 +98,7 @@ function mergeList<T extends {id: string}>(
   localClock: SyncClock,
   remoteClock: SyncClock,
   outClock: SyncClock,
+  purgeBefore: string,
 ): T[] {
   const localById = new Map(local.map((i) => [i.id, i]));
   const remoteById = new Map(remote.map((i) => [i.id, i]));
@@ -119,7 +120,10 @@ function mergeList<T extends {id: string}>(
     const localWins = l.t >= r.t; // à égalité, cet appareil l'emporte
     const winner = localWins ? l : r;
     const item = localWins ? localById.get(id) : remoteById.get(id);
-    if (winner.t !== EPOCH) outClock[key] = winner;
+    // Une marque de suppression ancienne n'a plus d'objet à protéger : on l'oublie, sinon
+    // l'horloge (et la copie Drive) grossit sans fin.
+    const expired = winner.deleted === true && winner.t < purgeBefore;
+    if (winner.t !== EPOCH && !expired) outClock[key] = winner;
     if (!winner.deleted && item) keep.set(id, item);
     else if (!winner.deleted && !item) {
       // Le gagnant n'a pas l'objet (horloge incomplète) : on garde celui qui existe.
@@ -139,8 +143,19 @@ function mergeList<T extends {id: string}>(
   return ordered;
 }
 
+/**
+ * Durée de vie d'une marque de suppression. Un appareil resté hors ligne plus longtemps
+ * pourrait faire réapparaître un objet supprimé ailleurs : rien n'est perdu, il suffit
+ * de le supprimer à nouveau.
+ */
+export const DELETION_MARK_TTL_DAYS = 180;
+
 export function mergeSnapshots(local: SyncSnapshot, remote: SyncSnapshot, now: string): SyncSnapshot {
   const clock: SyncClock = {};
+  const nowMs = Date.parse(now);
+  const purgeBefore = Number.isFinite(nowMs)
+    ? new Date(nowMs - DELETION_MARK_TTL_DAYS * 86_400_000).toISOString()
+    : EPOCH;
 
   const ls = stampOf(local.clock, SETTINGS_CLOCK_KEY);
   const rs = stampOf(remote.clock, SETTINGS_CLOCK_KEY);
@@ -153,8 +168,8 @@ export function mergeSnapshots(local: SyncSnapshot, remote: SyncSnapshot, now: s
   const settingsStamp = ls.t >= rs.t ? ls : rs;
   if (settingsStamp.t !== EPOCH) clock[SETTINGS_CLOCK_KEY] = settingsStamp;
 
-  const repertoire = mergeList(scoreKey, local.repertoire, remote.repertoire, local.clock, remote.clock, clock);
-  const lessons = mergeList(lessonKey, local.lessons, remote.lessons, local.clock, remote.clock, clock).sort(
+  const repertoire = mergeList(scoreKey, local.repertoire, remote.repertoire, local.clock, remote.clock, clock, purgeBefore);
+  const lessons = mergeList(lessonKey, local.lessons, remote.lessons, local.clock, remote.clock, clock, purgeBefore).sort(
     (a, b) => b.dateIso.localeCompare(a.dateIso),
   );
 

@@ -5,7 +5,9 @@ import {
   filterHistory,
   recentDays,
   streakDays,
+  weeklyGoodTakes,
   weeklyPlayMinutes,
+  weeklyStreak,
 } from './progressStats';
 import type {PracticeSessionRecord} from '../types';
 
@@ -53,6 +55,11 @@ describe('statistiques de progression', () => {
     expect(days.filter((d) => d.phrases > 0)).toHaveLength(3);
   });
 
+  it('compte les prises réussies de la semaine plutôt que le temps passé', () => {
+    expect(weeklyGoodTakes(history, now.getTime())).toEqual({good: 1, total: 3});
+    expect(weeklyGoodTakes([], now.getTime())).toEqual({good: 0, total: 0});
+  });
+
   it('additionne le temps de jeu de la semaine', () => {
     expect(weeklyPlayMinutes(history, now.getTime())).toBe(3);
   });
@@ -60,5 +67,30 @@ describe('statistiques de progression', () => {
   it('compte les exercices réussis pour la première fois cette semaine', () => {
     const done = ['a', 'a@2026-12-04', 'a@2026-12-06', 'b', 'b@2026-11-01', 'b@2026-12-05'];
     expect(exercisesValidatedThisWeek(done, now)).toBe(1);
+  });
+});
+
+describe('série en semaines', () => {
+  const day = (d: number, m = 11) => rec(new Date(2026, m, d, 10).toISOString(), 80);
+  // Semaines du lundi au dimanche : 16-22 nov. (2 jours), 23-29 nov. (4 jours), 30 nov.-6 déc. (3 jours).
+  const history = [day(17, 10), day(19, 10), day(23, 10), day(24, 10), day(26, 10), day(28, 10), day(1), day(3), day(5)];
+  const wednesday = new Date(2026, 11, 9, 18);
+
+  it('la semaine en cours, pas encore finie, ne casse pas la série', () => {
+    expect(weeklyStreak([...history, day(7), day(8)], wednesday)).toEqual({weeks: 2, daysThisWeek: 2, target: 3});
+  });
+
+  it('la semaine en cours compte dès que l’objectif est atteint', () => {
+    expect(weeklyStreak([...history, day(7), day(8), day(9)], wednesday).weeks).toBe(3);
+  });
+
+  it('plusieurs phrases le même jour ne comptent qu’une fois', () => {
+    const sameDay = [rec(new Date(2026, 11, 7, 9).toISOString(), 80), rec(new Date(2026, 11, 7, 20).toISOString(), 80)];
+    expect(weeklyStreak(sameDay, wednesday)).toMatchObject({weeks: 0, daysThisWeek: 1});
+  });
+
+  it('une semaine sous l’objectif termine la série', () => {
+    const gap = history.filter((r) => !r.dateIso.startsWith('2026-11-2'));
+    expect(weeklyStreak(gap, wednesday).weeks).toBe(1);
   });
 });

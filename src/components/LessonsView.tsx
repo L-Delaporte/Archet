@@ -36,9 +36,12 @@ import {
   updateLessonForm,
 } from '../services/lessonRecorder';
 import {useWakeLock} from '../hooks/useWakeLock';
+import {setAppBusy} from '../services/appUpdate';
+import {describeMicError} from '../services/micErrors';
 import {useActiveGeminiApiKey} from '../services/geminiKey';
+import {loopStartIn} from '../services/loopRange';
 import {AiInfoButton} from './AiInfoButton';
-import {describeAiFailure, loadGemini} from '../services/geminiLazy';
+import {describeAiFailure, INLINE_AUDIO_MAX_BYTES, loadGemini, withTimeout} from '../services/geminiLazy';
 import type {
   LessonMarker,
   LessonReport,
@@ -86,19 +89,6 @@ function parseMeasureNumber(measureRef?: string): number | null {
   return Number.isFinite(num) && num >= 1 ? num : null;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const res = typeof reader.result === 'string' ? reader.result : '';
-      const comma = res.indexOf(',');
-      resolve(comma >= 0 ? res.slice(comma + 1) : res);
-    };
-    reader.onerror = () => reject(new Error('Impossible de lire le fichier audio.'));
-    reader.readAsDataURL(blob);
-  });
-}
-
 export const LessonsView: React.FC<LessonsViewProps> = ({
   lessons,
   repertoire,
@@ -116,6 +106,11 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   const screenKeptOn = useWakeLock('cours-ecran', false);
   const [recoveredDraft, setRecoveredDraft] = useState<LessonDraftRecord | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  // Pas de rechargement pour mise à jour pendant que le compte rendu se prépare.
+  useEffect(() => {
+    setAppBusy('compte-rendu', isAnalyzing);
+    return () => setAppBusy('compte-rendu', false);
+  }, [isAnalyzing]);
   const geminiApiKey = useActiveGeminiApiKey();
   const hasGeminiKey = geminiApiKey.length > 0;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -125,6 +120,12 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
 
   // Integrated lesson audio replay URL & element ref (loaded on demand from IndexedDB)
   const [activeAudioUrl, setActiveAudioUrl] = useState<string | null>(null);
+  // L'audio chargé en mémoire est libéré en quittant l'écran des cours.
+  const activeAudioUrlRef = useRef<string | null>(null);
+  activeAudioUrlRef.current = activeAudioUrl;
+  useEffect(() => () => {
+    if (activeAudioUrlRef.current) URL.revokeObjectURL(activeAudioUrlRef.current);
+  }, []);
   const [activeAudioLessonId, setActiveAudioLessonId] = useState<string | null>(null);
   const lessonAudioElRef = useRef<HTMLAudioElement | null>(null);
 
@@ -205,13 +206,21 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   };
 
   const handleStartRecording = async () => {
+    if (
+      recoveredDraft &&
+      !window.confirm(
+        'Un cours interrompu n’a pas encore été gardé. Commencer un nouvel enregistrement l’effacera. Continuer ?',
+      )
+    ) {
+      return;
+    }
     setErrorMsg(null);
-    setRecoveredDraft(null);
     try {
       await startLessonRecording();
-    } catch {
+      setRecoveredDraft(null);
+    } catch (err) {
       setErrorMsg(
-        'Accès au microphone refusé ou indisponible. Vous pouvez importer un mémo audio ou saisir vos notes de cours ci-dessous.',
+        `${describeMicError(err)} Vous pouvez aussi importer un mémo audio ou saisir vos notes de cours ci-dessous.`,
       );
     }
   };
@@ -239,7 +248,14 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   /** Enregistre le cours (audio sur l’appareil) et remet le formulaire à zéro. */
   const storeLesson = async (report: LessonReport) => {
     if (recordedBlob) {
-      await saveLessonAudioToIdb(report.id, recordedBlob, recordedBlob.type || 'audio/webm');
+      try {
+        await saveLessonAudioToIdb(report.id, recordedBlob, recordedBlob.type || 'audio/webm');
+      } catch {
+        // Le cours n'est pas gardé et l'enregistrement reste dans le formulaire : rien n'est perdu.
+        throw new Error(
+          'L’audio du cours n’a pas pu être enregistré sur cet appareil (espace de stockage plein ?). Rien n’est perdu : libérez de la place, puis réessayez.',
+        );
+      }
       report.hasLocalAudio = true;
     }
     onAddLesson(report);
@@ -274,8 +290,12 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         markers,
         workPoints: [],
       });
-    } catch {
-      setErrorMsg('Le cours n’a pas pu être enregistré sur cet appareil. Réessayez.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message.startsWith('L’audio du cours')
+          ? err.message
+          : 'Le cours n’a pas pu être enregistré sur cet appareil. Réessayez.',
+      );
     } finally {
       setIsAnalyzing(false);
     }
@@ -290,29 +310,28 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     setErrorMsg(null);
 
     try {
-      let audioBase64: string | undefined;
-      let audioMimeType: string | undefined;
-
-      if (recordedBlob) {
-        audioBase64 = await blobToBase64(recordedBlob);
-        audioMimeType = recordedBlob.type || 'audio/webm';
-      }
-
       const {analyzeLessonWithGemini, createGeminiClients} = await loadGemini();
-      const report = await analyzeLessonWithGemini(createGeminiClients(geminiApiKey), {
+      // Un cours long peut demander plusieurs minutes d'écoute ; au-delà, on rend la main.
+      // Un très long cours est d'abord téléversé puis préparé par Google : on attend plus.
+      const viaUpload = (recordedBlob?.size ?? 0) > INLINE_AUDIO_MAX_BYTES;
+      const report = await withTimeout(analyzeLessonWithGemini(createGeminiClients(geminiApiKey), {
         title: title.trim() || 'Cours de violon',
         teacherName: teacherName.trim() || 'Professeur',
         durationSec: elapsedSec,
-        audioBase64,
-        audioMimeType,
+        audioBlob: recordedBlob ?? undefined,
+        audioMimeType: recordedBlob?.type || undefined,
         rawNotes: rawNotes.trim(),
         markers,
         repertoireSummary: repertoire.map((r) => ({id: r.id, title: r.title})),
         nextStageByPillar,
-      });
+      }), (viaUpload ? 15 : 5) * 60_000);
       await storeLesson(report);
     } catch (err) {
-      setErrorMsg(`Le compte rendu n’a pas pu être préparé. ${await describeAiFailure(err)}`);
+      setErrorMsg(
+        err instanceof Error && err.message.startsWith('L’audio du cours')
+          ? err.message
+          : `Le compte rendu n’a pas pu être préparé. ${await describeAiFailure(err)}`,
+      );
     } finally {
       setIsAnalyzing(false);
     }
@@ -338,11 +357,13 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   const resolveWorkPointTarget = (
     wp: WorkPoint,
   ): {piece: ScorePiece | undefined; loopMeasure: number | null; label: string} => {
-    const loopMeasure = wp.targetMeasure ?? parseMeasureNumber(wp.measureRef);
+    const wantedMeasure = wp.targetMeasure ?? parseMeasureNumber(wp.measureRef);
 
     if (wp.targetPieceId) {
       const repPiece = repertoire.find((r) => r.id === wp.targetPieceId);
       if (repPiece) {
+        // Mesure lue dans le texte du cours : on ne propose de la répéter que si elle existe.
+        const loopMeasure = loopStartIn(repPiece.notes, wantedMeasure);
         return {
           piece: repPiece,
           loopMeasure,
@@ -358,6 +379,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       return clean.length >= 5 && textHaystack.includes(clean);
     });
     if (matchedRep) {
+      const loopMeasure = loopStartIn(matchedRep.notes, wantedMeasure);
       return {
         piece: matchedRep,
         loopMeasure,

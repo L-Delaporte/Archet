@@ -24,25 +24,32 @@ export function evaluatePhraseLocallyOffline(
     Math.max(15, Math.min(100, (aggregate.inTuneRatio * 0.65 + meanRatio * 0.35) * 100)),
   );
 
+  // Nuances et coups d'archet ne sont évalués que s'ils sont écrits sur la partition :
+  // sinon l'élève serait félicité (ou repris) sur un critère qui n'a pas été testé.
+  // (Les télémétries anciennes, sans ces champs, sont évaluées comme avant.)
+  const dynamicsEvaluated = aggregate.dynamicsWritten !== false;
+  const articulationEvaluated = aggregate.articulationWritten !== false;
+
   // Dynamics score (0..100)
   const contrastBonus = Math.min(1, aggregate.dynamicContrastDb / 10);
-  const dynamicsPct = Math.round(
-    Math.max(20, Math.min(100, (aggregate.dynamicMatchRatio * 0.72 + contrastBonus * 0.28) * 100)),
-  );
+  const dynamicsPct = dynamicsEvaluated
+    ? Math.round(Math.max(20, Math.min(100, (aggregate.dynamicMatchRatio * 0.72 + contrastBonus * 0.28) * 100)))
+    : 100;
 
   // Articulation score (0..100)
-  const articulationPct = Math.round(
-    Math.max(20, Math.min(100, aggregate.articulationMatchRatio * 100)),
-  );
+  const articulationPct = articulationEvaluated
+    ? Math.round(Math.max(20, Math.min(100, aggregate.articulationMatchRatio * 100)))
+    : 100;
 
   // Stability score (0..100) from median pitch stability & detection rate
-  const detectedNotes = noteMetrics.filter((n) => n.detectedSamples > 0);
+  const detectedNotes = noteMetrics.filter((n) => n.detectedSamples > 0 && n.issue !== 'mauvaise_note');
   const avgStability =
     detectedNotes.length > 0
       ? detectedNotes.reduce((a, n) => a + n.pitchStabilityCents, 0) / detectedNotes.length
       : 18;
+  // La stabilité est mesurée sans le vibrato (voir phraseMetrics) : dérive lente de la note.
   const stabilityPct = Math.round(
-    Math.max(20, Math.min(100, (1 - Math.min(1, avgStability / 24)) * 100)),
+    Math.max(20, Math.min(100, (1 - Math.min(1, avgStability / 18)) * 100)),
   );
 
   const labelFor = (pct: number) =>
@@ -78,19 +85,50 @@ export function evaluatePhraseLocallyOffline(
     actionLabel = 'Préciser les attaques et coups d’archet';
   }
 
+  // Ordre des conseils : d'abord les mauvaises notes (lecture), puis les plus gros écarts de
+  // justesse, enfin les notes non entendues (souvent un son trop faible).
+  const issueRank = (n: (typeof noteMetrics)[number]) =>
+    n.issue === 'mauvaise_note' ? 0 : n.issue === 'non_entendue' ? 2 : 1;
   const weakSorted = [...noteMetrics]
     .filter((n) => n.status !== 'juste')
-    .sort((a, b) => Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError));
+    .sort(
+      (a, b) =>
+        issueRank(a) - issueRank(b) || Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError),
+    );
 
   const weakestNoteIds = weakSorted.slice(0, 4).map((n) => n.noteId);
 
   const specificTips: string[] = [];
+  const missedCount = noteMetrics.filter((n) => n.issue === 'non_entendue').length;
+  const mostlyUnheard = noteMetrics.length > 0 && missedCount / noteMetrics.length >= 0.5;
+  if (mostlyUnheard) {
+    specificTips.push(
+      'Le micro a entendu moins de la moitié des notes : rapprochez le téléphone (un mètre environ), jouez avec un son franc, et vérifiez que le micro est bien autorisé.',
+    );
+  }
+  let missedTipGiven = mostlyUnheard;
   weakSorted.slice(0, 3).forEach((n) => {
+    if (n.issue === 'mauvaise_note') {
+      specificTips.push(
+        `Mesure ${n.measure} — ${n.expectedNoteLabel} attendu, ${n.playedNoteLabel ?? 'une autre note'} entendu : vérifiez l’armure et les altérations (♯, ♭, ♮) avant de travailler la justesse.`,
+      );
+      return;
+    }
+    if (n.issue === 'non_entendue') {
+      if (!missedTipGiven) {
+        specificTips.push(
+          `Mesure ${n.measure} — ${n.expectedNoteLabel} non entendu : donnez à cette note assez d’archet et toute sa durée.`,
+        );
+        missedTipGiven = true;
+      }
+      return;
+    }
     const abs = Math.abs(n.measuredCentsError);
     const amount = abs >= 30 ? 'nettement ' : abs < 12 ? 'un peu ' : '';
     const dir = n.measuredCentsError > 0 ? `${amount}trop haut` : `${amount}trop bas`;
-    const advice =
-      n.measuredCentsError > 0
+    const advice = n.openString
+      ? 'corde à vide : vérifiez son accord'
+      : n.measuredCentsError > 0
         ? 'reculez légèrement le doigt vers le sillet'
         : 'avancez légèrement le doigt vers le chevalet';
     specificTips.push(
@@ -98,14 +136,14 @@ export function evaluatePhraseLocallyOffline(
     );
   });
 
-  if (!dynamicsRespected) {
+  if (dynamicsEvaluated && !dynamicsRespected) {
     specificTips.push(
       aggregate.dynamicContrastDb < 6
         ? 'Piano et forte se ressemblent trop : pour forte, appuyez davantage avec le bras et rapprochez l’archet du chevalet ; pour piano, allégez et rapprochez-le de la touche.'
         : 'Les nuances ne tombent pas toujours au bon endroit : suivez les p et f écrits sur la partition.',
     );
   }
-  if (!articulationRespected) {
+  if (articulationEvaluated && !articulationRespected) {
     specificTips.push(
       'Précisez l’articulation : marquez clairement la séparation sur les notes piquées et gardez l’archet continu sur les liaisons.',
     );
@@ -135,13 +173,13 @@ export function evaluatePhraseLocallyOffline(
       score: Math.round(dynamicsPct / 25),
       normalized: dynamicsPct,
       confidence: 0.82,
-      topLevelLabel: labelFor(dynamicsPct),
+      topLevelLabel: dynamicsEvaluated ? labelFor(dynamicsPct) : 'Non évalué',
     },
     articulation: {
       score: Math.round(articulationPct / 25),
       normalized: articulationPct,
       confidence: 0.8,
-      topLevelLabel: labelFor(articulationPct),
+      topLevelLabel: articulationEvaluated ? labelFor(articulationPct) : 'Non évalué',
     },
     stability: {
       score: Math.round(stabilityPct / 25),

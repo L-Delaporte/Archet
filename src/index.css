@@ -76,6 +76,37 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Bouton « Jouer » du studio sous le pouce : posé sur la barre d'onglets du téléphone
+   (64 px + la zone du geste d'accueil), ou tout en bas quand cette barre est masquée
+   (tablette en portrait, téléphone en paysage). */
+.studio-thumb-bar {
+  bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
+}
+/* Téléphone en paysage étroit : la barre d'onglets s'affine à 48 px (voir App.tsx). */
+@media (max-height: 500px) and (max-width: 767px) {
+  .studio-thumb-bar {
+    bottom: calc(3rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (min-width: 768px) {
+  .studio-thumb-bar {
+    bottom: 0;
+    padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+/* Téléphone en paysage : peu de hauteur, la barre se fait plus fine. */
+@media (max-height: 500px) {
+  .studio-thumb-bar {
+    padding-top: 0.25rem;
+    padding-bottom: calc(0.25rem + env(safe-area-inset-bottom, 0px));
+  }
+  .studio-thumb-bar button {
+    min-height: 40px;
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

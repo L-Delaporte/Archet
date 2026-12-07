@@ -33,6 +33,8 @@ export interface PupitreLiveState {
   piece: ScorePiece | null;
   activeNoteIndex: number;
   loopMeasure: number | null;
+  /** Dernière mesure de la boucle ; absente quand le téléphone a une version plus ancienne. */
+  loopEndMeasure?: number | null;
   bpm: number;
   referenceA4Hz: number;
   phase: 'idle' | 'countdown' | 'listening' | 'evaluating' | 'results';

@@ -1,10 +1,11 @@
 import {describe, expect, it} from 'vitest';
-import {PATH_LEVELS, TECHNICAL_EXERCISES} from '../data/techniquePath';
+import {LATER_ADDITIONS, PATH_LEVELS, TECHNICAL_EXERCISES} from '../data/techniquePath';
 import type {NotePerformanceMetric, ScorePiece} from '../types';
 import {
   checkExerciseRequirements,
   currentLevel,
   exerciseState,
+  exercisesOfLevel,
   levelProgress,
   nextPathExercise,
   nextPlayableExercise,
@@ -145,3 +146,52 @@ describe('conditions de validation d’un exercice', () => {
     expect(res.missing.length).toBe(1);
   });
 });
+
+describe('exercices ajoutés après coup', () => {
+  it('les variations rythmiques des niveaux 0 et 1 ne renvoient pas un élève du niveau 3 aux cordes à vide', () => {
+    const niveau3 = TECHNICAL_EXERCISES.filter((e) => e.pathLevel === 3 && !LATER_ADDITIONS.has(e.id));
+    const eleve = [
+      ...TECHNICAL_EXERCISES.filter((e) => (e.pathLevel ?? 0) <= 2 && !LATER_ADDITIONS.has(e.id)).map((e) => e.id),
+      niveau3[0].id,
+    ];
+    expect(currentLevel(eleve, 0)).toBe(3);
+    expect(nextPathExercise(eleve, 0).pathLevel).toBe(3);
+    const lv = levelProgress(eleve, 0);
+    expect(lv.find((l) => l.level === 0)?.status).toBe('termine');
+    expect(lv.find((l) => l.level === 1)?.status).toBe('termine');
+  });
+
+
+  // Élève qui avait tout validé jusqu'au niveau 5, et commencé le 6, avant l'ajout des exercices.
+  const niveau6 = TECHNICAL_EXERCISES.filter((e) => e.pathLevel === 6);
+  const ancien = [
+    ...TECHNICAL_EXERCISES.filter((e) => (e.pathLevel ?? 0) <= 5 && !LATER_ADDITIONS.has(e.id)).map((e) => e.id),
+    niveau6[0].id,
+  ];
+
+  it('ne font pas reculer le niveau en cours', () => {
+    expect(currentLevel(ancien, 0)).toBe(6);
+    const lv = levelProgress(ancien, 0);
+    expect(lv.find((l) => l.level === 2)?.status).toBe('termine');
+  });
+
+  it('ne deviennent pas « le prochain exercice » d’un niveau dépassé', () => {
+    expect(nextPathExercise(ancien, 0).id).toBe(niveau6[1].id);
+  });
+
+  it('restent proposés à qui est encore à leur niveau', () => {
+    const fin5 = TECHNICAL_EXERCISES.filter((e) => (e.pathLevel ?? 0) <= 5 && !LATER_ADDITIONS.has(e.id)).map(
+      (e) => e.id,
+    );
+    expect(currentLevel(fin5, 0)).toBe(5);
+    expect(nextPathExercise(fin5, 0).id).toBe('path-5-sol-mineur-2oct');
+  });
+
+  it('restent dans le parcours d’un élève qui n’a pas encore atteint leur niveau', () => {
+    const debutant = TECHNICAL_EXERCISES.filter((e) => (e.pathLevel ?? 0) <= 1).map((e) => e.id);
+    const lv = levelProgress(debutant, 0);
+    expect(lv.find((l) => l.level === 2)?.total).toBe(exercisesOfLevel(2).length);
+    expect(exercisesOfLevel(2).some((e) => e.id === 'path-2-resonance')).toBe(true);
+  });
+});
+

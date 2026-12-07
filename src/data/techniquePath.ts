@@ -340,6 +340,43 @@ interface NewExercise {
   notes?: Parameters<typeof makeNotes>[1];
 }
 
+type NoteDef = Parameters<typeof makeNotes>[1][number];
+
+/** Suite de notes [midi, durée, doigt] : mesures et temps sont calculés (et vérifiés). */
+function bars(
+  seq: Array<[number, number, string]>,
+  beatsPerMeasure: number,
+  extra: Partial<NoteDef> = {},
+): NoteDef[] {
+  let pos = 0;
+  const out = seq.map(([midi, dur, f]) => {
+    const m = Math.floor(pos / beatsPerMeasure + 1e-9) + 1;
+    const b = Number((pos - (m - 1) * beatsPerMeasure + 1).toFixed(3));
+    pos += dur;
+    return {midi, dur, m, b, f, ...extra};
+  });
+  if (Math.abs(pos % beatsPerMeasure) > 1e-6) throw new Error('Dernière mesure incomplète');
+  return out;
+}
+
+/** Chaque note jouée en « ti-ti ta » : deux croches puis une noire (2 temps). */
+function titiTa(notes: Array<[number, string]>): Array<[number, number, string]> {
+  return notes.flatMap(([midi, f]): Array<[number, number, string]> => [
+    [midi, 0.5, f],
+    [midi, 0.5, f],
+    [midi, 1, f],
+  ]);
+}
+
+/** Notes par paires inégales : « long » = croche pointée + double, « court » = l'inverse. */
+function dotted(notes: Array<[number, string]>, first: 'long' | 'court'): Array<[number, number, string]> {
+  return notes.map(([midi, f], i) => {
+    const isFirst = i % 2 === 0;
+    const long = first === 'long' ? isFirst : !isFirst;
+    return [midi, long ? 0.75 : 0.25, f];
+  });
+}
+
 const NEW_EXERCISES: NewExercise[] = [
   // ===================== NIVEAU 0 · PREMIERS PAS =====================
   {
@@ -1743,6 +1780,203 @@ const NEW_EXERCISES: NewExercise[] = [
       {midi: 62, dur: 4, m: 4, b: 1, f: '4', art: 'staccato'},
     ],
   },
+  // ===================== AJOUTS : résonance, rythmes, mineur =====================
+  {
+    id: 'path-2-resonance',
+    title: 'Faire sonner les cordes à vide',
+    pillar: 'justesse',
+    level: 2,
+    order: 10,
+    techniqueFocus: 'Entendre la corde à vide vibrer quand la note est juste',
+    pedagogicalGoal:
+      'Trouver Sol, Ré, La et Mi au doigt grâce à la résonance : juste, la note fait vibrer la corde à vide voisine.',
+    steps: [
+      'Jouez d’abord la corde à vide, puis la même note au doigt (octave ou unisson).',
+      'Sol au 3ème doigt sur la corde de Ré : quand il est juste, la corde de Sol se met à vibrer toute seule.',
+      'La au 4ème doigt sur la corde de Ré sonne exactement comme la corde de La : aucun battement.',
+      'Sur les notes longues, arrêtez l’archet à la fin : si la note continue de sonner, elle était juste.',
+    ],
+    keySignature: 'Sol majeur',
+    sharpsOrFlats: 1,
+    targetBpm: 60,
+    notes: bars(
+      [
+        [55, 2, '0'], [67, 2, '3'],
+        [62, 2, '0'], [74, 2, '3'],
+        [69, 2, '0'], [69, 2, '4'],
+        [76, 2, '0'], [76, 2, '4'],
+        [67, 4, '3'],
+        [74, 4, '3'],
+        [69, 4, '4'],
+        [76, 4, '4'],
+      ],
+      4,
+    ),
+  },
+  {
+    id: 'path-3-rythmes-pointes',
+    title: 'Gamme de Sol en rythmes pointés',
+    pillar: 'gammes',
+    level: 3,
+    order: 9,
+    techniqueFocus: 'Long-court en montant, court-long en descendant',
+    pedagogicalGoal:
+      'Rejouer la gamme de Sol sur 2 octaves avec des rythmes inégaux : les doigts se posent vite et juste, même sur la note courte.',
+    steps: [
+      'En montant : note longue, note courte. Préparez le doigt suivant pendant la note longue.',
+      'En descendant : note courte, note longue. Posez la note courte sans la bousculer.',
+      'Gardez un archet régulier : la note courte n’est pas plus faible que la longue.',
+      'Rejouez ensuite la gamme en notes égales : elle doit sembler plus facile.',
+    ],
+    keySignature: 'Sol majeur',
+    sharpsOrFlats: 1,
+    targetBpm: 60,
+    droneMidi: 55,
+    notes: bars(
+      [
+        // Montée : long-court (croche pointée, double croche).
+        ...dotted([[55, '0'], [57, '1'], [59, '2'], [60, '3'], [62, '0'], [64, '1'], [66, '2'], [67, '3'], [69, '0'], [71, '1'], [72, '2'], [74, '3'], [76, '0'], [78, '1']], 'long'),
+        // Descente : court-long.
+        ...dotted([[79, '2'], [78, '1'], [76, '0'], [74, '3'], [72, '2'], [71, '1'], [69, '0'], [67, '3'], [66, '2'], [64, '1'], [62, '0'], [60, '3'], [59, '2'], [57, '1']], 'court'),
+        [55, 2, '0'],
+      ],
+      4,
+    ),
+  },
+  {
+    id: 'path-4-re-mineur',
+    title: 'Gamme de Ré mineur mélodique',
+    pillar: 'gammes',
+    level: 4,
+    order: 10,
+    techniqueFocus: 'Do# en montant, Do et Si♭ en descendant',
+    pedagogicalGoal:
+      'Jouer une gamme mineure mélodique : elle monte avec Si et Do#, et redescend avec Do et Si♭.',
+    steps: [
+      'Corde de Ré : Ré, Mi, Fa, Sol (0, 1, 2, 3), le 2ème doigt bas, collé au 1er pour Fa.',
+      'En montant sur la corde de La : Si au 1er doigt, Do# au 2ème doigt haut, Ré au 3ème.',
+      'En descendant : Do au 2ème doigt bas, Si♭ au 1er doigt reculé tout près du sillet.',
+      'Écoutez la différence : la montée est lumineuse, la descente plus sombre.',
+    ],
+    keySignature: 'Ré mineur',
+    sharpsOrFlats: -1,
+    targetBpm: 66,
+    droneMidi: 62,
+    notes: bars(
+      [
+        [62, 1, '0'], [64, 1, '1'], [65, 1, '2'], [67, 1, '3'],
+        [69, 1, '0'], [71, 1, '1'], [73, 1, '2'], [74, 1, '3'],
+        [72, 1, '2'], [70, 1, '1'], [69, 1, '0'], [67, 1, '3'],
+        [65, 1, '2'], [64, 1, '1'], [62, 2, '0'],
+      ],
+      4,
+    ),
+  },
+  {
+    id: 'path-5-sol-mineur-2oct',
+    title: 'Gamme de Sol mineur harmonique sur 2 octaves',
+    pillar: 'gammes',
+    level: 5,
+    order: 11,
+    techniqueFocus: 'L’écart Mi♭ – Fa# sur deux cordes',
+    pedagogicalGoal:
+      'Jouer la gamme de Sol mineur harmonique sur 2 octaves en 1ère position, avec l’écart d’un ton et demi entre Mi♭ et Fa#.',
+    steps: [
+      'Corde de Sol : Sol, La, Si♭ (2ème doigt bas, collé au 1er), Do.',
+      'Corde de Ré : Mi♭ au 1er doigt reculé, puis Fa# au 2ème doigt haut, bien loin : c’est l’écart de la gamme.',
+      'Corde de La : Si♭ au 1er doigt bas, Do, Ré, puis Mi♭ au 4ème doigt.',
+      'Corde de Mi : Fa# au 1er doigt, Sol au 2ème collé. Fa# reste un peu haut : il mène vers Sol.',
+    ],
+    keySignature: 'Sol mineur',
+    sharpsOrFlats: -2,
+    targetBpm: 72,
+    droneMidi: 55,
+    notes: bars(
+      [
+        [55, 1, '0'], [57, 1, '1'], [58, 1, '2'], [60, 1, '3'],
+        [62, 1, '0'], [63, 1, '1'], [66, 1, '2'], [67, 1, '3'],
+        [69, 1, '0'], [70, 1, '1'], [72, 1, '2'], [74, 1, '3'],
+        [75, 1, '4'], [78, 1, '1'], [79, 1, '2'], [78, 1, '1'],
+        [75, 1, '4'], [74, 1, '3'], [72, 1, '2'], [70, 1, '1'],
+        [69, 1, '0'], [67, 1, '3'], [66, 1, '2'], [63, 1, '1'],
+        [62, 1, '0'], [60, 1, '3'], [58, 1, '2'], [57, 1, '1'],
+        [55, 4, '0'],
+      ],
+      4,
+    ),
+  },
+  // ===================== AJOUTS : variations rythmiques =====================
+  {
+    id: 'path-0-variations-vide',
+    title: 'Variations rythmiques sur les cordes à vide',
+    pillar: 'archet_dynamiques',
+    level: 0,
+    order: 8,
+    techniqueFocus: 'Trois rythmes sur La et Mi : « ti-ti ta », « ta ti-ti », « ti-ti ti-ti »',
+    pedagogicalGoal:
+      'Faire entendre trois rythmes différents sur les cordes à vide, avec un archet court et régulier, avant de les jouer sur une mélodie.',
+    steps: [
+      'Dites d’abord le rythme à voix haute avec le métronome : « ti-ti ta », puis « ta ti-ti », puis « ti-ti ti-ti ».',
+      'Croches (« ti ») : peu d’archet, au milieu. Noire (« ta ») : un peu plus d’archet, sans appuyer.',
+      'Chaque rythme se joue une mesure sur La, puis une mesure sur Mi : levez à peine le coude pour changer de corde.',
+      'Le son reste le même sur la note courte et sur la longue.',
+    ],
+    keySignature: 'La majeur',
+    sharpsOrFlats: 3,
+    targetBpm: 60,
+    droneMidi: 69,
+    notes: bars(
+      [
+        // « ti-ti ta » : deux croches, une noire.
+        [69, 0.5, '0'], [69, 0.5, '0'], [69, 1, '0'], [69, 0.5, '0'], [69, 0.5, '0'], [69, 1, '0'],
+        [76, 0.5, '0'], [76, 0.5, '0'], [76, 1, '0'], [76, 0.5, '0'], [76, 0.5, '0'], [76, 1, '0'],
+        // « ta ti-ti » : une noire, deux croches.
+        [69, 1, '0'], [69, 0.5, '0'], [69, 0.5, '0'], [69, 1, '0'], [69, 0.5, '0'], [69, 0.5, '0'],
+        [76, 1, '0'], [76, 0.5, '0'], [76, 0.5, '0'], [76, 1, '0'], [76, 0.5, '0'], [76, 0.5, '0'],
+        // « ti-ti ti-ti » : croches régulières.
+        ...Array.from({length: 8}, (): [number, number, string] => [69, 0.5, '0']),
+        ...Array.from({length: 8}, (): [number, number, string] => [76, 0.5, '0']),
+        [69, 4, '0'],
+      ],
+      4,
+    ),
+  },
+  {
+    id: 'path-1-variations-melodie',
+    title: 'Ah ! vous dirai-je, maman, en rythme « ti-ti ta »',
+    pillar: 'archet_dynamiques',
+    level: 1,
+    order: 9,
+    techniqueFocus: 'Un rythme connu posé sur chaque note de la mélodie',
+    pedagogicalGoal:
+      'Jouer chaque note de la mélodie en « ti-ti ta » : la main gauche a le temps de préparer le doigt suivant, l’archet reste régulier.',
+    steps: [
+      'Jouez d’abord la variation « ti-ti ta » des cordes à vide (niveau 0) pour retrouver le rythme.',
+      'Chaque note de l’air se joue trois fois : deux croches, puis une noire.',
+      'Posez le doigt suivant pendant la noire, avant de changer de note.',
+      'Les notes longues de fin de phrase durent 4 temps : tout l’archet, sans s’arrêter.',
+      'Terminez par l’air en notes simples : il doit sembler plus facile.',
+    ],
+    keySignature: 'La majeur',
+    sharpsOrFlats: 3,
+    targetBpm: 66,
+    droneMidi: 69,
+    notes: bars(
+      [
+        // Variation : chaque noire devient « ti-ti ta », chaque blanche une ronde.
+        ...titiTa([[69, '0'], [69, '0'], [76, '0'], [76, '0'], [78, '1'], [78, '1']]),
+        [76, 4, '0'],
+        ...titiTa([[74, '3'], [74, '3'], [73, '2'], [73, '2'], [71, '1'], [71, '1']]),
+        [69, 4, '0'],
+        // Le thème, en notes simples.
+        [69, 1, '0'], [69, 1, '0'], [76, 1, '0'], [76, 1, '0'],
+        [78, 1, '1'], [78, 1, '1'], [76, 2, '0'],
+        [74, 1, '3'], [74, 1, '3'], [73, 1, '2'], [73, 1, '2'],
+        [71, 1, '1'], [71, 1, '1'], [69, 2, '0'],
+      ],
+      4,
+    ),
+  },
 ];
 
 function buildNewExercise(def: NewExercise): ScorePiece {
@@ -1803,6 +2037,19 @@ if (gammeTroisOctaves) {
     targetBpm: 96,
   });
 }
+
+/**
+ * Exercices ajoutés après la première version du parcours. Un élève qui a déjà dépassé leur
+ * niveau ne recule pas à cause d'eux : ils restent proposés, mais ne bloquent plus le niveau.
+ */
+export const LATER_ADDITIONS = new Set([
+  'path-2-resonance',
+  'path-3-rythmes-pointes',
+  'path-4-re-mineur',
+  'path-5-sol-mineur-2oct',
+  'path-0-variations-vide',
+  'path-1-variations-melodie',
+]);
 
 /** Tous les exercices du parcours, dans l'ordre : niveau, puis ordre dans le niveau. */
 export const TECHNICAL_EXERCISES: ScorePiece[] = [

@@ -7,7 +7,8 @@ import {
   exercisesValidatedThisWeek,
   filterHistory,
   recentDays,
-  streakDays,
+  weeklyStreak,
+  weeklyGoodTakes,
   weeklyPlayMinutes,
   type DayPoint,
   type PillarFilter,
@@ -70,7 +71,8 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
     }
     return {
       weeklyMinutes: weeklyPlayMinutes(allHistory),
-      streakDays: streakDays(allHistory),
+      goodTakes: weeklyGoodTakes(allHistory),
+      streak: weeklyStreak(allHistory),
       avgIntonation,
       intonationDelta,
       validatedThisWeek: exercisesValidatedThisWeek(completedExercises),
@@ -160,15 +162,25 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
 
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2.5">
-          <div className="text-xs text-[#57534E]">Joué au micro (7 jours)</div>
+          <div className="text-xs text-[#57534E]">Prises réussies (7 jours)</div>
           <div className="mt-0.5 font-mono text-lg font-semibold text-[#1C1917] tabular-nums">
-            {stats.weeklyMinutes} min
+            {stats.goodTakes.good}
+          </div>
+          <div className="mt-0.5 text-[11px] leading-snug text-[#57534E]">
+            {stats.goodTakes.total > 0
+              ? `sur ${stats.goodTakes.total} prise${stats.goodTakes.total > 1 ? 's' : ''} · ${stats.weeklyMinutes} min au micro`
+              : 'Aucune prise au micro cette semaine'}
           </div>
         </div>
         <div className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2.5">
-          <div className="text-xs text-[#57534E]">Jours de suite</div>
+          <div className="text-xs text-[#57534E]">Semaines régulières</div>
           <div className="mt-0.5 font-mono text-lg font-semibold text-[#1C1917] tabular-nums">
-            {stats.streakDays}
+            {stats.streak.weeks}
+          </div>
+          <div className="mt-0.5 text-[11px] leading-snug text-[#57534E]">
+            {stats.streak.daysThisWeek >= stats.streak.target
+              ? `Objectif de la semaine atteint (${stats.streak.daysThisWeek} jours)`
+              : `Cette semaine : ${stats.streak.daysThisWeek}/${stats.streak.target} jours joués`}
           </div>
         </div>
         <div className="rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-2.5">

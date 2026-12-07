@@ -157,3 +157,26 @@ describe('mergeSnapshots', () => {
     expect(snapshotsEqual(once, twice)).toBe(true);
   });
 });
+
+describe('marques de suppression anciennes', () => {
+  it('oublie une suppression de plus de 180 jours, garde les récentes', () => {
+    const local = snap({
+      repertoire: [],
+      clock: {
+        [scoreKey('vieux')]: {t: '2026-05-01T00:00:00.000Z', deleted: true},
+        [scoreKey('recent')]: {t: T1, deleted: true},
+      },
+    });
+    const merged = mergeSnapshots(local, snap({repertoire: [], clock: {}}), NOW);
+    expect(merged.clock[scoreKey('vieux')]).toBeUndefined();
+    expect(merged.clock[scoreKey('recent')]).toEqual({t: T1, deleted: true});
+  });
+
+  it('une suppression ancienne gagne encore une dernière fois avant d’être oubliée', () => {
+    const local = snap({repertoire: [], clock: {[scoreKey('p')]: {t: '2026-01-01T00:00:00.000Z', deleted: true}}});
+    const remote = snap({repertoire: [piece('p')], clock: {[scoreKey('p')]: {t: '2025-12-01T00:00:00.000Z'}}});
+    const merged = mergeSnapshots(local, remote, NOW);
+    expect(merged.repertoire.map((p) => p.id)).not.toContain('p');
+    expect(merged.clock[scoreKey('p')]).toBeUndefined();
+  });
+});

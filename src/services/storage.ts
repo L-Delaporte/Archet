@@ -6,7 +6,9 @@ import type {
   ScorePiece,
 } from '../types';
 import {kvGet, kvSet, kvSetMany} from './localDb';
+import {trashLesson, trashPiece} from './trash';
 import {deleteScorePreviewFromIdb, saveScorePreviewToIdb} from './mediaStore';
+import {reportStorageError} from './storageHealth';
 import {
   comparableSettings,
   HISTORY_LIMIT,
@@ -33,6 +35,22 @@ let clockNow: () => string = () => new Date().toISOString();
 /** Réservé aux tests : fixe l'heure utilisée pour dater les modifications. */
 export function setClockForTests(fn: (() => string) | null) {
   clockNow = fn ?? (() => new Date().toISOString());
+}
+
+/**
+ * Date d'une modification faite ici : l'heure de l'appareil, mais toujours après tout ce
+ * que l'horloge connaît déjà. Un téléphone qui retarde ne perd ainsi jamais ses nouvelles
+ * modifications face à des modifications plus anciennes reçues d'un autre appareil.
+ */
+function stampNow(): string {
+  const now = clockNow();
+  let latest = now;
+  for (const entry of Object.values(loadClock())) {
+    if (entry && typeof entry.t === 'string' && entry.t > latest) latest = entry.t;
+  }
+  if (latest === now) return now;
+  const ms = Date.parse(latest);
+  return Number.isFinite(ms) ? new Date(ms + 1).toISOString() : now;
 }
 
 function loadClock(): SyncClock {
@@ -62,7 +80,7 @@ export function saveSettings(settings: AppSettings) {
   const previous = loadSettings();
   const entries: Array<[string, unknown]> = [[KEYS.settings, settings]];
   if (comparableSettings(previous) !== comparableSettings(settings)) {
-    entries.push([KEYS.clock, {...loadClock(), [SETTINGS_CLOCK_KEY]: {t: clockNow()}}]);
+    entries.push([KEYS.clock, {...loadClock(), [SETTINGS_CLOCK_KEY]: {t: stampNow()}}]);
   }
   kvSetMany(entries);
 }
@@ -75,7 +93,11 @@ export function loadRepertoire(): ScorePiece[] {
 function toLightPieces(pieces: ScorePiece[]): ScorePiece[] {
   return pieces.map((piece) => {
     if (piece.sourcePreviewDataUrl) {
-      void saveScorePreviewToIdb(piece.id, piece.sourcePreviewDataUrl);
+      saveScorePreviewToIdb(piece.id, piece.sourcePreviewDataUrl).catch(() =>
+        reportStorageError(
+          `L’image de la partition « ${piece.title} » n’a pas pu être enregistrée sur cet appareil (espace plein ?). Les notes du morceau sont gardées.`,
+        ),
+      );
       const {sourcePreviewDataUrl: _stripped, ...rest} = piece;
       return {...rest, hasStoredPreview: true};
     }
@@ -89,7 +111,7 @@ function toLightPieces(pieces: ScorePiece[]): ScorePiece[] {
  */
 export function saveRepertoire(pieces: ScorePiece[]) {
   const light = toLightPieces(pieces);
-  const clock = stampListChanges(loadClock(), scoreKey, loadRepertoire(), light, clockNow());
+  const clock = stampListChanges(loadClock(), scoreKey, loadRepertoire(), light, stampNow());
   kvSetMany([
     [KEYS.repertoire, light],
     [KEYS.clock, clock],
@@ -107,7 +129,7 @@ export function loadLessonReports(): LessonReport[] {
 }
 
 export function saveLessonReports(reports: LessonReport[]) {
-  const clock = stampListChanges(loadClock(), lessonKey, loadLessonReports(), reports, clockNow());
+  const clock = stampListChanges(loadClock(), lessonKey, loadLessonReports(), reports, stampNow());
   kvSetMany([
     [KEYS.lessons, reports],
     [KEYS.clock, clock],
@@ -162,6 +184,20 @@ export function buildBackupPayload(): FullBackupPayload {
   return getLocalSnapshot();
 }
 
+function isRecord(x: unknown): x is Record<string, unknown> {
+  return typeof x === 'object' && x !== null;
+}
+
+/** Morceau utilisable : un fichier abîmé ne doit pas faire échouer la restauration à mi-chemin. */
+function isValidPiece(x: unknown): x is ScorePiece {
+  return isRecord(x) && typeof x.id === 'string' && typeof x.title === 'string' && Array.isArray(x.notes);
+}
+
+/** Cours ou séance utilisable (identifiant et date, nécessaires à la fusion et au tri). */
+function isValidDated<T>(x: T): x is T {
+  return isRecord(x) && typeof x.id === 'string' && typeof x.dateIso === 'string';
+}
+
 /**
  * Lit un fichier de sauvegarde (format 1 de l'ancienne version ou format 2) sans rien écrire.
  * Lève une erreur en français si le contenu n'est pas reconnu.
@@ -181,9 +217,9 @@ export function parseSnapshot(input: unknown): SyncSnapshot {
     schemaVersion: 2,
     exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : clockNow(),
     settings: normalizeSettings(parsed.settings),
-    repertoire: Array.isArray(parsed.repertoire) ? parsed.repertoire : STARTER_REPERTOIRE,
-    lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [],
-    history: Array.isArray(parsed.history) ? parsed.history.slice(0, HISTORY_LIMIT) : [],
+    repertoire: Array.isArray(parsed.repertoire) ? parsed.repertoire.filter(isValidPiece) : STARTER_REPERTOIRE,
+    lessons: Array.isArray(parsed.lessons) ? parsed.lessons.filter(isValidDated) : [],
+    history: Array.isArray(parsed.history) ? parsed.history.filter(isValidDated).slice(0, HISTORY_LIMIT) : [],
     completedExercises: Array.isArray(parsed.completedExercises)
       ? parsed.completedExercises.filter((x): x is string => typeof x === 'string')
       : [],
@@ -216,11 +252,30 @@ export function restoreFromBackupJson(jsonText: string): FullBackupPayload {
   saveLessonReports(snap.lessons);
   savePracticeHistory(snap.history);
   saveCompletedExercises(snap.completedExercises);
+  // Une restauration est un choix délibéré : tout ce qu'elle remet en place prend la date
+  // d'aujourd'hui, pour l'emporter à la prochaine synchro sur les autres appareils, même
+  // pour les éléments identiques à ceux de cet appareil (que saveRepertoire ne re-date pas).
+  const now = stampNow();
+  const clock: SyncClock = {...loadClock(), [SETTINGS_CLOCK_KEY]: {t: now}};
+  loadRepertoire().forEach((p) => (clock[scoreKey(p.id)] = {t: now}));
+  loadLessonReports().forEach((l) => (clock[lessonKey(l.id)] = {t: now}));
+  kvSet(KEYS.clock, clock);
   return getLocalSnapshot();
 }
 
 /** Applique le résultat d'une fusion sans re-dater les éléments (l'horloge fusionnée fait foi). */
 export function applySyncedSnapshot(snap: SyncSnapshot): RestoredData {
+  // Ce qui a été supprimé sur un autre appareil passe par la corbeille de celui-ci : l'audio
+  // et les images restent récupérables ici, au lieu de rester orphelins sans rien pour les retrouver.
+  const keptLessons = new Set(snap.lessons.map((l) => l.id));
+  const keptPieces = new Set(snap.repertoire.map((p) => p.id));
+  loadLessonReports()
+    .filter((l) => !keptLessons.has(l.id))
+    .forEach((l) => trashLesson(l));
+  loadRepertoire()
+    .filter((p) => !keptPieces.has(p.id))
+    .forEach((p) => trashPiece(p));
+
   const light = toLightPieces(snap.repertoire);
   kvSetMany([
     [KEYS.settings, snap.settings],

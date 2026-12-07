@@ -11,6 +11,7 @@ import {
   ViolinAudioMonitor,
   violinSynth,
 } from '../services/audioEngine';
+import {describeMicError} from '../services/micErrors';
 import type {IntonationMode} from '../types';
 import {useWakeLock} from '../hooks/useWakeLock';
 
@@ -69,6 +70,17 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
   const clampHz = (val: number) =>
     Math.max(MIN_DIAPASON_HZ, Math.min(MAX_DIAPASON_HZ, Math.round(val)));
 
+  const [hzDraft, setHzDraft] = useState<string | null>(null);
+  const commitHzDraft = () => {
+    if (hzDraft === null) return;
+    const v = Number(hzDraft);
+    if (hzDraft.trim() !== '' && !Number.isNaN(v)) {
+      const next = clampHz(v);
+      if (next !== referenceA4Hz) onChangeA4Hz(next);
+    }
+    setHzDraft(null);
+  };
+
   // Determine active target string for guided 4-string tuning
   const detectedString = (() => {
     if (lockedStringMidi !== null) {
@@ -94,9 +106,20 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
 
   const guidedTolerance = Math.min(8, Math.max(4, Math.round(centsTolerance * 0.6)));
 
+  // Le micro entend aussi les sons de l'app (bourdon, note de référence) : pendant qu'ils
+  // sonnent, une corde ne doit jamais être marquée « accordée » sans que le violon ait joué.
+  const refToneUntilRef = useRef(0);
+  const appIsSounding = () => activeDroneMidi !== null || performance.now() < refToneUntilRef.current;
+
   // Auto-mark string as tuned when held steadily within tolerance for 650ms
   useEffect(() => {
-    if (!tunerOn || tunerMode !== 'guided' || !detectedString || guidedCentsError === null) {
+    if (
+      !tunerOn ||
+      tunerMode !== 'guided' ||
+      !detectedString ||
+      guidedCentsError === null ||
+      appIsSounding()
+    ) {
       holdStartRef.current = null;
       return;
     }
@@ -133,11 +156,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
       monitorRef.current = monitor;
       setTunerOn(true);
     } catch (err) {
-      setMicError(
-        err instanceof Error
-          ? 'Accès au microphone refusé ou indisponible sur cet appareil.'
-          : 'Impossible d’ouvrir le microphone.',
-      );
+      setMicError(describeMicError(err));
     }
   };
 
@@ -150,6 +169,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
       setActiveDroneMidi(null);
     } else {
       violinSynth.playTone({freq, durationSec: 1.5, dynamic: 'mf', articulation: 'detache'});
+      refToneUntilRef.current = performance.now() + 1900;
     }
   };
 
@@ -282,16 +302,21 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
             >
               <Minus className="h-4 w-4" />
             </button>
-            <div className="flex items-center rounded-lg border border-[#E4DBCD] bg-white px-2.5 py-1.5">
+            <div className="flex items-center rounded-lg border border-[#E4DBCD] bg-white px-2.5 py-1.5 focus-within:ring-2 focus-within:ring-[#9A3412]">
               <input
                 type="number"
+                inputMode="numeric"
                 min={MIN_DIAPASON_HZ}
                 max={MAX_DIAPASON_HZ}
                 step={1}
-                value={referenceA4Hz}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (!Number.isNaN(v)) onChangeA4Hz(clampHz(v));
+                value={hzDraft ?? String(referenceA4Hz)}
+                // La saisie reste libre pendant la frappe (taper « 442 » passe par « 4 » et « 44 ») ;
+                // la valeur n'est bornée et enregistrée qu'à la validation.
+                onChange={(e) => setHzDraft(e.target.value)}
+                onBlur={commitHzDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitHzDraft();
+                  if (e.key === 'Escape') setHzDraft(null);
                 }}
                 aria-label="Fréquence du La de référence en Hertz"
                 className="w-14 bg-transparent text-center font-mono text-base font-semibold text-[#1C1917] tabular-nums focus:outline-none"
@@ -410,6 +435,11 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
           </button>
         </div>
 
+        {tunerOn && activeDroneMidi !== null && (
+          <p className="mt-3 rounded-xl bg-[#FEF3C7] px-3 py-2 text-sm text-[#78350F]" role="status">
+            Le bourdon sonne : l’accordeur l’entend aussi. Coupez-le pour accorder une corde.
+          </p>
+        )}
         {micError && (
           <p className="mt-3 rounded-lg border border-[#B91C1C]/30 bg-[#B91C1C]/5 px-3 py-2 text-xs text-[#B91C1C]">
             {micError}

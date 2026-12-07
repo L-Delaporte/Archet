@@ -187,6 +187,7 @@ export const QrScanner: React.FC<QrScannerProps> = ({title, hint, onResult, onCa
           value={manualText}
           onChange={(e) => setManualText(e.target.value)}
           rows={3}
+          aria-label="Code de jumelage à coller"
           className="mt-2 w-full rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] p-2 font-mono text-xs text-[#1C1917] focus:border-[#9A3412] focus:outline-none"
         />
         <button

@@ -68,24 +68,31 @@ import {
 } from './services/trash';
 import {
   getLessonComposer,
-  stopLessonRecording,
+  discardLessonRecording,
   subscribeLessonComposer,
 } from './services/lessonRecorder';
 import {DiapasonControl} from './components/DiapasonControl';
 import {LevelPicker, settingsForProfile} from './components/LevelPicker';
 import {Modal} from './components/Modal';
 import {WorkPointsHistory} from './components/WorkPointsHistory';
-import {LessonsView} from './components/LessonsView';
 import {OfflineIndicator, PWAInstallButton} from './components/PWAInstall';
 import {PracticeStudio} from './components/PracticeStudio';
 import {ProgressAnalytics} from './components/ProgressAnalytics';
-import {SettingsView} from './components/SettingsView';
 import {TechniqueView} from './components/TechniqueView';
 import {lazyWithReload} from './services/lazyWithReload';
+import {clearStorageError, useStorageError} from './services/storageHealth';
+import {useOtherTabsOpen} from './services/tabPresence';
+import {loopStartIn} from './services/loopRange';
 
 // Écrans rarement ouverts : chargés seulement quand on en a besoin.
 const RepertoireView = lazyWithReload(() =>
   import('./components/RepertoireView').then((m) => ({default: m.RepertoireView})),
+);
+const LessonsView = lazyWithReload(() =>
+  import('./components/LessonsView').then((m) => ({default: m.LessonsView})),
+);
+const SettingsView = lazyWithReload(() =>
+  import('./components/SettingsView').then((m) => ({default: m.SettingsView})),
 );
 const TabletPupitreView = lazyWithReload(() =>
   import('./components/TabletPupitreView').then((m) => ({default: m.TabletPupitreView})),
@@ -124,6 +131,9 @@ function LoadingScreen() {
 }
 
 export default function App() {
+  const storageError = useStorageError();
+  const otherTabsOpen = useOtherTabsOpen();
+  const [tabsWarningDismissed, setTabsWarningDismissed] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>('pupitre');
   const [activePiece, setActivePiece] = useState<ScorePiece | null>(null);
   const [activeLoopMeasure, setActiveLoopMeasure] = useState<number | null>(null);
@@ -201,8 +211,8 @@ export default function App() {
     setDriveStatus('syncing');
     setDriveError(null);
     try {
-      const result = await syncWithDrive();
-      if (result.changedLocally) applyRestoredData(result.data);
+      // L'interface est mise à jour dès que la fusion est enregistrée ici, avant l'envoi.
+      await syncWithDrive(applyRestoredData);
       setDriveMeta(loadDriveMeta());
       setDriveStatus('synced');
     } catch (err) {
@@ -298,11 +308,11 @@ export default function App() {
     scheduleDriveSync();
   };
 
-  /** Affiche le bandeau « Annuler » pendant 7 s. */
+  /** Affiche le bandeau « Annuler » pendant 12 s (7 s laissaient trop peu de temps pour réagir). */
   const showUndo = (message: string, onUndo: () => void) => {
     if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
     setUndoToast({message, onUndo});
-    undoTimerRef.current = window.setTimeout(() => setUndoToast(null), 7000);
+    undoTimerRef.current = window.setTimeout(() => setUndoToast(null), 12_000);
   };
 
   const handleDeletePiece = (id: string) => {
@@ -441,7 +451,8 @@ export default function App() {
 
   /** Efface toutes les données de cet appareil puis repart d'une app neuve. */
   const handleEraseDevice = async () => {
-    if (lessonComposer.isRecording) stopLessonRecording();
+    // Attendre que l'enregistreur ait fini d'écrire : sinon le brouillon du cours réapparaît.
+    await discardLessonRecording();
     if (driveMetaRef.current.connected) disconnectDrive();
     await Promise.all([eraseAllLocalData(), clearAllMediaFromIdb()]);
     window.location.reload();
@@ -480,7 +491,7 @@ export default function App() {
     if (wp.targetPieceId) {
       const repPiece = fullRepertoire.find((p) => p.id === wp.targetPieceId);
       if (repPiece) {
-        return {piece: repPiece, loopMeasure: wp.targetMeasure ?? null};
+        return {piece: repPiece, loopMeasure: loopStartIn(repPiece.notes, wp.targetMeasure)};
       }
     }
     const pillarExercises = TECHNICAL_EXERCISES.filter(
@@ -499,7 +510,7 @@ export default function App() {
         ? directRecommended
         : nextUncompletedInPillar ?? directRecommended ?? pillarExercises[0]) ??
       fullRepertoire[0];
-    return {piece: chosen, loopMeasure: wp.targetMeasure ?? null};
+    return {piece: chosen, loopMeasure: chosen ? loopStartIn(chosen.notes, wp.targetMeasure) : null};
   };
 
   const nextRecommendedTarget = useMemo((): {piece: ScorePiece; loopMeasure: number | null} => {
@@ -528,8 +539,10 @@ export default function App() {
   useEffect(() => {
     window.history.replaceState({larchet: true, tab: 'pupitre', studio: false}, '');
     const onPop = (e: PopStateEvent) => {
-      const st = e.state as {larchet?: boolean; tab?: AppTab; studio?: boolean} | null;
+      const st = e.state as {larchet?: boolean; tab?: AppTab; studio?: boolean; tablette?: boolean} | null;
       setHomeDialog(null);
+      // Retour depuis le mode tablette : on quitte ce mode au lieu de quitter l'app.
+      if (!st?.tablette) setTabletPupitreOpen(false);
       if (!st?.larchet) {
         setActivePiece(null);
         setActiveTab('pupitre');
@@ -547,6 +560,14 @@ export default function App() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  // Le mode tablette est une étape de l'historique : le bouton Retour d'Android le referme.
+  useEffect(() => {
+    const st = window.history.state as {tablette?: boolean} | null;
+    if (tabletPupitreOpen && !st?.tablette) {
+      window.history.pushState({...(st ?? {}), larchet: true, tablette: true}, '');
+    }
+  }, [tabletPupitreOpen]);
 
   const leaveStudio = () => {
     const st = window.history.state as {studio?: boolean} | null;
@@ -604,8 +625,10 @@ export default function App() {
         <TabletPupitreView
           initialOffer={tabletPupitreCode}
           onExit={() => {
-            setTabletPupitreOpen(false);
             setTabletPupitreCode('');
+            const st = window.history.state as {tablette?: boolean} | null;
+            if (st?.tablette) window.history.back();
+            else setTabletPupitreOpen(false);
           }}
         />
       </Suspense>
@@ -634,6 +657,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => navigateTab(item.id)}
                   className={`border-b-2 py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                     active
@@ -681,6 +705,40 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 sm:pt-8">
+        {storageError && (
+          <div
+            role="alert"
+            className="mb-4 flex items-start gap-3 rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] px-4 py-3 text-sm text-[#7F1D1D]"
+          >
+            <span className="min-w-0 flex-1">{storageError}</span>
+            <button
+              type="button"
+              onClick={clearStorageError}
+              className="min-h-[44px] shrink-0 rounded-lg px-3 font-medium underline"
+            >
+              Compris
+            </button>
+          </div>
+        )}
+        <OfflineIndicator />
+        {otherTabsOpen > 0 && !tabsWarningDismissed && (
+          <div
+            role="alert"
+            className="mb-4 flex items-start gap-3 rounded-xl border border-[#B45309]/30 bg-[#FFFBEB] px-4 py-3 text-sm text-[#78350F]"
+          >
+            <span className="min-w-0 flex-1">
+              L’Archet est aussi ouvert dans un autre onglet ou dans l’app installée. Gardez-en un seul
+              ouvert : sinon, ce que vous faites dans l’un peut effacer ce que vous faites dans l’autre.
+            </span>
+            <button
+              type="button"
+              onClick={() => setTabsWarningDismissed(true)}
+              className="min-h-[44px] shrink-0 rounded-lg px-3 font-medium underline"
+            >
+              Compris
+            </button>
+          </div>
+        )}
         {activePiece ? (
           <PracticeStudio
             piece={activePiece}
@@ -711,6 +769,8 @@ export default function App() {
             onSelfValidate={markExercisePassed}
             focusExerciseId={focusExerciseId}
             onFocusHandled={() => setFocusExerciseId(null)}
+            referenceA4Hz={settings.referenceA4Hz}
+            calibratedMfDb={settings.calibratedMfDb}
           />
         ) : activeTab === 'repertoire' ? (
           <Suspense fallback={<p className="text-sm text-[#57534E]">Chargement du répertoire…</p>}>
@@ -725,6 +785,7 @@ export default function App() {
           />
           </Suspense>
         ) : activeTab === 'cours' ? (
+          <Suspense fallback={<p className="text-sm text-[#57534E]">Chargement des cours…</p>}>
           <LessonsView
             lessons={lessons}
             repertoire={fullRepertoire}
@@ -736,7 +797,9 @@ export default function App() {
             onStartPiece={(p, loopMeasure) => openStudio(p, loopMeasure ?? null)}
             onOpenSettings={() => navigateTab('reglages')}
           />
+          </Suspense>
         ) : activeTab === 'reglages' ? (
+          <Suspense fallback={<p className="text-sm text-[#57534E]">Chargement des réglages…</p>}>
           <SettingsView
             settings={settings}
             drive={{
@@ -758,6 +821,7 @@ export default function App() {
             onEraseDevice={handleEraseDevice}
             onDeleteDriveCopy={handleDeleteDriveCopy}
           />
+          </Suspense>
         ) : (
           /* PUPITRE DU JOUR (Home Dashboard) */
           <div className="space-y-8">
@@ -1137,7 +1201,8 @@ export default function App() {
         aria-label="Navigation mobile"
         className="fixed right-0 bottom-0 left-0 z-40 border-t border-[#E4DBCD] bg-[#FFFDF9]/95 backdrop-blur-md md:hidden pb-safe"
       >
-        <div className="grid h-16 grid-cols-5 items-center">
+        {/* Écran bas (téléphone en paysage) : barre plus fine, icônes seules. */}
+        <div className="grid h-16 grid-cols-5 items-center [@media(max-height:500px)]:h-12">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = !activePiece && activeTab === item.id;
@@ -1145,20 +1210,21 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => navigateTab(item.id)}
-                className={`flex min-h-[48px] flex-col items-center justify-center transition-colors ${
+                className={`flex min-h-[48px] flex-col items-center justify-center transition-colors [@media(max-height:500px)]:min-h-[44px] ${
                   active ? 'text-[#9A3412]' : 'text-[#57534E]'
                 }`}
               >
                 <Icon className="h-5 w-5" />
-                <span className="mt-1 text-xs font-medium tracking-tight">{item.label}</span>
+                <span className="mt-1 text-xs font-medium tracking-tight [@media(max-height:500px)]:sr-only">
+                  {item.label}
+                </span>
               </button>
             );
           })}
         </div>
       </nav>
-
-      <OfflineIndicator />
 
       {homeDialog === 'points' && (
         <Modal title="Mes points à retravailler" onClose={() => setHomeDialog(null)} wide>

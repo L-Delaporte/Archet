@@ -4,6 +4,8 @@
  * répond « Failed to fetch dynamically imported module ». Recharger la page charge la
  * nouvelle version, qui a ses propres fichiers.
  */
+import {flushLocalDb} from './localDb';
+
 const RELOAD_KEY = 'larchet_v1_stale_reload_at';
 
 export function isStaleChunkError(err: unknown): boolean {
@@ -25,6 +27,7 @@ export function reloadForNewVersion(): boolean {
   } catch {
     // sessionStorage indisponible (navigation privée stricte) : on recharge quand même.
   }
-  window.location.reload();
+  // Les dernières écritures sont mises sur disque avant le rechargement.
+  void flushLocalDb().finally(() => window.location.reload());
   return true;
 }

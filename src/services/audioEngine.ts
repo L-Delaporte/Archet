@@ -35,69 +35,79 @@ const SOLFEGE_FLAT = [
   'Si',
 ];
 
-// Circle of fifths major tonic pitch classes by sharps/flats (-4..+4)
+// Tonique majeure (classe de hauteur) selon l'armure, de 7 bémols à 7 dièses.
 const KEY_TONIC_PC: Record<number, number> = {
-  [-4]: 8, // Ab
-  [-3]: 3, // Eb
-  [-2]: 10, // Bb
-  [-1]: 5, // F
-  [0]: 0, // C
-  [1]: 7, // G
-  [2]: 2, // D
-  [3]: 9, // A
-  [4]: 4, // E
+  [-7]: 11, // Dob
+  [-6]: 6, // Solb
+  [-5]: 1, // Réb
+  [-4]: 8, // Lab
+  [-3]: 3, // Mib
+  [-2]: 10, // Sib
+  [-1]: 5, // Fa
+  [0]: 0, // Do
+  [1]: 7, // Sol
+  [2]: 2, // Ré
+  [3]: 9, // La
+  [4]: 4, // Mi
+  [5]: 11, // Si
+  [6]: 6, // Fa#
+  [7]: 1, // Do#
 };
 
 /**
- * Returns cents offset for expressive/Pythagorean violin intonation relative to 12-TET.
- * - Anchors open strings in pure fifths (3:2 = 701.955 cents) from La 4 (MIDI 69).
- * - Raises leading tones (+8c) and brightens melodic major thirds (+4c) relative to key tonic.
+ * Notes qui sonnent avec une corde à vide (Sol, Ré, La, Mi) : le violoniste les accorde sur
+ * elle, à l'octave ou à l'unisson, dans toutes les octaves et toutes les tonalités. Les cordes
+ * sont en quintes justes depuis le La (3:2 = 701,955 cents).
  */
-export function getExpressiveCentsOffset(
-  midi: number,
-  sharpsOrFlats = 0,
-): number {
-  const rounded = Math.round(midi);
-  // Open strings tuned in pure fifths from A4 (69)
-  if (rounded === 76) return 2.0; // Mi 5 (+1.955c)
-  if (rounded === 69) return 0; // La 4
-  if (rounded === 62) return -2.0; // Ré 4 (-1.955c)
-  if (rounded === 55) return -3.9; // Sol 3 (-3.91c)
+const OPEN_STRING_PC_CENTS: Record<number, number> = {
+  7: -3.9, // Sol
+  2: -2.0, // Ré
+  9: 0, // La
+  4: 2.0, // Mi
+};
 
-  const clampedKey = Math.max(-4, Math.min(4, Math.round(sharpsOrFlats)));
-  const tonicPc = KEY_TONIC_PC[clampedKey] ?? 0;
+/** Écarts expressifs selon l'intervalle depuis la tonique (identiques en majeur et en mineur). */
+const INTERVAL_CENTS: Record<number, number> = {
+  0: 0, // Tonique
+  1: -6, // Seconde mineure (attirée vers la tonique)
+  2: 2, // Seconde majeure (9:8 = +3,9 c, adouci)
+  3: -5, // Tierce mineure (pythagoricienne -5,9 c)
+  4: 4, // Tierce majeure mélodique (plus brillante au violon)
+  5: -2, // Quarte (498,0 c)
+  6: 6, // Quarte augmentée
+  7: 2, // Quinte (701,955 c)
+  8: -5, // Sixte mineure
+  9: 3, // Sixte majeure (6e degré élevé du mineur mélodique)
+  10: -4, // Septième mineure
+  11: 8, // Sensible (jouée haute)
+};
+
+/** Une tonalité est mineure si son nom le dit (« La mineur »). */
+export function isMinorKey(keySignature?: string): boolean {
+  return /mineur|minor/i.test(keySignature ?? '');
+}
+
+/**
+ * Écart (en cents) de l'intonation expressive de violoniste par rapport au tempérament égal.
+ * - Sol, Ré, La, Mi suivent les cordes à vide en quintes justes, à toutes les octaves
+ *   (sauf quand l'une d'elles est la sensible de la tonalité).
+ * - Les autres notes dépendent de leur place dans la gamme : sensible haute (+8 c), tierce
+ *   majeure brillante, tierce et sixte mineures basses.
+ * - En mineur, la tonique est le relatif mineur de l'armure (La mineur pour 0 altération) :
+ *   le Sol# de La mineur est bien une sensible, haute.
+ */
+export function getExpressiveCentsOffset(midi: number, sharpsOrFlats = 0, minor = false): number {
+  const rounded = Math.round(midi);
   const pc = ((rounded % 12) + 12) % 12;
+  const clampedKey = Math.max(-7, Math.min(7, Math.round(sharpsOrFlats)));
+  const majorTonic = KEY_TONIC_PC[clampedKey] ?? 0;
+  const tonicPc = minor ? (majorTonic + 9) % 12 : majorTonic;
   const interval = (pc - tonicPc + 12) % 12;
 
-  // Expressive melodic/Pythagorean adjustments in cents
-  switch (interval) {
-    case 0:
-      return 0; // Tonic
-    case 1:
-      return -6; // Minor 2nd (pulls down toward tonic)
-    case 2:
-      return 2; // Major 2nd (pure 9:8 = +3.9c, softened to +2c)
-    case 3:
-      return -5; // Minor 3rd (Pythagorean -5.9c)
-    case 4:
-      return 4; // Melodic major 3rd (brighter on violin)
-    case 5:
-      return -2; // Perfect 4th (498.0c)
-    case 6:
-      return 6; // Raised 4th / augmented 4th
-    case 7:
-      return 2; // Perfect 5th (701.955c)
-    case 8:
-      return -5; // Minor 6th
-    case 9:
-      return 3; // Major 6th
-    case 10:
-      return -4; // Minor 7th
-    case 11:
-      return 8; // Leading tone (sensible haute)
-    default:
-      return 0;
-  }
+  // La sensible reste haute, même quand c'est une note de corde à vide (Mi en Fa majeur).
+  if (interval === 11) return INTERVAL_CENTS[11];
+  if (pc in OPEN_STRING_PC_CENTS) return OPEN_STRING_PC_CENTS[pc];
+  return INTERVAL_CENTS[interval] ?? 0;
 }
 
 export function midiToFreq(
@@ -105,9 +115,10 @@ export function midiToFreq(
   referenceA4Hz: number,
   intonationMode: IntonationMode = 'equal',
   sharpsOrFlats = 0,
+  minor = false,
 ): number {
   const expressiveCents =
-    intonationMode === 'expressive' ? getExpressiveCentsOffset(midi, sharpsOrFlats) : 0;
+    intonationMode === 'expressive' ? getExpressiveCentsOffset(midi, sharpsOrFlats, minor) : 0;
   return referenceA4Hz * Math.pow(2, (midi - 69 + expressiveCents / 100) / 12);
 }
 
@@ -121,12 +132,15 @@ export function computeTargetCentsError(params: {
   referenceA4Hz: number;
   intonationMode?: IntonationMode;
   sharpsOrFlats?: number;
+  /** Tonalité mineure (voir isMinorKey). */
+  minor?: boolean;
 }): number {
   const targetFreq = midiToFreq(
     params.expectedMidi,
     params.referenceA4Hz,
     params.intonationMode ?? 'equal',
     params.sharpsOrFlats ?? 0,
+    params.minor ?? false,
   );
   return 1200 * Math.log2(params.measuredFreq / targetFreq);
 }
@@ -189,9 +203,14 @@ export function computeRmsDb(buffer: Float32Array): number {
 }
 
 /**
- * YIN fundamental frequency estimator tuned for extended violin range (175 Hz .. 3520 Hz / A7).
+ * YIN fundamental frequency estimator tuned for extended violin range (155 Hz .. 3520 Hz / A7).
+ * Le plancher laisse de la marge sous le Sol grave (174,6 Hz à La = 392 Hz, diapason baroque)
+ * pour qu'une corde de Sol un peu basse soit encore entendue.
  * Runs 100% locally in-browser on Float32Array microphone frames.
  */
+/** Fréquence la plus grave reconnue (Hz). */
+export const MIN_PITCH_HZ = 155;
+
 export function detectPitchYin(
   buffer: Float32Array,
   sampleRate: number,
@@ -199,7 +218,7 @@ export function detectPitchYin(
 ): {frequency: number | null; clarity: number} {
   const halfLen = Math.floor(buffer.length / 2);
   const minTau = Math.max(2, Math.floor(sampleRate / 3520));
-  const maxTau = Math.min(halfLen - 1, Math.floor(sampleRate / 175));
+  const maxTau = Math.min(halfLen - 1, Math.floor(sampleRate / MIN_PITCH_HZ));
 
   if (maxTau <= minTau) {
     return {frequency: null, clarity: 0};
@@ -209,7 +228,9 @@ export function detectPitchYin(
   let energy = 0;
   for (let i = 0; i < buffer.length; i++) energy += buffer[i] * buffer[i];
   const rms = Math.sqrt(energy / buffer.length);
-  if (rms < 0.0075) {
+  // Assez bas pour un pianissimo joué à un mètre du téléphone ; le bruit de fond, lui, est
+  // écarté par le critère de périodicité de YIN (clarté).
+  if (rms < 0.0045) {
     return {frequency: null, clarity: 0};
   }
 
@@ -270,7 +291,7 @@ export function detectPitchYin(
 
   const frequency = sampleRate / betterTau;
   const clarity = Math.max(0, Math.min(1, 1 - cmndf[tauEstimate]));
-  if (frequency < 175 || frequency > 3520) {
+  if (frequency < MIN_PITCH_HZ || frequency > 3520) {
     return {frequency: null, clarity: 0};
   }
   return {frequency, clarity};
@@ -365,6 +386,8 @@ export interface LiveAudioFrame {
   dspEngine: 'worklet' | 'analyser';
 }
 
+export type AudioInterruption = 'audio' | 'micro';
+
 /**
  * Real-time local microphone analyzer for tuner, drone calibration, and phrase practice.
  * Uses AudioWorklet (jitter-free fixed hop) with automatic AnalyserNode fallback,
@@ -387,15 +410,30 @@ export class ViolinAudioMonitor {
   private calibratedMfDb: number;
   private dspEngine: 'worklet' | 'analyser' = 'analyser';
   private onFrame: (frame: LiveAudioFrame) => void;
+  private onInterrupted?: (reason: AudioInterruption) => void;
+  private interrupted = false;
+  private onVisibility: (() => void) | null = null;
 
   constructor(options: {
     referenceA4Hz: number;
     calibratedMfDb: number;
     onFrame: (frame: LiveAudioFrame) => void;
+    /**
+     * Le son s'est coupé en cours de route : appel téléphonique, écran verrouillé,
+     * autre app qui prend le micro (fréquent sur iPhone). Appelé une seule fois.
+     */
+    onInterrupted?: (reason: AudioInterruption) => void;
   }) {
     this.referenceA4Hz = options.referenceA4Hz;
     this.calibratedMfDb = options.calibratedMfDb;
     this.onFrame = options.onFrame;
+    this.onInterrupted = options.onInterrupted;
+  }
+
+  private reportInterruption(reason: AudioInterruption) {
+    if (this.interrupted || !this.stream) return;
+    this.interrupted = true;
+    this.onInterrupted?.(reason);
   }
 
   getStream(): MediaStream | null {
@@ -424,6 +462,31 @@ export class ViolinAudioMonitor {
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
     }
+    const ctx = this.ctx;
+    // iOS passe le contexte en « interrupted » (appel, Siri, autre app audio), d'autres
+    // navigateurs en « suspended » quand la page passe en arrière-plan.
+    ctx.onstatechange = () => {
+      const state = ctx.state as string;
+      if (state === 'interrupted' || state === 'suspended') this.reportInterruption('audio');
+    };
+    // De retour sur la page : relancer le son pour que l'accordeur reparte de lui-même.
+    this.onVisibility = () => {
+      if (document.visibilityState === 'visible' && this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+        this.ctx.resume().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', this.onVisibility);
+    stream.getAudioTracks().forEach((track) => {
+      track.addEventListener('ended', () => this.reportInterruption('micro'));
+      // Coupé par le système (appel) : la prise en cours n'est plus fiable. Un changement de
+      // sortie audio (écouteurs branchés) coupe parfois le micro un instant : on attend une
+      // seconde avant de conclure.
+      track.addEventListener('mute', () => {
+        window.setTimeout(() => {
+          if (track.muted && track.readyState === 'live') this.reportInterruption('micro');
+        }, 1000);
+      });
+    });
 
     const source = this.ctx.createMediaStreamSource(stream);
     this.analyser = this.ctx.createAnalyser();
@@ -584,6 +647,11 @@ export class ViolinAudioMonitor {
   };
 
   stop() {
+    if (this.onVisibility) {
+      document.removeEventListener('visibilitychange', this.onVisibility);
+      this.onVisibility = null;
+    }
+    if (this.ctx) this.ctx.onstatechange = null;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;

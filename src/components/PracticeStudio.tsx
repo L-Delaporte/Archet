@@ -6,6 +6,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Ear,
   Eye,
@@ -28,7 +29,17 @@ import {GlossaryText} from './GlossaryText';
 import {useWakeLock} from '../hooks/useWakeLock';
 import {setAppBusy} from '../services/appUpdate';
 import {
+  bridgeRange,
+  measureList,
+  normalizeLoopRange,
+  notesInRange,
+  rangeLabel,
+  rangeObjectLabel,
+  type LoopRange,
+} from '../services/loopRange';
+import {
   computeTargetCentsError,
+  isMinorKey,
   type LiveAudioFrame,
   midiToFreq,
   midiToFrenchLabel,
@@ -37,8 +48,19 @@ import {
   violinSynth,
 } from '../services/audioEngine';
 import {evaluatePhraseLocallyOffline, checkPhraseAgainstProfile} from '../services/offlineEvaluator';
+import {buildPhraseTelemetry, computeNoteMetrics, FORTE_MIN_DB, measuredBpm, PIANO_MAX_DB} from '../services/phraseMetrics';
+import {choosePhrasePriorities} from '../services/phrasePriorities';
+import {
+  breakStore,
+  practiceMinutes,
+  recordPractice,
+  shouldSuggestBreak,
+  snoozeBreak,
+  takeBreak,
+} from '../services/practiceBreak';
+import {describeMicError} from '../services/micErrors';
 import {getActiveGeminiApiKey} from '../services/geminiKey';
-import {describeAiFailure, loadGemini} from '../services/geminiLazy';
+import {describeAiFailure, loadGemini, withTimeout} from '../services/geminiLazy';
 import {
   type PupitreLiveState,
   type PupitreRemoteCommand,
@@ -61,6 +83,22 @@ import type {
   WeakNoteEntry,
 } from '../types';
 import {EngravedScore} from './EngravedScore';
+import {quarterBeatsPerMeasure} from '../services/notation';
+
+/** Écart de justesse en direct, en mots simples. */
+function describeLiveCents(cents: number, tolerance: number): string {
+  const abs = Math.abs(cents);
+  if (abs <= tolerance * 0.6) return 'Juste';
+  const dir = cents > 0 ? 'haut' : 'bas';
+  return abs > tolerance * 1.7 ? `Trop ${dir}` : `Un peu ${dir}`;
+}
+
+/** Volume en direct comparé au niveau sonore réglé (mf), mêmes seuils que le bilan. */
+function describeLiveVolume(relativeDb: number): string {
+  if (relativeDb <= PIANO_MAX_DB) return 'Doux (p)';
+  if (relativeDb >= FORTE_MIN_DB) return 'Fort (f)';
+  return 'Moyen (mf)';
+}
 
 interface PracticeStudioProps {
   piece: ScorePiece;
@@ -88,6 +126,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 }) => {
   const profile = PEDAGOGICAL_PROFILES[settings.profile];
   const intonationMode = settings.intonationMode ?? 'equal';
+  const pieceIsMinor = isMinorKey(piece.keySignature);
 
   const [bpm, setBpm] = useState(piece.targetBpm);
   const [playMode, setPlayMode] = useState<PracticePlayMode>(
@@ -98,10 +137,18 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const [activeNoteIndex, setActiveNoteIndex] = useState(-1);
   const [isPlayingRef, setIsPlayingRef] = useState(false);
   const [droneActive, setDroneActive] = useState(profile.autoDrone);
-  const [loopMeasure, setLoopMeasure] = useState<number | null>(initialLoopMeasure);
+  // Fragment travaillé (une mesure, ou la mesure et ses voisines) ; null = toute la phrase.
+  const [loopRange, setLoopRange] = useState<LoopRange | null>(() =>
+    normalizeLoopRange(measureList(piece.notes), initialLoopMeasure),
+  );
+  const loopMeasure = loopRange?.start ?? null;
+  const loopEndMeasure = loopRange?.end ?? null;
   const [consecutiveLoopPasses, setConsecutiveLoopPasses] = useState(0);
   const [loopReadyToChain, setLoopReadyToChain] = useState(false);
   const [liveFrame, setLiveFrame] = useState<LiveAudioFrame | null>(null);
+  /** Dernière trame reçue, même quand l'affichage n'est pas rafraîchi (limité à ~15 Hz). */
+  const liveFrameRef = useRef<LiveAudioFrame | null>(null);
+  const lastLiveFrameRenderRef = useRef(0);
   const [waitHintText, setWaitHintText] = useState<string | null>(null);
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [calibrationMsg, setCalibrationMsg] = useState<string | null>(null);
@@ -110,6 +157,47 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const [lastMetrics, setLastMetrics] = useState<NotePerformanceMetric[]>([]);
   const [evaluation, setEvaluation] = useState<TeacherEvaluation | null>(null);
   const profileCheck = evaluation ? checkPhraseAgainstProfile(evaluation, profile) : null;
+  /** Mesures de la dernière prise, pour choisir les priorités du bilan. */
+  const [lastTelemetry, setLastTelemetry] = useState<PhraseTelemetry | null>(null);
+  /** Réponse de l'élève avant le bilan : mesure jugée la moins juste, « aucune », ou passé. */
+  const [selfAnswer, setSelfAnswer] = useState<number | 'aucune' | 'passe' | null>(null);
+  /** Minutes de pratique quand une pause est conseillée (affichée dans le bilan, jamais pendant une prise). */
+  const [breakMinutes, setBreakMinutes] = useState<number | null>(null);
+  const focus = useMemo(
+    () =>
+      evaluation && lastTelemetry
+        ? choosePhrasePriorities(lastTelemetry, profile.centsTolerance, evaluation)
+        : null,
+    [evaluation, lastTelemetry, profile.centsTolerance],
+  );
+  const takeMeasures = useMemo(
+    () => Array.from(new Set((lastTelemetry?.noteMetrics ?? []).map((n) => n.measure))).sort((a, b) => a - b),
+    [lastTelemetry],
+  );
+  const askSelfAssessment =
+    settings.askSelfAssessment !== false &&
+    selfAnswer === null &&
+    lastTelemetry !== null &&
+    !lastTelemetry.isLoopAttempt &&
+    takeMeasures.length >= 2 &&
+    takeMeasures.length <= 12;
+  /** Ce que l'élève a entendu, comparé à ce que le micro a relevé. */
+  const selfComparison = useMemo(() => {
+    if (!evaluation || !focus || selfAnswer === null || selfAnswer === 'passe') return null;
+    const flagged =
+      focus.priorities.find((p) => p.measure !== undefined)?.measure ??
+      (evaluation.shouldLoopMeasure.decision ? evaluation.weakestMeasure : null);
+    if (selfAnswer === 'aucune') {
+      return flagged === null
+        ? 'Bien entendu : le micro n’a rien relevé de faux non plus.'
+        : `Vous n’avez rien remarqué, mais le micro a relevé un écart en mesure ${flagged} : réécoutez votre prise à cet endroit.`;
+    }
+    if (flagged === selfAnswer) return `Bien entendu : le micro a lui aussi repéré la mesure ${selfAnswer}.`;
+    if (flagged === null) {
+      return `Vous pensiez à la mesure ${selfAnswer} ; pour le micro, elle est correcte. Réécoutez votre prise pour comparer.`;
+    }
+    return `Vous pensiez à la mesure ${selfAnswer} ; le micro a surtout entendu un écart en mesure ${flagged}. Réécoutez votre prise à cet endroit.`;
+  }, [evaluation, focus, selfAnswer]);
   // Résultat de la dernière prise au regard de l'exercice (tempo, prise entière, critères propres)
   const simulatedTakeRef = useRef(false);
   const [exerciseResult, setExerciseResult] = useState<{validates: boolean; missing: string[]} | null>(
@@ -118,6 +206,12 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
   // Student's own recorded phrase take for side-by-side ear comparison
   const [takeAudioUrl, setTakeAudioUrl] = useState<string | null>(null);
+  // L'enregistrement de la prise est libéré en quittant le studio.
+  const takeAudioUrlRef = useRef<string | null>(null);
+  takeAudioUrlRef.current = takeAudioUrl;
+  useEffect(() => () => {
+    if (takeAudioUrlRef.current) URL.revokeObjectURL(takeAudioUrlRef.current);
+  }, []);
   const [isPlayingTake, setIsPlayingTake] = useState(false);
   const takeAudioElRef = useRef<HTMLAudioElement | null>(null);
 
@@ -133,6 +227,15 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const tabletConnected = pupitreStatus === 'connected' || pupitreStatus === 'reconnecting';
 
   const monitorRef = useRef<ViolinAudioMonitor | null>(null);
+  /**
+   * Numéro de la prise en cours. Il change à chaque arrêt, changement d'exercice ou sortie
+   * du studio : une prise dont le micro s'ouvre après coup (autorisation lente) est abandonnée.
+   */
+  const takeTokenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const [isStartingTake, setIsStartingTake] = useState(false);
+  // Garde synchrone : deux touchers dans la même image lisent encore l'ancien état React.
+  const startingTakeRef = useRef(false);
   const takeRecorderRef = useRef<PhraseTakeRecorder | null>(null);
   const timersRef = useRef<number[]>([]);
   const capturedSamplesRef = useRef<Map<string, LiveAudioFrame[]>>(new Map());
@@ -149,6 +252,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     inTuneSinceMs: number | null;
     nextNoteMatchFrames: number;
     beatMs: number;
+    /** Note répétée (même hauteur que la précédente) : on attend un nouveau coup d'archet. */
+    needsReattack?: boolean;
   } | null>(null);
 
   const pupitreClientRef = useRef<PupitreSyncClient | null>(null);
@@ -156,10 +261,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const remoteHandlerRef = useRef<(cmd: PupitreRemoteCommand, value: unknown) => void>(() => {});
 
   const activeNotes = useMemo(() => {
-    if (loopMeasure === null) return piece.notes;
-    const subset = piece.notes.filter((n) => n.measure === loopMeasure);
-    return subset.length > 0 ? subset : piece.notes;
-  }, [piece.notes, loopMeasure]);
+    return notesInRange(piece.notes, loopRange);
+  }, [piece.notes, loopRange]);
 
   const measureNumbers = useMemo(
     () => Array.from(new Set(piece.notes.map((n) => n.measure))).sort((a, b) => a - b),
@@ -181,12 +284,27 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   }, [piece.id, piece.source]);
 
   useEffect(() => {
+    // Changer d'exercice arrête la prise en cours : micro, minuteurs, curseur.
+    takeTokenRef.current++;
+    clearAllTimers();
+    waitStateRef.current = null;
+    void takeRecorderRef.current?.stop();
+    takeRecorderRef.current = null;
+    monitorRef.current?.stop();
+    monitorRef.current = null;
+    currentNoteIdRef.current = null;
+    setActiveNoteIndex(-1);
+    liveFrameRef.current = null;
+    setLiveFrame(null);
+    startingTakeRef.current = false;
+    setIsStartingTake(false);
+    const initialRange = normalizeLoopRange(measureList(piece.notes), initialLoopMeasure);
     setBpm(
-      initialLoopMeasure !== null
+      initialRange !== null
         ? Math.max(44, Math.round(piece.targetBpm * profile.loopTempoRatio))
         : piece.targetBpm,
     );
-    setLoopMeasure(initialLoopMeasure);
+    setLoopRange(initialRange);
     setConsecutiveLoopPasses(0);
     setLoopReadyToChain(false);
     setEvaluation(null);
@@ -226,13 +344,14 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     piece.sharpsOrFlats,
   ]);
 
-  // Écran allumé tant que le studio est ouvert ; pas de mise à jour de l'app pendant une prise.
+  // Écran allumé tant que le studio est ouvert. Pas de mise à jour de l'app (qui recharge la
+  // page) tant que l'élève est dans le studio : prise, bilan à lire, tablette jumelée…
+  // Elle s'installera dès qu'il en sortira.
   useWakeLock('studio', true);
   useEffect(() => {
-    const busy = takeInProgress || phase === 'evaluating' || isPlayingRef;
-    setAppBusy('studio', busy);
+    setAppBusy('studio', true);
     return () => setAppBusy('studio', false);
-  }, [takeInProgress, phase, isPlayingRef]);
+  }, []);
 
   // Nuances jugées : proposer de régler le niveau sonore s'il ne l'a jamais été.
   const needsLevelSetup =
@@ -260,7 +379,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   }, [pupitreOfferUrl]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      takeTokenRef.current++;
       clearAllTimers();
       monitorRef.current?.stop();
       violinSynth.stopSequence();
@@ -364,10 +486,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           setCalibrationMsg('Signal trop faible : rapprochez le micro et réessayez.');
         }
       }, 2000);
-    } catch {
+    } catch (err) {
       setIsCalibrating(false);
       setCalibrationMsg(null);
-      setErrorMsg('Autorisez le micro pour régler votre niveau sonore.');
+      setErrorMsg(describeMicError(err));
     }
   };
 
@@ -375,200 +497,30 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     notes: ScoreNote[],
     samplesMap: Map<string, LiveAudioFrame[]>,
   ): PhraseTelemetry {
-    const tol = profile.centsTolerance;
-    const playableNotes = notes.filter((n) => !n.isRest && n.midi > 0);
-    const noteMetrics: NotePerformanceMetric[] = playableNotes.map((note) => {
-      const frames = samplesMap.get(note.id) ?? [];
-      const pitched = frames.filter((f) => f.frequency !== null && f.midi !== null);
-
-      let measuredCentsError = 0;
-      let pitchStabilityCents = 0;
-      let vibratoRateHz = 0;
-      let vibratoWidthCents = 0;
-      let measuredRelativeDb = -18;
-      let attackSlopeScore = 0.5;
-      let interNoteSilenceRatio = 0.15;
-      let spectralFluxScore = 0.2;
-      let spectralCentroidHz = 0;
-
-      if (pitched.length > 0) {
-        const centsArr = pitched.map((f) =>
-          computeTargetCentsError({
-            measuredFreq: f.frequency as number,
-            expectedMidi: note.midi,
-            referenceA4Hz: settings.referenceA4Hz,
-            intonationMode,
-            sharpsOrFlats: piece.sharpsOrFlats,
-          }),
-        );
-        const clamped = centsArr.map((c) => Math.max(-120, Math.min(120, c))).sort((a, b) => a - b);
-        measuredCentsError = Number(clamped[Math.floor(clamped.length / 2)].toFixed(1));
-
-        const mean = clamped.reduce((a, b) => a + b, 0) / clamped.length;
-        pitchStabilityCents = Number(
-          Math.sqrt(clamped.reduce((a, b) => a + (b - mean) ** 2, 0) / clamped.length).toFixed(1),
-        );
-
-        const vibRates = pitched.map((f) => f.vibratoRateHz).filter((v) => v > 0);
-        if (vibRates.length > 0) {
-          vibratoRateHz = Number((vibRates.reduce((a, b) => a + b, 0) / vibRates.length).toFixed(1));
-        }
-        const vibWidths = pitched.map((f) => f.vibratoWidthCents).filter((v) => v > 0);
-        if (vibWidths.length > 0) {
-          vibratoWidthCents = Math.round(
-            vibWidths.reduce((a, b) => a + b, 0) / vibWidths.length,
-          );
-        }
-
-        const relDbs = frames.map((f) => f.relativeDb).sort((a, b) => a - b);
-        measuredRelativeDb = Number(relDbs[Math.floor(relDbs.length * 0.7)].toFixed(1));
-
-        // Combine RMS attack rise with spectral flux transient crispness
-        const headCount = Math.max(2, Math.floor(frames.length * 0.28));
-        const headFrames = frames.slice(0, headCount);
-        const headDbs = headFrames.map((f) => f.rmsDb);
-        const rise = Math.max(...headDbs) - headDbs[0];
-        const maxHeadFlux = Math.max(0, ...headFrames.map((f) => f.spectralFlux));
-        spectralFluxScore = Number(Math.min(1, maxHeadFlux * 2.2).toFixed(2));
-        const rmsSlope = Math.max(0, Math.min(1, rise / 24));
-        attackSlopeScore = Number(Math.min(1, rmsSlope * 0.6 + spectralFluxScore * 0.4).toFixed(2));
-
-        const centroids = pitched.map((f) => f.spectralCentroidHz).filter((c) => c > 0);
-        if (centroids.length > 0) {
-          spectralCentroidHz = Math.round(
-            centroids.reduce((a, b) => a + b, 0) / centroids.length,
-          );
-        }
-
-        const tailFrames = frames.slice(Math.floor(frames.length * 0.72));
-        const quietTail = tailFrames.filter((f) => f.rmsDb < settings.calibratedMfDb - 14).length;
-        interNoteSilenceRatio =
-          tailFrames.length > 0 ? Number((quietTail / tailFrames.length).toFixed(2)) : 0;
-      } else {
-        measuredCentsError = -45;
-      }
-
-      const absErr = Math.abs(measuredCentsError);
-      const status: NotePerformanceMetric['status'] =
-        pitched.length === 0
-          ? 'faux'
-          : absErr <= tol
-            ? 'juste'
-            : absErr <= tol * 1.7
-              ? 'ajuster'
-              : 'faux';
-
-      return {
-        noteId: note.id,
-        measure: note.measure,
-        expectedMidi: note.midi,
-        expectedNoteLabel: midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0),
-        measuredCentsError,
-        pitchStabilityCents,
-        vibratoRateHz,
-        vibratoWidthCents,
-        expectedDynamic: note.dynamic,
-        measuredRelativeDb,
-        expectedArticulation: note.articulation,
-        attackSlopeScore,
-        interNoteSilenceRatio,
-        spectralFluxScore,
-        spectralCentroidHz,
-        detectedSamples: pitched.length,
-        status,
-      };
-    });
-
-    return buildTelemetryEnvelope(noteMetrics);
-  }
-
-  function buildTelemetryEnvelope(noteMetrics: NotePerformanceMetric[]): PhraseTelemetry {
-    const absErrors = noteMetrics.map((n) => Math.abs(n.measuredCentsError));
-    const meanAbsCents = Number(
-      (absErrors.reduce((a, b) => a + b, 0) / Math.max(1, absErrors.length)).toFixed(1),
-    );
-    const maxAbsCents = Number(Math.max(0, ...absErrors).toFixed(1));
-    const inTuneRatio = Number(
-      (
-        noteMetrics.filter((n) => n.status === 'juste').length / Math.max(1, noteMetrics.length)
-      ).toFixed(2),
-    );
-
-    const dbs = noteMetrics.map((n) => n.measuredRelativeDb);
-    const dynamicContrastDb =
-      dbs.length > 0 ? Number((Math.max(...dbs) - Math.min(...dbs)).toFixed(1)) : 0;
-
-    const dynMatches = noteMetrics.filter((n) => {
-      if (n.expectedDynamic === 'p') return n.measuredRelativeDb <= -2.5;
-      if (n.expectedDynamic === 'f') return n.measuredRelativeDb >= 2.5;
-      return n.measuredRelativeDb >= -6 && n.measuredRelativeDb <= 6;
-    }).length;
-    const dynamicMatchRatio = Number((dynMatches / Math.max(1, noteMetrics.length)).toFixed(2));
-
-    const artMatches = noteMetrics.filter((n) => {
-      if (n.expectedArticulation === 'legato') return n.interNoteSilenceRatio <= 0.25;
-      if (n.expectedArticulation === 'staccato') {
-        return n.interNoteSilenceRatio >= 0.32 || (n.spectralFluxScore ?? 0) >= 0.35;
-      }
-      if (n.expectedArticulation === 'spiccato') {
-        return n.interNoteSilenceRatio >= 0.35 && n.attackSlopeScore >= 0.4;
-      }
-      if (n.expectedArticulation === 'martele') {
-        return n.attackSlopeScore >= 0.5 || (n.spectralFluxScore ?? 0) >= 0.45;
-      }
-      return true;
-    }).length;
-    const articulationMatchRatio = Number(
-      (artMatches / Math.max(1, noteMetrics.length)).toFixed(2),
-    );
-
-    const vibratoNotes = noteMetrics.filter((n) => n.vibratoRateHz >= 3);
-    const vibratoPresentRatio = Number(
-      (vibratoNotes.length / Math.max(1, noteMetrics.length)).toFixed(2),
-    );
-
-    const byMeasure = new Map<number, number[]>();
-    noteMetrics.forEach((n) => {
-      const arr = byMeasure.get(n.measure) ?? [];
-      arr.push(Math.abs(n.measuredCentsError));
-      byMeasure.set(n.measure, arr);
-    });
-    let weakestMeasure = noteMetrics[0]?.measure ?? 1;
-    let weakestAvg = -1;
-    byMeasure.forEach((errs, m) => {
-      const avg = errs.reduce((a, b) => a + b, 0) / errs.length;
-      if (avg > weakestAvg) {
-        weakestAvg = avg;
-        weakestMeasure = m;
-      }
-    });
-
-    return {
-      pieceId: piece.id,
-      pieceTitle: piece.title,
-      pillar: piece.pillar,
-      level: piece.level,
-      profile: settings.profile,
+    const noteMetrics = computeNoteMetrics(notes, samplesMap, {
+      toleranceCents: profile.centsTolerance,
       referenceA4Hz: settings.referenceA4Hz,
       intonationMode,
+      sharpsOrFlats: piece.sharpsOrFlats,
+      minor: pieceIsMinor,
+      calibratedMfDb: settings.calibratedMfDb,
+    });
+    // En mode souple, c'est l'élève qui mène : on retient le tempo vraiment joué, pas le curseur.
+    const played = playMode === 'flexible' ? measuredBpm(notes, samplesMap) : null;
+    return buildTelemetryEnvelope(noteMetrics, played ?? undefined);
+  }
+
+  function buildTelemetryEnvelope(noteMetrics: NotePerformanceMetric[], playedBpm: number = bpm): PhraseTelemetry {
+    return buildPhraseTelemetry(noteMetrics, {
+      piece,
+      settings,
+      toleranceCents: profile.centsTolerance,
+      intonationMode,
       playMode,
-      targetBpm: piece.targetBpm,
-      playedBpm: bpm,
-      isLoopAttempt: loopMeasure !== null,
-      loopMeasure: loopMeasure ?? undefined,
-      noteMetrics,
-      aggregate: {
-        meanAbsCents,
-        maxAbsCents,
-        inTuneRatio,
-        dynamicContrastDb,
-        dynamicMatchRatio,
-        articulationMatchRatio,
-        vibratoPresentRatio,
-        weakestMeasure,
-        weakestMeasureAvgCents: Number(Math.max(0, weakestAvg).toFixed(1)),
-      },
-    };
+      playedBpm,
+      loopMeasure,
+      loopEndMeasure,
+    });
   }
 
   function applyTeacherEvaluation(teacherEval: TeacherEvaluation, telemetry: PhraseTelemetry) {
@@ -613,8 +565,15 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         ? Math.max(4, Math.round((performance.now() - phraseStartTimeRef.current) / 1000))
         : Math.max(6, Math.round((activeNotes.reduce((a, n) => a + n.durationBeats, 0) * 60) / bpm));
 
+    if (!simulatedTakeRef.current) {
+      const now = Date.now();
+      const next = recordPractice(breakStore.get(), durationSec, now);
+      breakStore.set(next);
+      setBreakMinutes(shouldSuggestBreak(next, now) ? practiceMinutes(next, now) : null);
+    }
+
     const weakNotes: WeakNoteEntry[] = telemetry.noteMetrics
-      .filter((n) => n.status !== 'juste' && n.detectedSamples > 0)
+      .filter((n) => n.status !== 'juste' && n.detectedSamples > 0 && !n.issue)
       .sort((a, b) => Math.abs(b.measuredCentsError) - Math.abs(a.measuredCentsError))
       .slice(0, 4)
       .map((n) => ({
@@ -623,6 +582,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         centsError: Math.round(n.measuredCentsError),
       }));
 
+    // Un essai sans micro sert à découvrir le bilan : il n'entre ni dans l'historique ni dans les séries.
+    if (simulatedTakeRef.current) return;
     onRecordSession({
       id: `sess-${Date.now()}`,
       pieceId: piece.id,
@@ -640,8 +601,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     });
   }
 
-  async function submitTelemetryToTeacher(telemetry: PhraseTelemetry) {
+  /** Vrai si la prise a été abandonnée (arrêt, autre exercice, studio quitté) pendant un `await`. */
+  const isTakeSuperseded = (token: number) => token !== takeTokenRef.current || !mountedRef.current;
+
+  async function submitTelemetryToTeacher(telemetry: PhraseTelemetry, token = takeTokenRef.current) {
     setPhase('evaluating');
+    setLastTelemetry(telemetry);
+    setSelfAnswer(null);
     setErrorMsg(null);
     setLastMetrics(telemetry.noteMetrics);
 
@@ -653,30 +619,46 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       return;
     }
 
+    // La décision de validation reste calculée sur l'appareil : la même prise doit donner le
+    // même résultat avec ou sans connexion. L'IA apporte les notes détaillées et le texte.
+    const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
     try {
       const {createGeminiClients, evaluatePhraseWithGemini} = await loadGemini();
-      const data = await evaluatePhraseWithGemini(createGeminiClients(apiKey), telemetry);
+      const data = await withTimeout(
+        evaluatePhraseWithGemini(createGeminiClients(apiKey), telemetry, {
+          shouldLoop: localEval.shouldLoopMeasure.decision,
+          dynamicsOk: localEval.dynamicsRespected.decision,
+          articulationOk: localEval.articulationRespected.decision,
+        }),
+        15_000,
+      );
+      // Le bilan d'un exercice quitté entre-temps ne doit pas s'afficher sur le nouveau.
+      if (isTakeSuperseded(token)) return;
       applyTeacherEvaluation(data, telemetry);
     } catch (err) {
       // Repli automatique sur l’évaluation locale (réseau, quota, clé refusée…)
       console.warn('Évaluation Gemini indisponible, repli local :', await describeAiFailure(err));
-      const localEval = evaluatePhraseLocallyOffline(telemetry, profile.centsTolerance);
+      if (isTakeSuperseded(token)) return;
       applyTeacherEvaluation(localEval, telemetry);
     }
   }
 
   const finishLivePhrase = useCallback(
     async (notesToEvaluate: ScoreNote[]) => {
+      const token = takeTokenRef.current;
       clearAllTimers();
       waitStateRef.current = null;
       setWaitHintText(null);
       currentNoteIdRef.current = null;
       setActiveNoteIndex(-1);
+      liveFrameRef.current = null;
       setLiveFrame(null);
 
       // Finalize student take audio recording
-      const recordedBlob = await (takeRecorderRef.current?.stop() ?? Promise.resolve(null));
+      const recorder = takeRecorderRef.current;
       takeRecorderRef.current = null;
+      const recordedBlob = await (recorder?.stop() ?? Promise.resolve(null));
+      if (token !== takeTokenRef.current || !mountedRef.current) return;
       if (recordedBlob && recordedBlob.size > 0) {
         const nextUrl = URL.createObjectURL(recordedBlob);
         setTakeAudioUrl((prev) => {
@@ -689,13 +671,16 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       monitorRef.current = null;
 
       const telemetry = computeMetricsFromSamples(notesToEvaluate, capturedSamplesRef.current);
-      void submitTelemetryToTeacher(telemetry);
+      void submitTelemetryToTeacher(telemetry, token);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [piece, settings, bpm, loopMeasure, profile, playMode, intonationMode],
+    [piece, settings, bpm, loopMeasure, loopEndMeasure, profile, playMode, intonationMode],
   );
 
   const handleStopListening = () => {
+    takeTokenRef.current++;
+    startingTakeRef.current = false;
+    setIsStartingTake(false);
     clearAllTimers();
     waitStateRef.current = null;
     setWaitHintText(null);
@@ -705,9 +690,12 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     monitorRef.current = null;
     currentNoteIdRef.current = null;
     setActiveNoteIndex(-1);
+    liveFrameRef.current = null;
     setLiveFrame(null);
     setPhase('idle');
   };
+  const stopListeningRef = useRef(handleStopListening);
+  stopListeningRef.current = handleStopListening;
 
   const advanceAdaptiveCursor = useCallback(
     (nextLocalIdx: number) => {
@@ -726,18 +714,21 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         return;
       }
 
+      const previous = idx > 0 ? st.notes[idx - 1] : null;
       st.localIdx = idx;
       st.noteEnteredMs = performance.now();
       st.inTuneSinceMs = null;
       st.nextNoteMatchFrames = 0;
 
       const note = st.notes[idx];
+      st.needsReattack = Boolean(previous && !previous.isRest && previous.midi === note.midi);
       currentNoteIdRef.current = note.id;
       const globalIdx = piece.notes.findIndex((n) => n.id === note.id);
       setActiveNoteIndex(globalIdx);
       if (st.mode === 'wait') {
+        const label = midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0);
         setWaitHintText(
-          `Jouez et tenez juste : ${midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0)}`,
+          st.needsReattack ? `Rejouez ${label} : un nouveau coup d’archet` : `Jouez et tenez juste : ${label}`,
         );
       } else {
         setWaitHintText(null);
@@ -747,6 +738,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   );
 
   const handleStartLivePhrase = async () => {
+    // Un double toucher pendant que le navigateur demande le micro ne doit pas ouvrir deux micros.
+    if (startingTakeRef.current || takeInProgress) return;
+    const token = ++takeTokenRef.current;
+    lastLiveFrameRenderRef.current = 0;
     setErrorMsg(null);
     setEvaluation(null);
     setLastMetrics([]);
@@ -768,8 +763,22 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       const monitor = new ViolinAudioMonitor({
         referenceA4Hz: settings.referenceA4Hz,
         calibratedMfDb: settings.calibratedMfDb,
+        onInterrupted: () => {
+          // Une prise coupée par un appel ou un écran verrouillé donnerait un bilan absurde.
+          if (token !== takeTokenRef.current || !mountedRef.current) return;
+          stopListeningRef.current();
+          setErrorMsg(
+            'La prise a été interrompue (appel, écran verrouillé ou autre app qui utilise le micro). Rien n’a été noté : relancez-la quand vous êtes prêt.',
+          );
+        },
         onFrame: (frame) => {
-          setLiveFrame(frame);
+          // Le micro envoie ~60 trames/s : on garde tout pour l'analyse, mais on ne redessine
+          // le studio que ~15 fois par seconde (sinon la partition entière est recalculée à chaque trame).
+          liveFrameRef.current = frame;
+          if (frame.timestampMs - lastLiveFrameRenderRef.current >= 66 || frame.onsetDetected) {
+            lastLiveFrameRenderRef.current = frame.timestampMs;
+            setLiveFrame(frame);
+          }
           const nid = currentNoteIdRef.current;
           if (nid) {
             capturedSamplesRef.current.get(nid)?.push(frame);
@@ -786,6 +795,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           const expectedDurMs = currentNote.durationBeats * ws.beatMs;
 
           if (ws.mode === 'wait') {
+            // Même note que la précédente : la tenir ne suffit pas, il faut la rejouer. Sans
+            // nouveau coup d'archet détecté, on avance quand même après sa durée écrite.
+            if (ws.needsReattack) {
+              if (frame.onsetDetected) ws.needsReattack = false;
+              else if (elapsedOnNoteMs < expectedDurMs) return;
+              else ws.needsReattack = false;
+            }
             if (frame.frequency) {
               const err = computeTargetCentsError({
                 measuredFreq: frame.frequency,
@@ -793,6 +809,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 referenceA4Hz: settings.referenceA4Hz,
                 intonationMode,
                 sharpsOrFlats: piece.sharpsOrFlats,
+                minor: pieceIsMinor,
               });
               const waitTol = Math.max(14, tol * 1.25);
               if (Math.abs(err) <= waitTol) {
@@ -830,6 +847,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     referenceA4Hz: settings.referenceA4Hz,
                     intonationMode,
                     sharpsOrFlats: piece.sharpsOrFlats,
+                    minor: pieceIsMinor,
                   }),
                 );
                 if (errNext <= 45) {
@@ -849,7 +867,22 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           }
         },
       });
-      await monitor.start();
+      startingTakeRef.current = true;
+      setIsStartingTake(true);
+      try {
+        await monitor.start();
+      } finally {
+        // Une ouverture déjà abandonnée ne doit pas lever la garde d'une prise plus récente.
+        if (token === takeTokenRef.current) {
+          startingTakeRef.current = false;
+          if (mountedRef.current) setIsStartingTake(false);
+        }
+      }
+      // Entre-temps, l'élève a arrêté, changé d'exercice ou quitté le studio : on referme le micro.
+      if (token !== takeTokenRef.current || !mountedRef.current) {
+        monitor.stop();
+        return;
+      }
       monitorRef.current = monitor;
 
       // Start recording the violinist's own audio take on the same mic stream
@@ -859,9 +892,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         rec.start(stream);
         takeRecorderRef.current = rec;
       }
-    } catch {
+    } catch (err) {
+      if (token !== takeTokenRef.current || !mountedRef.current) return;
       setErrorMsg(
-        'Microphone inaccessible ou refusé. Autorisez le micro ou utilisez « Essai guidé sans micro » pour tester le bilan du professeur.',
+        `${describeMicError(err)} En attendant, « Essai guidé sans micro » permet de découvrir le bilan.`,
       );
       return;
     }
@@ -886,7 +920,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       return;
     }
 
-    const countBeats = piece.timeSignature[0];
+    const countBeats = quarterBeatsPerMeasure(piece.timeSignature);
     setPhase('countdown');
 
     for (let b = 0; b < countBeats; b++) {
@@ -952,13 +986,25 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     const improving = loopMeasure !== null;
 
     const playableNotes = activeNotes.filter((n) => !n.isRest && n.midi > 0);
+    // Soufflets simulés : le son monte (ou descend) de note en note, comme un vrai crescendo.
+    let hairpinStep = 0;
     const noteMetrics: NotePerformanceMetric[] = playableNotes.map((note, idx) => {
+      const inHairpin = note.dynamic === 'cresc' || note.dynamic === 'decresc';
+      hairpinStep = inHairpin && playableNotes[idx - 1]?.dynamic === note.dynamic ? hairpinStep + 1 : inHairpin ? 1 : 0;
       const isWeakSpot = !improving && note.measure === targetWeakMeasure && idx % 2 === 0;
       const cents = isWeakSpot
         ? -(tol + 9 + (idx % 5))
         : Number((((idx % 3) - 1) * (improving ? 3.5 : 5.5)).toFixed(1));
       const dynTargetDb =
-        note.dynamic === 'p' ? -6.5 : note.dynamic === 'f' ? 5.8 : note.dynamic === 'cresc' ? 2.8 : 0.4;
+        note.dynamic === 'p'
+          ? -6.5
+          : note.dynamic === 'f'
+            ? 5.8
+            : note.dynamic === 'cresc'
+              ? 0.4 + 2.2 * hairpinStep
+              : note.dynamic === 'decresc'
+                ? 4 - 2.2 * hairpinStep
+                : 0.4;
       const measuredDb = isWeakSpot ? 0.5 : dynTargetDb;
       const silenceRatio =
         note.articulation === 'staccato' || note.articulation === 'spiccato'
@@ -990,6 +1036,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         spectralFluxScore: note.articulation === 'martele' ? 0.65 : 0.3,
         detectedSamples: 24,
         status,
+        ...(note.finger === '0' ? {openString: true} : {}),
       };
     });
 
@@ -1002,44 +1049,75 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     }
   };
 
-  const handleActivateSmartLoop = (measureNum: number) => {
-    const slowBpm = Math.max(44, Math.round(piece.targetBpm * profile.loopTempoRatio));
-    setLoopMeasure(measureNum);
-    setBpm(slowBpm);
+  /**
+   * Seul point d'entrée pour changer de fragment : le compteur de réussites et l'invitation
+   * à enchaîner appartiennent au fragment précédent, ils repartent de zéro.
+   */
+  const selectLoop = (range: LoopRange | null) => {
+    setLoopRange(range);
     setConsecutiveLoopPasses(0);
     setLoopReadyToChain(false);
-    const loopNotes = piece.notes.filter((n) => n.measure === measureNum);
-    if (loopNotes.length > 0) {
-      handlePlayReference(loopNotes, slowBpm);
-    }
+  };
+
+  const loopRangeFor = (measureNum: number) => normalizeLoopRange(measureNumbers, measureNum);
+
+  const handleActivateSmartLoop = (measureNum: number) => {
+    const range = loopRangeFor(measureNum);
+    if (!range) return;
+    const slowBpm = Math.max(44, Math.round(piece.targetBpm * profile.loopTempoRatio));
+    selectLoop(range);
+    setBpm(slowBpm);
+    handlePlayReference(notesInRange(piece.notes, range), slowBpm);
   };
 
   const handleExitLoop = () => {
-    setLoopMeasure(null);
+    selectLoop(null);
     setBpm(piece.targetBpm);
-    setConsecutiveLoopPasses(0);
-    setLoopReadyToChain(false);
+  };
+
+  /** Mesure réussie : on la rejoue avec sa voisine, au même tempo lent, pour travailler le passage. */
+  const nextBridge = loopRange ? bridgeRange(measureNumbers, loopRange) : null;
+  const handleBridgeToNextMeasure = () => {
+    if (!nextBridge) return;
+    selectLoop(nextBridge);
+    setEvaluation(null);
+    setPhase('idle');
+    handlePlayReference(notesInRange(piece.notes, nextBridge), bpm);
   };
 
   const handleChainBackToFullPhrase = () => {
     const returnTempo = Math.round(piece.targetBpm * 0.9);
-    setLoopMeasure(null);
+    selectLoop(null);
     setBpm(returnTempo);
-    setConsecutiveLoopPasses(0);
-    setLoopReadyToChain(false);
     setEvaluation(null);
     setPhase('idle');
     handlePlayReference(piece.notes, returnTempo);
   };
 
+  // Stable entre deux rendus : la partition (mémorisée) ne se redessine pas à chaque trame du micro.
+  const handleSelectScoreNote = useCallback(
+    (note: ScoreNote) => {
+      if (note.isRest || note.midi <= 0) return;
+      violinSynth.playTone({
+        freq: midiToFreq(note.midi, settings.referenceA4Hz, intonationMode, piece.sharpsOrFlats, pieceIsMinor),
+        durationSec: 0.9,
+        dynamic: note.dynamic,
+        articulation: note.articulation,
+        vibrato: note.vibratoTarget,
+      });
+    },
+    [settings.referenceA4Hz, intonationMode, piece.sharpsOrFlats, pieceIsMinor],
+  );
+
   const buildPupitreLiveState = useCallback(
     (frameOverride?: LiveAudioFrame | null): PupitreLiveState => {
-      const f = frameOverride !== undefined ? frameOverride : liveFrame;
+      const f = frameOverride !== undefined ? frameOverride : liveFrameRef.current;
       const {sourcePreviewDataUrl: _ignored, ...cleanPiece} = piece;
       return {
         piece: cleanPiece,
         activeNoteIndex,
         loopMeasure,
+        loopEndMeasure,
         bpm,
         referenceA4Hz: settings.referenceA4Hz,
         phase,
@@ -1074,6 +1152,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       piece,
       activeNoteIndex,
       loopMeasure,
+      loopEndMeasure,
       bpm,
       settings.referenceA4Hz,
       settings.pureListeningMode,
@@ -1083,7 +1162,6 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       isPlayingRef,
       lastMetrics,
       evaluation,
-      liveFrame,
     ],
   );
 
@@ -1104,7 +1182,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         if (value === null) {
           handleExitLoop();
         } else if (typeof value === 'number') {
-          setLoopMeasure(value);
+          selectLoop(loopRangeFor(value));
         }
       } else if (command === 'toggle_drone') {
         setDroneActive((d) => !d);
@@ -1205,12 +1283,16 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     }
   };
 
+  // Nuances et coups d'archet ne sont jugés que s'ils sont écrits sur la partition.
+  const writtenNotes = piece.notes.filter((n) => !n.isRest && n.midi > 0);
+  const dynamicsWritten = writtenNotes.some((n) => n.dynamic !== 'mf');
+  const articulationWritten = writtenNotes.some((n) => n.articulation !== 'detache');
   const rubricItems = evaluation
     ? [
-        {label: 'Justesse', data: evaluation.intonation},
-        {label: 'Nuances', data: evaluation.dynamics},
-        {label: 'Coups d’archet', data: evaluation.articulation},
-        {label: 'Régularité', data: evaluation.stability},
+        {label: 'Justesse', data: evaluation.intonation, evaluated: true},
+        {label: 'Nuances', data: evaluation.dynamics, evaluated: dynamicsWritten},
+        {label: 'Coups d’archet', data: evaluation.articulation, evaluated: articulationWritten},
+        {label: 'Régularité', data: evaluation.stability, evaluated: true},
       ]
     : [];
 
@@ -1320,7 +1402,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               {loopMeasure !== null && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs font-semibold text-[#9A3412] tabular-nums">
-                    Mesure {loopMeasure} en boucle · {consecutiveLoopPasses}/
+                    {loopRange ? rangeLabel(loopRange) : ''} en boucle · {consecutiveLoopPasses}/
                     {profile.requiredConsecutivePasses} validé
                   </span>
                   <button
@@ -1352,9 +1434,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   key={m}
                   aria-label={`Mesure ${m}`}
                   type="button"
-                  onClick={() => setLoopMeasure(m)}
+                  onClick={() => selectLoop(loopRangeFor(m))}
+                  aria-pressed={loopMeasure !== null && loopEndMeasure !== null && m >= loopMeasure && m <= loopEndMeasure}
                   className={`inline-flex min-h-[36px] min-w-[46px] items-center justify-center rounded-lg px-2.5 py-1 font-mono text-xs font-medium transition-colors tabular-nums whitespace-nowrap ${
-                    loopMeasure === m
+                    loopMeasure !== null && loopEndMeasure !== null && m >= loopMeasure && m <= loopEndMeasure
                       ? 'bg-[#9A3412] text-white'
                       : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
                   }`}
@@ -1370,22 +1453,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               piece={piece}
               activeNoteIndex={activeNoteIndex}
               loopMeasure={loopMeasure}
+              loopEndMeasure={loopEndMeasure}
               noteMetrics={lastMetrics}
-              onSelectNote={(note) => {
-                if (note.isRest || note.midi <= 0) return;
-                violinSynth.playTone({
-                  freq: midiToFreq(
-                    note.midi,
-                    settings.referenceA4Hz,
-                    intonationMode,
-                    piece.sharpsOrFlats,
-                  ),
-                  durationSec: 0.9,
-                  dynamic: note.dynamic,
-                  articulation: note.articulation,
-                  vibrato: note.vibratoTarget,
-                });
-              }}
+              onSelectNote={handleSelectScoreNote}
             />
             <p className="mt-2 text-xs text-[#57534E]">
               Astuce : touchez n’importe quelle note sur la portée pour entendre sa hauteur juste au
@@ -1402,7 +1472,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     Préparez l’archet — décompte en cours…
                   </span>
                   <span className="font-mono text-2xl font-semibold text-[#9A3412] tabular-nums">
-                    {countdownBeat} / {piece.timeSignature[0]}
+                    {countdownBeat} / {quarterBeatsPerMeasure(piece.timeSignature)}
                   </span>
                 </div>
               ) : (
@@ -1440,19 +1510,21 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         </div>
                       </div>
                       <div className="rounded-xl bg-[#F9F6F0] p-2.5">
-                        <div className="text-xs text-[#57534E]">Écart</div>
-                        <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
-                          {liveFrame?.frequency
-                            ? `${liveFrame.cents > 0 ? '+' : ''}${liveFrame.cents} c`
-                            : '—'}
+                        <div className="text-xs text-[#57534E]">Justesse</div>
+                        <div className="mt-0.5 text-base font-semibold text-[#1C1917]">
+                          {liveFrame?.frequency ? describeLiveCents(liveFrame.cents, profile.centsTolerance) : '—'}
                         </div>
+                        {liveFrame?.frequency ? (
+                          <div className="font-mono text-[11px] text-[#78716C] tabular-nums" title="En cents : centièmes de demi-ton">
+                            {liveFrame.cents > 0 ? '+' : ''}
+                            {liveFrame.cents} cents
+                          </div>
+                        ) : null}
                       </div>
                       <div className="rounded-xl bg-[#F9F6F0] p-2.5">
-                        <div className="text-xs text-[#57534E]">Nuance (vs mf)</div>
-                        <div className="mt-0.5 font-mono text-base font-semibold text-[#1C1917] tabular-nums">
-                          {liveFrame
-                            ? `${liveFrame.relativeDb > 0 ? '+' : ''}${liveFrame.relativeDb} dB`
-                            : '—'}
+                        <div className="text-xs text-[#57534E]">Volume</div>
+                        <div className="mt-0.5 text-base font-semibold text-[#1C1917]">
+                          {liveFrame ? describeLiveVolume(liveFrame.relativeDb) : '—'}
                         </div>
                       </div>
                     </div>
@@ -1478,36 +1550,146 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           )}
 
           {errorMsg && (
-            <div className="rounded-2xl border border-[#B91C1C]/30 bg-[#B91C1C]/5 p-4 text-sm text-[#B91C1C]">
+            <div role="alert" className="rounded-2xl border border-[#B91C1C]/30 bg-[#B91C1C]/5 p-4 text-sm text-[#B91C1C]">
               {errorMsg}
             </div>
           )}
 
+          {/* Annonce pour les lecteurs d'écran : la zone existe toujours, seul son texte change. */}
+          <p className="sr-only" aria-live="polite">
+            {phase === 'evaluating'
+              ? 'Analyse de la prise en cours.'
+              : phase === 'results' && evaluation
+                ? askSelfAssessment
+                  ? 'Prise terminée. Avant le bilan : quelle mesure était la moins juste ?'
+                  : `Bilan prêt. ${focus?.priorities[0]?.title ?? focus?.strength ?? ''}`
+                : ''}
+          </p>
           {phase === 'results' && evaluation && (
             <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
               {/* Auto-chain banner when smart loop passes required consecutive times */}
-              {loopReadyToChain && loopMeasure !== null && (
+              {loopReadyToChain && loopRange !== null && (
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#15803D]/30 bg-[#15803D]/5 px-4 py-3">
                   <div>
                     <div className="text-sm font-semibold text-[#15803D]">
-                      Mesure {loopMeasure} validée {consecutiveLoopPasses} fois de suite
+                      {rangeLabel(loopRange)} réussie{loopRange.start !== loopRange.end ? 's' : ''}
+                      {consecutiveLoopPasses > 1 ? ` ${consecutiveLoopPasses} fois de suite` : ''}
                     </div>
                     <p className="text-xs text-[#1C1917]">
-                      Réintégrez-la immédiatement dans toute la phrase à 90 % du tempo pour ancrer
-                      les enchaînements.
+                      {nextBridge
+                        ? `Travaillez maintenant le passage : ${rangeLabel(nextBridge).toLowerCase()}, au même tempo. Ou rejouez toute la phrase à 90 % du tempo.`
+                        : 'Rejouez-la maintenant dans toute la phrase, à 90 % du tempo, pour ancrer les enchaînements.'}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleChainBackToFullPhrase}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] whitespace-nowrap shrink-0"
-                  >
-                    Enchaîner sur toute la phrase
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    {nextBridge && (
+                      <button
+                        type="button"
+                        onClick={handleBridgeToNextMeasure}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] whitespace-nowrap shrink-0"
+                      >
+                        Enchaîner : {rangeLabel(nextBridge).toLowerCase()}
+                        <ArrowRight className="h-4 w-4" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleChainBackToFullPhrase}
+                      className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                        nextBridge
+                          ? 'border border-[#15803D]/40 bg-white text-[#15803D] hover:bg-[#15803D]/5'
+                          : 'bg-[#15803D] text-white hover:bg-[#166534]'
+                      }`}
+                    >
+                      Toute la phrase
+                      {!nextBridge && <ArrowRight className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
               )}
 
+              {breakMinutes !== null && (
+                <div className="mb-4 rounded-xl border border-[#1D4ED8]/25 bg-[#1D4ED8]/5 px-4 py-3" role="status">
+                  <div className="text-sm font-semibold text-[#1E3A8A]">
+                    Vous jouez depuis {breakMinutes} minutes : c’est le moment d’une pause.
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-[#1C1917]">
+                    Posez le violon 3 à 5 minutes, relâchez les épaules, ouvrez et fermez la main
+                    gauche. Le geste se fixe aussi pendant le repos, et les pauses évitent les tensions.
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        breakStore.set(takeBreak(breakStore.get()));
+                        setBreakMinutes(null);
+                      }}
+                      className="min-h-[38px] rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF]"
+                    >
+                      Je fais une pause
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        breakStore.set(snoozeBreak(breakStore.get(), Date.now()));
+                        setBreakMinutes(null);
+                      }}
+                      className="min-h-[38px] rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                    >
+                      Plus tard
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {askSelfAssessment ? (
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-[#1C1917]">Avant le bilan</h2>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#1C1917]">
+                    Selon vous, quelle mesure était la moins juste ? S’écouter avant de lire le
+                    verdict, c’est ce qui fait progresser le plus vite.
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {takeMeasures.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setSelfAnswer(m)}
+                        className="min-h-[44px] rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2 text-sm font-semibold text-[#1C1917] hover:border-[#9A3412] hover:text-[#9A3412]"
+                      >
+                        Mesure {m}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setSelfAnswer('aucune')}
+                      className="min-h-[44px] rounded-xl border border-[#E4DBCD] bg-white px-4 py-2 text-sm font-semibold text-[#15803D] hover:border-[#15803D]"
+                    >
+                      Tout m’a semblé juste
+                    </button>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setSelfAnswer('passe')}
+                      className="min-h-[32px] font-semibold text-[#9A3412] underline-offset-2 hover:underline"
+                    >
+                      Voir le bilan directement
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelfAnswer('passe');
+                        onUpdateSettings({askSelfAssessment: false});
+                      }}
+                      className="min-h-[32px] text-[#57534E] underline-offset-2 hover:underline"
+                    >
+                      Ne plus me poser la question
+                    </button>
+                  </div>
+                </div>
+              ) : (
+              <>
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
@@ -1539,12 +1721,6 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         </span>
                       </>
                     )}
-                    <span aria-hidden="true" className="text-[#57534E]">
-                      ·
-                    </span>
-                    <span className="font-mono font-normal text-[#57534E] tabular-nums">
-                      Confiance {Math.round(evaluation.recommendedAction.confidence * 100)} %
-                    </span>
                     {evaluation.isOfflineLocal && (
                       <>
                         <span aria-hidden="true" className="text-[#57534E]">
@@ -1560,9 +1736,72 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   <h2 className="mt-1.5 font-display text-xl font-semibold text-[#1C1917]">
                     Bilan du professeur
                   </h2>
-                  <p className="mt-1.5 text-sm leading-relaxed text-[#1C1917]">
-                    {evaluation.teacherFeedback}
-                  </p>
+                  {selfComparison && (
+                    <p className="mt-2 rounded-lg bg-[#F2ECE1] px-3 py-2 text-sm leading-snug text-[#1C1917]">
+                      {selfComparison}
+                    </p>
+                  )}
+                  {focus?.strength && (
+                    <p className="mt-2 flex items-start gap-1.5 text-sm font-medium text-[#15803D]">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                      {focus.strength}
+                    </p>
+                  )}
+                  {focus && focus.priorities.length > 0 ? (
+                    <div className="mt-3 rounded-xl border border-[#9A3412]/25 bg-[#9A3412]/5 p-3.5">
+                      <div className="text-xs font-semibold uppercase tracking-wide text-[#9A3412]">
+                        {focus.priorities.length > 1 ? 'À travailler maintenant, dans l’ordre' : 'À travailler maintenant'}
+                      </div>
+                      <ol className="mt-2 space-y-3">
+                        {focus.priorities.map((p, idx) => {
+                          const note = p.noteId ? piece.notes.find((n) => n.id === p.noteId) : undefined;
+                          return (
+                            <li key={p.kind + idx} className="text-sm leading-snug text-[#1C1917]">
+                              <div className="font-semibold">
+                                {focus.priorities.length > 1 ? `${idx + 1}. ` : ''}
+                                {p.title}
+                              </div>
+                              <div className="mt-0.5">{p.action}</div>
+                              {(note || (p.measure !== undefined && !evaluation.shouldLoopMeasure.decision && loopMeasure === null)) && (
+                                <div className="mt-2 flex flex-wrap gap-2">
+                                  {note && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSelectScoreNote(note)}
+                                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                                    >
+                                      <Volume2 className="h-3.5 w-3.5 text-[#9A3412]" />
+                                      Entendre la note juste
+                                    </button>
+                                  )}
+                                  {p.measure !== undefined && !evaluation.shouldLoopMeasure.decision && loopMeasure === null && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleActivateSmartLoop(p.measure!)}
+                                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                                    >
+                                      <Repeat className="h-3.5 w-3.5 text-[#9A3412]" />
+                                      Travailler la mesure {p.measure} lentement
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    </div>
+                  ) : focus ? (
+                    <p className="mt-2 text-sm text-[#1C1917]">
+                      Rien à corriger sur cette prise : gardez ce son et ce placement.
+                    </p>
+                  ) : null}
+                  {/* Le texte local répète le score : la carte de priorités le remplace. Celui de l'IA reste. */}
+                  {!(evaluation.isOfflineLocal && focus) && (
+                    <p className="mt-3 text-sm leading-relaxed text-[#57534E]">
+                      {evaluation.teacherFeedback}
+                    </p>
+                  )}
                   {!evaluation.shouldLoopMeasure.decision &&
                     exerciseResult &&
                     exerciseResult.missing.length > 0 && (
@@ -1639,8 +1878,30 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 </div>
               )}
 
-              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <details className="group mt-4 rounded-xl border border-[#E4DBCD] bg-white">
+                <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2 text-sm font-semibold text-[#57534E] hover:text-[#1C1917]">
+                  Détail de la prise : scores et toutes les notes
+                  <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+                </summary>
+                <div className="border-t border-[#E4DBCD] px-3.5 pb-3.5">
+              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {rubricItems.map((item) => {
+                  if (!item.evaluated) {
+                    return (
+                      <div
+                        key={item.label}
+                        className="rounded-xl border border-dashed border-[#E4DBCD] bg-[#F9F6F0] p-3"
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs font-medium text-[#57534E]">{item.label}</span>
+                          <span className="font-mono text-base font-semibold text-[#78716C]">—</span>
+                        </div>
+                        <div className="mt-2 text-[11px] leading-snug text-[#78716C]">
+                          Rien d’indiqué sur la partition
+                        </div>
+                      </div>
+                    );
+                  }
                   const pct = item.data.normalized;
                   const tone =
                     pct >= 75
@@ -1678,7 +1939,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         evaluation.dynamicsRespected.decision ? 'text-[#15803D]' : 'text-[#B45309]'
                       }`}
                     >
-                      {evaluation.dynamicsRespected.decision ? '✓ Respectées' : '▲ À accentuer'}
+                      {!dynamicsWritten
+                        ? 'Non indiquées'
+                        : evaluation.dynamicsRespected.decision
+                          ? '✓ Respectées'
+                          : '▲ À accentuer'}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-sm">
@@ -1690,7 +1955,17 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                           : 'text-[#B45309]'
                       }`}
                     >
-                      {evaluation.articulationRespected.decision ? '✓ Conforme' : '▲ À préciser'}
+                      {!articulationWritten
+                        ? 'Non indiqué'
+                        : evaluation.articulationRespected.decision
+                          ? '✓ Conforme'
+                          : '▲ À préciser'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span>Fiabilité de l’analyse</span>
+                    <span className="font-mono text-[#57534E] tabular-nums">
+                      {Math.round(evaluation.recommendedAction.confidence * 100)} %
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-sm">
@@ -1712,6 +1987,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   </ul>
                 </div>
               </div>
+                </div>
+              </details>
+              </>
+              )}
             </div>
           )}
         </div>
@@ -1735,6 +2014,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     key={mode.id}
                     type="button"
                     disabled={phase === 'listening' || phase === 'countdown'}
+                    aria-pressed={playMode === mode.id}
                     onClick={() => setPlayMode(mode.id)}
                     className={`min-h-[34px] rounded-lg px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                       playMode === mode.id
@@ -1761,7 +2041,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 réglez d’abord votre niveau sonore : 2 secondes sur une corde à vide.
                 <button
                   type="button"
-                  disabled={isCalibrating}
+                  disabled={isCalibrating || takeInProgress}
                   onClick={handleCalibrateMf}
                   className="mt-2 flex min-h-[40px] w-full items-center justify-center rounded-lg bg-[#B45309] px-3 py-2 text-xs font-semibold text-white hover:bg-[#92400E] disabled:opacity-60"
                 >
@@ -1783,13 +2063,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={phase === 'evaluating'}
+                  disabled={phase === 'evaluating' || isStartingTake}
                   onClick={handleStartLivePhrase}
                   className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
                 >
                   <Mic className="h-4 w-4" />
-                  {loopMeasure !== null
-                    ? `Jouer la mesure ${loopMeasure} au micro`
+                  {loopRange !== null
+                    ? `Jouer ${rangeObjectLabel(loopRange)} au micro`
                     : playMode === 'wait'
                       ? 'Jouer au micro (la partition attend chaque note)'
                       : 'Jouer la phrase au micro'}
@@ -1863,6 +2143,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             <div className="mt-5 space-y-2.5 border-t border-[#E4DBCD] pt-4">
               <button
                 type="button"
+                aria-pressed={droneActive}
                 onClick={() => setDroneActive((d) => !d)}
                 className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
                   droneActive
@@ -1879,6 +2160,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
               <button
                 type="button"
+                aria-pressed={settings.metronomeEnabled}
                 onClick={() =>
                   onUpdateSettings({metronomeEnabled: !settings.metronomeEnabled})
                 }
@@ -1893,9 +2175,16 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   {settings.metronomeEnabled ? 'Actif' : 'Inactif'}
                 </span>
               </button>
+              {(settings.metronomeEnabled || droneActive) && (
+                <p className="px-1 text-xs text-[#57534E]">
+                  Le micro entend aussi {droneActive && settings.metronomeEnabled ? 'le bourdon et le métronome' : droneActive ? 'le bourdon' : 'le métronome'} :
+                  avec des écouteurs, le bilan est plus fiable.
+                </p>
+              )}
 
               <button
                 type="button"
+                aria-pressed={settings.pureListeningMode}
                 onClick={() =>
                   onUpdateSettings({pureListeningMode: !settings.pureListeningMode})
                 }
@@ -1920,7 +2209,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
               <button
                 type="button"
-                disabled={isCalibrating}
+                disabled={isCalibrating || takeInProgress}
                 onClick={handleCalibrateMf}
                 className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2.5 text-sm text-[#1C1917] hover:bg-[#F9F6F0] disabled:opacity-60"
               >
@@ -2093,8 +2382,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           </div>
         </div>
       </div>
-      {/* Téléphone : le bouton principal reste sous le pouce, au-dessus de la barre d'onglets */}
-      <div className="fixed inset-x-0 bottom-16 z-30 border-t border-[#E4DBCD] bg-[#FFFDF9]/95 px-3 py-2 backdrop-blur-md lg:hidden pb-safe">
+      {/* Téléphone : le bouton principal reste sous le pouce, au-dessus de la barre d'onglets.
+          my-0 : le parent espace ses enfants (space-y), la barre flottait sinon 24 px trop haut. */}
+      <div className="studio-thumb-bar fixed inset-x-0 z-30 my-0 border-t border-[#E4DBCD] bg-[#FFFDF9]/95 px-3 py-2 backdrop-blur-md lg:hidden">
         {phase === 'countdown' || phase === 'listening' ? (
           <button
             type="button"
@@ -2107,15 +2397,15 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         ) : (
           <button
             type="button"
-            disabled={phase === 'evaluating'}
+            disabled={phase === 'evaluating' || isStartingTake}
             onClick={handleStartLivePhrase}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-3 text-sm font-semibold text-white disabled:opacity-50"
           >
             <Mic className="h-4 w-4" />
             {phase === 'evaluating'
               ? 'Analyse de votre jeu…'
-              : loopMeasure !== null
-                ? `Jouer la mesure ${loopMeasure} au micro`
+              : loopRange !== null
+                ? `Jouer ${rangeObjectLabel(loopRange)} au micro`
                 : 'Jouer au micro'}
           </button>
         )}
