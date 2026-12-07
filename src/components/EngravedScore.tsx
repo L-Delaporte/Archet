@@ -8,6 +8,8 @@ interface EngravedScoreProps {
   piece: ScorePiece;
   activeNoteIndex?: number;
   loopMeasure?: number | null;
+  /** Dernière mesure de la boucle (absente ou null : la boucle ne compte que loopMeasure). */
+  loopEndMeasure?: number | null;
   noteMetrics?: NotePerformanceMetric[];
   selectedNoteId?: string | null;
   onSelectNote?: (note: ScoreNote, index: number) => void;
@@ -120,6 +122,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
   piece,
   activeNoteIndex = -1,
   loopMeasure = null,
+  loopEndMeasure = null,
   noteMetrics = [],
   selectedNoteId = null,
   onSelectNote,
@@ -464,9 +467,16 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
             >
               {/* Smart Loop Measure Highlight */}
               {loopMeasure !== null &&
-                sys.measureBounds.has(loopMeasure) &&
                 (() => {
-                  const b = sys.measureBounds.get(loopMeasure)!;
+                  // La boucle peut couvrir plusieurs mesures : un seul cadre par portée.
+                  const last = loopEndMeasure ?? loopMeasure;
+                  const inLoop = sys.measures.filter((m) => m >= loopMeasure && m <= last);
+                  const bounds = inLoop.map((m) => sys.measureBounds.get(m)).filter((x) => x !== undefined);
+                  if (bounds.length === 0) return null;
+                  const b = {
+                    xStart: Math.min(...bounds.map((x) => x.xStart)),
+                    xEnd: Math.max(...bounds.map((x) => x.xEnd)),
+                  };
                   return (
                     <g>
                       <rect
@@ -490,7 +500,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                         fill="#9A3412"
                         fontFamily="Plus Jakarta Sans, sans-serif"
                       >
-                        Boucle · Mesure {loopMeasure}
+                        Boucle · {last === loopMeasure ? `Mesure ${loopMeasure}` : `Mesures ${loopMeasure} à ${last}`}
                       </text>
                     </g>
                   );

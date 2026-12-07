@@ -148,6 +148,8 @@ export interface PhraseTelemetry {
   playedBpm: number;
   isLoopAttempt: boolean;
   loopMeasure?: number;
+  /** Dernière mesure de la boucle, quand elle en couvre plusieurs. */
+  loopEndMeasure?: number;
   noteMetrics: NotePerformanceMetric[];
   aggregate: {
     meanAbsCents: number;

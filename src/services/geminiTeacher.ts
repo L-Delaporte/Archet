@@ -287,6 +287,7 @@ export async function evaluatePhraseWithGemini(
       playedBpm: telemetry.playedBpm,
       isLoopAttempt: Boolean(telemetry.isLoopAttempt),
       loopMeasure: telemetry.loopMeasure ?? null,
+      loopEndMeasure: telemetry.loopEndMeasure ?? telemetry.loopMeasure ?? null,
     },
     pedagogical_profile: profileGuidance[telemetry.profile] ?? profileGuidance.bienveillant,
     aggregate_metrics: telemetry.aggregate,

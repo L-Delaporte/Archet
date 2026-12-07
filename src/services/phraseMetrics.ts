@@ -237,6 +237,7 @@ export interface TelemetryContext {
   playMode: PracticePlayMode;
   playedBpm: number;
   loopMeasure: number | null;
+  loopEndMeasure?: number | null;
 }
 
 /** Résumé de la phrase : moyennes de justesse, nuances, articulation, mesure la plus fragile. */
@@ -288,6 +289,10 @@ export function buildPhraseTelemetry(noteMetrics: NotePerformanceMetric[], ctx: 
     playedBpm: ctx.playedBpm,
     isLoopAttempt: ctx.loopMeasure !== null,
     loopMeasure: ctx.loopMeasure ?? undefined,
+    loopEndMeasure:
+      ctx.loopMeasure !== null && ctx.loopEndMeasure != null && ctx.loopEndMeasure !== ctx.loopMeasure
+        ? ctx.loopEndMeasure
+        : undefined,
     noteMetrics,
     aggregate: {
       meanAbsCents,

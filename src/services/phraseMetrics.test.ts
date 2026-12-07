@@ -56,6 +56,15 @@ const ctxFor = (notes: ScoreNote[]) => ({
 });
 
 describe('mesures d’une phrase', () => {
+  it('une boucle de plusieurs mesures reste un fragment, avec sa dernière mesure', () => {
+    const notes = [note('a', 69)];
+    const metrics = computeNoteMetrics(notes, new Map([['a', frames(69, 40)]]), CTX);
+    const t = buildPhraseTelemetry(metrics, {...ctxFor(notes), loopMeasure: 2, loopEndMeasure: 3});
+    expect(t).toMatchObject({isLoopAttempt: true, loopMeasure: 2, loopEndMeasure: 3});
+    const single = buildPhraseTelemetry(metrics, {...ctxFor(notes), loopMeasure: 2, loopEndMeasure: 2});
+    expect(single.loopEndMeasure).toBeUndefined();
+  });
+
   it('une note non entendue n’a pas d’écart de justesse et ne fausse pas la moyenne', () => {
     const notes = [note('a', 69), note('b', 71)];
     const metrics = computeNoteMetrics(notes, new Map([['a', frames(69, 40, () => 5)]]), CTX);

@@ -26,6 +26,13 @@ import {
 import {EngravedScore} from './EngravedScore';
 import {quarterBeatsPerMeasure} from '../services/notation';
 import {QrScanner} from './QrScanner';
+import {rangeLabel, rangeShortLabel, type LoopRange} from '../services/loopRange';
+
+/** Boucle affichée par la tablette (un téléphone d'une version plus ancienne n'envoie pas la fin). */
+function loopRangeOf(state: {loopMeasure: number | null; loopEndMeasure?: number | null}): LoopRange {
+  const start = state.loopMeasure ?? 0;
+  return {start, end: state.loopEndMeasure ?? start};
+}
 
 interface TabletPupitreViewProps {
   /** Offre WebRTC reçue par l'URL `?pupitre=…` (QR du téléphone lu par l'appareil photo). */
@@ -228,7 +235,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
           sendCommand('start_phrase');
           flashPedalFeedback(
             liveState.loopMeasure !== null
-              ? `Pédale · Boucle M.${liveState.loopMeasure}`
+              ? `Pédale · Boucle ${rangeShortLabel(loopRangeOf(liveState))}`
               : 'Pédale · Lancement phrase',
           );
         }
@@ -479,7 +486,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                     <>
                       <span aria-hidden="true">·</span>
                       <span className="font-semibold text-[#9A3412]">
-                        Boucle Mesure {liveState.loopMeasure}
+                        Boucle {rangeLabel(loopRangeOf(liveState))}
                       </span>
                     </>
                   )}
@@ -546,6 +553,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                 piece={liveState.piece}
                 activeNoteIndex={liveState.activeNoteIndex}
                 loopMeasure={liveState.loopMeasure}
+                loopEndMeasure={liveState.loopEndMeasure ?? null}
                 noteMetrics={liveState.noteMetrics}
                 measuresPerSystem={4}
                 onSelectNote={(note) =>
@@ -582,7 +590,9 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                   type="button"
                   onClick={() => sendCommand('select_measure', m)}
                   className={`inline-flex min-h-[40px] min-w-[52px] items-center justify-center rounded-xl px-3.5 py-1.5 font-mono text-xs font-semibold transition-colors tabular-nums whitespace-nowrap ${
-                    liveState.loopMeasure === m
+                    liveState.loopMeasure !== null &&
+                    m >= liveState.loopMeasure &&
+                    m <= (liveState.loopEndMeasure ?? liveState.loopMeasure)
                       ? 'bg-[#9A3412] text-white'
                       : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'
                   }`}
@@ -673,7 +683,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                 >
                   <Mic className="h-4 w-4 shrink-0" />
                   {liveState.loopMeasure !== null
-                    ? `Lancer M.${liveState.loopMeasure}`
+                    ? `Lancer ${rangeShortLabel(loopRangeOf(liveState))}`
                     : 'Lancer la phrase'}
                 </button>
               )}

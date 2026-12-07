@@ -29,6 +29,15 @@ import {GlossaryText} from './GlossaryText';
 import {useWakeLock} from '../hooks/useWakeLock';
 import {setAppBusy} from '../services/appUpdate';
 import {
+  bridgeRange,
+  measureList,
+  normalizeLoopRange,
+  notesInRange,
+  rangeLabel,
+  rangeObjectLabel,
+  type LoopRange,
+} from '../services/loopRange';
+import {
   computeTargetCentsError,
   isMinorKey,
   type LiveAudioFrame,
@@ -128,7 +137,12 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const [activeNoteIndex, setActiveNoteIndex] = useState(-1);
   const [isPlayingRef, setIsPlayingRef] = useState(false);
   const [droneActive, setDroneActive] = useState(profile.autoDrone);
-  const [loopMeasure, setLoopMeasure] = useState<number | null>(initialLoopMeasure);
+  // Fragment travaillé (une mesure, ou la mesure et ses voisines) ; null = toute la phrase.
+  const [loopRange, setLoopRange] = useState<LoopRange | null>(() =>
+    normalizeLoopRange(measureList(piece.notes), initialLoopMeasure),
+  );
+  const loopMeasure = loopRange?.start ?? null;
+  const loopEndMeasure = loopRange?.end ?? null;
   const [consecutiveLoopPasses, setConsecutiveLoopPasses] = useState(0);
   const [loopReadyToChain, setLoopReadyToChain] = useState(false);
   const [liveFrame, setLiveFrame] = useState<LiveAudioFrame | null>(null);
@@ -245,10 +259,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const remoteHandlerRef = useRef<(cmd: PupitreRemoteCommand, value: unknown) => void>(() => {});
 
   const activeNotes = useMemo(() => {
-    if (loopMeasure === null) return piece.notes;
-    const subset = piece.notes.filter((n) => n.measure === loopMeasure);
-    return subset.length > 0 ? subset : piece.notes;
-  }, [piece.notes, loopMeasure]);
+    return notesInRange(piece.notes, loopRange);
+  }, [piece.notes, loopRange]);
 
   const measureNumbers = useMemo(
     () => Array.from(new Set(piece.notes.map((n) => n.measure))).sort((a, b) => a - b),
@@ -284,12 +296,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     setLiveFrame(null);
     startingTakeRef.current = false;
     setIsStartingTake(false);
+    const initialRange = normalizeLoopRange(measureList(piece.notes), initialLoopMeasure);
     setBpm(
-      initialLoopMeasure !== null
+      initialRange !== null
         ? Math.max(44, Math.round(piece.targetBpm * profile.loopTempoRatio))
         : piece.targetBpm,
     );
-    setLoopMeasure(initialLoopMeasure);
+    setLoopRange(initialRange);
     setConsecutiveLoopPasses(0);
     setLoopReadyToChain(false);
     setEvaluation(null);
@@ -504,6 +517,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       playMode,
       playedBpm,
       loopMeasure,
+      loopEndMeasure,
     });
   }
 
@@ -658,7 +672,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       void submitTelemetryToTeacher(telemetry, token);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [piece, settings, bpm, loopMeasure, profile, playMode, intonationMode],
+    [piece, settings, bpm, loopMeasure, loopEndMeasure, profile, playMode, intonationMode],
   );
 
   const handleStopListening = () => {
@@ -1023,31 +1037,46 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     }
   };
 
-  const handleActivateSmartLoop = (measureNum: number) => {
-    const slowBpm = Math.max(44, Math.round(piece.targetBpm * profile.loopTempoRatio));
-    setLoopMeasure(measureNum);
-    setBpm(slowBpm);
+  /**
+   * Seul point d'entrée pour changer de fragment : le compteur de réussites et l'invitation
+   * à enchaîner appartiennent au fragment précédent, ils repartent de zéro.
+   */
+  const selectLoop = (range: LoopRange | null) => {
+    setLoopRange(range);
     setConsecutiveLoopPasses(0);
     setLoopReadyToChain(false);
-    const loopNotes = piece.notes.filter((n) => n.measure === measureNum);
-    if (loopNotes.length > 0) {
-      handlePlayReference(loopNotes, slowBpm);
-    }
+  };
+
+  const loopRangeFor = (measureNum: number) => normalizeLoopRange(measureNumbers, measureNum);
+
+  const handleActivateSmartLoop = (measureNum: number) => {
+    const range = loopRangeFor(measureNum);
+    if (!range) return;
+    const slowBpm = Math.max(44, Math.round(piece.targetBpm * profile.loopTempoRatio));
+    selectLoop(range);
+    setBpm(slowBpm);
+    handlePlayReference(notesInRange(piece.notes, range), slowBpm);
   };
 
   const handleExitLoop = () => {
-    setLoopMeasure(null);
+    selectLoop(null);
     setBpm(piece.targetBpm);
-    setConsecutiveLoopPasses(0);
-    setLoopReadyToChain(false);
+  };
+
+  /** Mesure réussie : on la rejoue avec sa voisine, au même tempo lent, pour travailler le passage. */
+  const nextBridge = loopRange ? bridgeRange(measureNumbers, loopRange) : null;
+  const handleBridgeToNextMeasure = () => {
+    if (!nextBridge) return;
+    selectLoop(nextBridge);
+    setEvaluation(null);
+    setPhase('idle');
+    handlePlayReference(notesInRange(piece.notes, nextBridge), bpm);
   };
 
   const handleChainBackToFullPhrase = () => {
     const returnTempo = Math.round(piece.targetBpm * 0.9);
-    setLoopMeasure(null);
+    selectLoop(null);
     setBpm(returnTempo);
-    setConsecutiveLoopPasses(0);
-    setLoopReadyToChain(false);
     setEvaluation(null);
     setPhase('idle');
     handlePlayReference(piece.notes, returnTempo);
@@ -1076,6 +1105,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         piece: cleanPiece,
         activeNoteIndex,
         loopMeasure,
+        loopEndMeasure,
         bpm,
         referenceA4Hz: settings.referenceA4Hz,
         phase,
@@ -1110,6 +1140,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       piece,
       activeNoteIndex,
       loopMeasure,
+      loopEndMeasure,
       bpm,
       settings.referenceA4Hz,
       settings.pureListeningMode,
@@ -1139,7 +1170,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         if (value === null) {
           handleExitLoop();
         } else if (typeof value === 'number') {
-          setLoopMeasure(value);
+          selectLoop(loopRangeFor(value));
         }
       } else if (command === 'toggle_drone') {
         setDroneActive((d) => !d);
@@ -1359,7 +1390,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               {loopMeasure !== null && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs font-semibold text-[#9A3412] tabular-nums">
-                    Mesure {loopMeasure} en boucle · {consecutiveLoopPasses}/
+                    {loopRange ? rangeLabel(loopRange) : ''} en boucle · {consecutiveLoopPasses}/
                     {profile.requiredConsecutivePasses} validé
                   </span>
                   <button
@@ -1391,9 +1422,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   key={m}
                   aria-label={`Mesure ${m}`}
                   type="button"
-                  onClick={() => setLoopMeasure(m)}
+                  onClick={() => selectLoop(loopRangeFor(m))}
+                  aria-pressed={loopMeasure !== null && loopEndMeasure !== null && m >= loopMeasure && m <= loopEndMeasure}
                   className={`inline-flex min-h-[36px] min-w-[46px] items-center justify-center rounded-lg px-2.5 py-1 font-mono text-xs font-medium transition-colors tabular-nums whitespace-nowrap ${
-                    loopMeasure === m
+                    loopMeasure !== null && loopEndMeasure !== null && m >= loopMeasure && m <= loopEndMeasure
                       ? 'bg-[#9A3412] text-white'
                       : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
                   }`}
@@ -1409,6 +1441,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               piece={piece}
               activeNoteIndex={activeNoteIndex}
               loopMeasure={loopMeasure}
+              loopEndMeasure={loopEndMeasure}
               noteMetrics={lastMetrics}
               onSelectNote={handleSelectScoreNote}
             />
@@ -1523,25 +1556,43 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           {phase === 'results' && evaluation && (
             <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
               {/* Auto-chain banner when smart loop passes required consecutive times */}
-              {loopReadyToChain && loopMeasure !== null && (
+              {loopReadyToChain && loopRange !== null && (
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#15803D]/30 bg-[#15803D]/5 px-4 py-3">
                   <div>
                     <div className="text-sm font-semibold text-[#15803D]">
-                      Mesure {loopMeasure} validée {consecutiveLoopPasses} fois de suite
+                      {rangeLabel(loopRange)} réussie{loopRange.start !== loopRange.end ? 's' : ''}
+                      {consecutiveLoopPasses > 1 ? ` ${consecutiveLoopPasses} fois de suite` : ''}
                     </div>
                     <p className="text-xs text-[#1C1917]">
-                      Réintégrez-la immédiatement dans toute la phrase à 90 % du tempo pour ancrer
-                      les enchaînements.
+                      {nextBridge
+                        ? `Travaillez maintenant le passage : ${rangeLabel(nextBridge).toLowerCase()}, au même tempo. Ou rejouez toute la phrase à 90 % du tempo.`
+                        : 'Rejouez-la maintenant dans toute la phrase, à 90 % du tempo, pour ancrer les enchaînements.'}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleChainBackToFullPhrase}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] whitespace-nowrap shrink-0"
-                  >
-                    Enchaîner sur toute la phrase
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    {nextBridge && (
+                      <button
+                        type="button"
+                        onClick={handleBridgeToNextMeasure}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] whitespace-nowrap shrink-0"
+                      >
+                        Enchaîner : {rangeLabel(nextBridge).toLowerCase()}
+                        <ArrowRight className="h-4 w-4" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleChainBackToFullPhrase}
+                      className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                        nextBridge
+                          ? 'border border-[#15803D]/40 bg-white text-[#15803D] hover:bg-[#15803D]/5'
+                          : 'bg-[#15803D] text-white hover:bg-[#166534]'
+                      }`}
+                    >
+                      Toute la phrase
+                      {!nextBridge && <ArrowRight className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -2005,8 +2056,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12] disabled:opacity-50"
                 >
                   <Mic className="h-4 w-4" />
-                  {loopMeasure !== null
-                    ? `Jouer la mesure ${loopMeasure} au micro`
+                  {loopRange !== null
+                    ? `Jouer ${rangeObjectLabel(loopRange)} au micro`
                     : playMode === 'wait'
                       ? 'Jouer au micro (la partition attend chaque note)'
                       : 'Jouer la phrase au micro'}
@@ -2341,8 +2392,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             <Mic className="h-4 w-4" />
             {phase === 'evaluating'
               ? 'Analyse de votre jeu…'
-              : loopMeasure !== null
-                ? `Jouer la mesure ${loopMeasure} au micro`
+              : loopRange !== null
+                ? `Jouer ${rangeObjectLabel(loopRange)} au micro`
                 : 'Jouer au micro'}
           </button>
         )}
