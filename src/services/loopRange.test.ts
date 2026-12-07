@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {bridgeRange, measureList, normalizeLoopRange, notesInRange, rangeLabel} from './loopRange';
+import {bridgeRange, loopStartIn, measureList, normalizeLoopRange, notesInRange, rangeLabel} from './loopRange';
 
 const notes = [0, 1, 1, 2, 3, 3, 4].map((measure, i) => ({id: `n${i}`, measure}));
 const measures = measureList(notes); // levée en mesure 0
@@ -33,12 +33,20 @@ describe('boucle sur un fragment', () => {
     expect(bridgeRange([1], {start: 1, end: 1})).toBeNull();
     expect(bridgeRange([1, 2], {start: 1, end: 1})).toBeNull();
     expect(normalizeLoopRange([1, 2], 1, 2)).toBeNull();
+    // Morceau d'une seule mesure : la « boucle » serait la phrase entière.
+    expect(normalizeLoopRange([1], 1)).toBeNull();
   });
 
   it('s’arrête à quatre mesures', () => {
     const many = [1, 2, 3, 4, 5, 6, 7, 8];
     expect(bridgeRange(many, {start: 2, end: 4})).toEqual({start: 2, end: 5});
     expect(bridgeRange(many, {start: 2, end: 5})).toBeNull();
+  });
+
+  it('un point de cours vers une mesure absente ouvre le morceau, sans proposer de la répéter', () => {
+    expect(loopStartIn(notes, 3)).toBe(3);
+    expect(loopStartIn(notes, 12)).toBeNull();
+    expect(loopStartIn(notes, undefined)).toBeNull();
   });
 
   it('nomme la plage', () => {

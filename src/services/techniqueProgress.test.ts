@@ -148,6 +148,20 @@ describe('conditions de validation d’un exercice', () => {
 });
 
 describe('exercices ajoutés après coup', () => {
+  it('les variations rythmiques des niveaux 0 et 1 ne renvoient pas un élève du niveau 3 aux cordes à vide', () => {
+    const niveau3 = TECHNICAL_EXERCISES.filter((e) => e.pathLevel === 3 && !LATER_ADDITIONS.has(e.id));
+    const eleve = [
+      ...TECHNICAL_EXERCISES.filter((e) => (e.pathLevel ?? 0) <= 2 && !LATER_ADDITIONS.has(e.id)).map((e) => e.id),
+      niveau3[0].id,
+    ];
+    expect(currentLevel(eleve, 0)).toBe(3);
+    expect(nextPathExercise(eleve, 0).pathLevel).toBe(3);
+    const lv = levelProgress(eleve, 0);
+    expect(lv.find((l) => l.level === 0)?.status).toBe('termine');
+    expect(lv.find((l) => l.level === 1)?.status).toBe('termine');
+  });
+
+
   // Élève qui avait tout validé jusqu'au niveau 5, et commencé le 6, avant l'ajout des exercices.
   const niveau6 = TECHNICAL_EXERCISES.filter((e) => e.pathLevel === 6);
   const ancien = [

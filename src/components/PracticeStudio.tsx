@@ -252,6 +252,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     inTuneSinceMs: number | null;
     nextNoteMatchFrames: number;
     beatMs: number;
+    /** Note répétée (même hauteur que la précédente) : on attend un nouveau coup d'archet. */
+    needsReattack?: boolean;
   } | null>(null);
 
   const pupitreClientRef = useRef<PupitreSyncClient | null>(null);
@@ -712,18 +714,21 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         return;
       }
 
+      const previous = idx > 0 ? st.notes[idx - 1] : null;
       st.localIdx = idx;
       st.noteEnteredMs = performance.now();
       st.inTuneSinceMs = null;
       st.nextNoteMatchFrames = 0;
 
       const note = st.notes[idx];
+      st.needsReattack = Boolean(previous && !previous.isRest && previous.midi === note.midi);
       currentNoteIdRef.current = note.id;
       const globalIdx = piece.notes.findIndex((n) => n.id === note.id);
       setActiveNoteIndex(globalIdx);
       if (st.mode === 'wait') {
+        const label = midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0);
         setWaitHintText(
-          `Jouez et tenez juste : ${midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0)}`,
+          st.needsReattack ? `Rejouez ${label} : un nouveau coup d’archet` : `Jouez et tenez juste : ${label}`,
         );
       } else {
         setWaitHintText(null);
@@ -790,6 +795,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           const expectedDurMs = currentNote.durationBeats * ws.beatMs;
 
           if (ws.mode === 'wait') {
+            // Même note que la précédente : la tenir ne suffit pas, il faut la rejouer. Sans
+            // nouveau coup d'archet détecté, on avance quand même après sa durée écrite.
+            if (ws.needsReattack) {
+              if (frame.onsetDetected) ws.needsReattack = false;
+              else if (elapsedOnNoteMs < expectedDurMs) return;
+              else ws.needsReattack = false;
+            }
             if (frame.frequency) {
               const err = computeTargetCentsError({
                 measuredFreq: frame.frequency,

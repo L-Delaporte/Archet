@@ -82,6 +82,7 @@ import {TechniqueView} from './components/TechniqueView';
 import {lazyWithReload} from './services/lazyWithReload';
 import {clearStorageError, useStorageError} from './services/storageHealth';
 import {useOtherTabsOpen} from './services/tabPresence';
+import {loopStartIn} from './services/loopRange';
 
 // Écrans rarement ouverts : chargés seulement quand on en a besoin.
 const RepertoireView = lazyWithReload(() =>
@@ -490,7 +491,7 @@ export default function App() {
     if (wp.targetPieceId) {
       const repPiece = fullRepertoire.find((p) => p.id === wp.targetPieceId);
       if (repPiece) {
-        return {piece: repPiece, loopMeasure: wp.targetMeasure ?? null};
+        return {piece: repPiece, loopMeasure: loopStartIn(repPiece.notes, wp.targetMeasure)};
       }
     }
     const pillarExercises = TECHNICAL_EXERCISES.filter(
@@ -509,7 +510,7 @@ export default function App() {
         ? directRecommended
         : nextUncompletedInPillar ?? directRecommended ?? pillarExercises[0]) ??
       fullRepertoire[0];
-    return {piece: chosen, loopMeasure: wp.targetMeasure ?? null};
+    return {piece: chosen, loopMeasure: chosen ? loopStartIn(chosen.notes, wp.targetMeasure) : null};
   };
 
   const nextRecommendedTarget = useMemo((): {piece: ScorePiece; loopMeasure: number | null} => {

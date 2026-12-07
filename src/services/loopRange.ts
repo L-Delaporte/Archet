@@ -34,11 +34,16 @@ export function normalizeLoopRange(
 ): LoopRange | null {
   if (start === null || start === undefined || !measures.includes(start)) return null;
   const last = end !== null && end !== undefined && measures.includes(end) && end >= start ? end : start;
-  if (measures[0] === start && measures[measures.length - 1] === last && measures.length > 1) {
-    // La plage couvre tout : c'est la phrase entière.
+  if (measures[0] === start && measures[measures.length - 1] === last) {
+    // La plage couvre tout (ou le morceau n'a qu'une mesure) : c'est la phrase entière.
     return null;
   }
   return {start, end: last};
+}
+
+/** Mesure à faire répéter dans ce morceau, ou null si elle n'y existe pas (ou qu'elle est tout le morceau). */
+export function loopStartIn(notes: Pick<ScoreNote, 'measure'>[], measure: number | null | undefined): number | null {
+  return normalizeLoopRange(measureList(notes), measure)?.start ?? null;
 }
 
 export function notesInRange<T extends Pick<ScoreNote, 'measure'>>(notes: T[], range: LoopRange | null): T[] {

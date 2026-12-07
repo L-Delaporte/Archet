@@ -39,6 +39,7 @@ import {useWakeLock} from '../hooks/useWakeLock';
 import {setAppBusy} from '../services/appUpdate';
 import {describeMicError} from '../services/micErrors';
 import {useActiveGeminiApiKey} from '../services/geminiKey';
+import {loopStartIn} from '../services/loopRange';
 import {AiInfoButton} from './AiInfoButton';
 import {describeAiFailure, INLINE_AUDIO_MAX_BYTES, loadGemini, withTimeout} from '../services/geminiLazy';
 import type {
@@ -356,11 +357,13 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   const resolveWorkPointTarget = (
     wp: WorkPoint,
   ): {piece: ScorePiece | undefined; loopMeasure: number | null; label: string} => {
-    const loopMeasure = wp.targetMeasure ?? parseMeasureNumber(wp.measureRef);
+    const wantedMeasure = wp.targetMeasure ?? parseMeasureNumber(wp.measureRef);
 
     if (wp.targetPieceId) {
       const repPiece = repertoire.find((r) => r.id === wp.targetPieceId);
       if (repPiece) {
+        // Mesure lue dans le texte du cours : on ne propose de la répéter que si elle existe.
+        const loopMeasure = loopStartIn(repPiece.notes, wantedMeasure);
         return {
           piece: repPiece,
           loopMeasure,
@@ -376,6 +379,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       return clean.length >= 5 && textHaystack.includes(clean);
     });
     if (matchedRep) {
+      const loopMeasure = loopStartIn(matchedRep.notes, wantedMeasure);
       return {
         piece: matchedRep,
         loopMeasure,
