@@ -359,6 +359,15 @@ function bars(
   return out;
 }
 
+/** Chaque note jouée en « ti-ti ta » : deux croches puis une noire (2 temps). */
+function titiTa(notes: Array<[number, string]>): Array<[number, number, string]> {
+  return notes.flatMap(([midi, f]): Array<[number, number, string]> => [
+    [midi, 0.5, f],
+    [midi, 0.5, f],
+    [midi, 1, f],
+  ]);
+}
+
 /** Notes par paires inégales : « long » = croche pointée + double, « court » = l'inverse. */
 function dotted(notes: Array<[number, string]>, first: 'long' | 'court'): Array<[number, number, string]> {
   return notes.map(([midi, f], i) => {
@@ -1896,6 +1905,78 @@ const NEW_EXERCISES: NewExercise[] = [
       4,
     ),
   },
+  // ===================== AJOUTS : variations rythmiques =====================
+  {
+    id: 'path-0-variations-vide',
+    title: 'Variations rythmiques sur les cordes à vide',
+    pillar: 'archet_dynamiques',
+    level: 0,
+    order: 8,
+    techniqueFocus: 'Trois rythmes sur La et Mi : « ti-ti ta », « ta ti-ti », « ti-ti ti-ti »',
+    pedagogicalGoal:
+      'Faire entendre trois rythmes différents sur les cordes à vide, avec un archet court et régulier, avant de les jouer sur une mélodie.',
+    steps: [
+      'Dites d’abord le rythme à voix haute avec le métronome : « ti-ti ta », puis « ta ti-ti », puis « ti-ti ti-ti ».',
+      'Croches (« ti ») : peu d’archet, au milieu. Noire (« ta ») : un peu plus d’archet, sans appuyer.',
+      'Chaque rythme se joue une mesure sur La, puis une mesure sur Mi : levez à peine le coude pour changer de corde.',
+      'Le son reste le même sur la note courte et sur la longue.',
+    ],
+    keySignature: 'La majeur',
+    sharpsOrFlats: 3,
+    targetBpm: 60,
+    droneMidi: 69,
+    notes: bars(
+      [
+        // « ti-ti ta » : deux croches, une noire.
+        [69, 0.5, '0'], [69, 0.5, '0'], [69, 1, '0'], [69, 0.5, '0'], [69, 0.5, '0'], [69, 1, '0'],
+        [76, 0.5, '0'], [76, 0.5, '0'], [76, 1, '0'], [76, 0.5, '0'], [76, 0.5, '0'], [76, 1, '0'],
+        // « ta ti-ti » : une noire, deux croches.
+        [69, 1, '0'], [69, 0.5, '0'], [69, 0.5, '0'], [69, 1, '0'], [69, 0.5, '0'], [69, 0.5, '0'],
+        [76, 1, '0'], [76, 0.5, '0'], [76, 0.5, '0'], [76, 1, '0'], [76, 0.5, '0'], [76, 0.5, '0'],
+        // « ti-ti ti-ti » : croches régulières.
+        ...Array.from({length: 8}, (): [number, number, string] => [69, 0.5, '0']),
+        ...Array.from({length: 8}, (): [number, number, string] => [76, 0.5, '0']),
+        [69, 4, '0'],
+      ],
+      4,
+    ),
+  },
+  {
+    id: 'path-1-variations-melodie',
+    title: 'Ah ! vous dirai-je, maman, en rythme « ti-ti ta »',
+    pillar: 'archet_dynamiques',
+    level: 1,
+    order: 9,
+    techniqueFocus: 'Un rythme connu posé sur chaque note de la mélodie',
+    pedagogicalGoal:
+      'Jouer chaque note de la mélodie en « ti-ti ta » : la main gauche a le temps de préparer le doigt suivant, l’archet reste régulier.',
+    steps: [
+      'Jouez d’abord la variation « ti-ti ta » des cordes à vide (niveau 0) pour retrouver le rythme.',
+      'Chaque note de l’air se joue trois fois : deux croches, puis une noire.',
+      'Posez le doigt suivant pendant la noire, avant de changer de note.',
+      'Les notes longues de fin de phrase durent 4 temps : tout l’archet, sans s’arrêter.',
+      'Terminez par l’air en notes simples : il doit sembler plus facile.',
+    ],
+    keySignature: 'La majeur',
+    sharpsOrFlats: 3,
+    targetBpm: 66,
+    droneMidi: 69,
+    notes: bars(
+      [
+        // Variation : chaque noire devient « ti-ti ta », chaque blanche une ronde.
+        ...titiTa([[69, '0'], [69, '0'], [76, '0'], [76, '0'], [78, '1'], [78, '1']]),
+        [76, 4, '0'],
+        ...titiTa([[74, '3'], [74, '3'], [73, '2'], [73, '2'], [71, '1'], [71, '1']]),
+        [69, 4, '0'],
+        // Le thème, en notes simples.
+        [69, 1, '0'], [69, 1, '0'], [76, 1, '0'], [76, 1, '0'],
+        [78, 1, '1'], [78, 1, '1'], [76, 2, '0'],
+        [74, 1, '3'], [74, 1, '3'], [73, 1, '2'], [73, 1, '2'],
+        [71, 1, '1'], [71, 1, '1'], [69, 2, '0'],
+      ],
+      4,
+    ),
+  },
 ];
 
 function buildNewExercise(def: NewExercise): ScorePiece {
@@ -1966,6 +2047,8 @@ export const LATER_ADDITIONS = new Set([
   'path-3-rythmes-pointes',
   'path-4-re-mineur',
   'path-5-sol-mineur-2oct',
+  'path-0-variations-vide',
+  'path-1-variations-melodie',
 ]);
 
 /** Tous les exercices du parcours, dans l'ordre : niveau, puis ordre dans le niveau. */
