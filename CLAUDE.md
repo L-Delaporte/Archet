@@ -18,13 +18,17 @@ L'Archet is an installable PWA that acts as a virtual violin teacher: real-time 
 
 Tests run in the `node` environment (`vitest.config.ts`, separate from `vite.config.ts` so PWA/Tailwind plugins aren't loaded). They cover `src/**/*.test.ts` and `tests/**/*.test.ts`; there are no component tests. IndexedDB is simulated with `import 'fake-indexeddb/auto'`, and `src/test-utils/memoryStorage.ts` installs an in-memory `localStorage`.
 
-CI: `verifications.yml` runs `npm run lint` + `npm test` on every PR and push to `main`; `pages.yml` only builds and publishes (no checks).
+## Workflow (solo, no PRs)
+
+- `main` on GitHub = the stable version: every push to `main` runs `pages.yml`, which runs `npm run lint` + `npm test` and only then builds and deploys to GitHub Pages (a failed check publishes nothing). There is no other CI and no PR previews.
+- Local work on the next version happens on the `suivante` branch. Don't push unless the user asks.
+- To publish: on `suivante`, run `npm run lint`, `npm test`, `npm run build`; then `git checkout main && git merge suivante && git push`, and go back to `suivante`. A hotfix for the stable version goes on `main` directly, then gets merged into `suivante`.
 
 `docs/audit-2026-12.md` is the running audit + prioritized action plan (section 6, "Lots" with checkboxes, ticked as fixes land). When a change addresses one of its items, tick it there.
 
 ## Architecture
 
-**No backend for data or AI.** `server.ts` only serves the app (Vite in dev, `dist/` in prod) plus `/api/health`; it exports `startServer()` so `tests/server.test.ts` can start it without the frontend. Production is a static build on GitHub Pages (`.github/workflows/pages.yml`), which also builds every open same-repo PR to `/Archet/pr-<N>/` (triggered via the `pr-apercu.yml` signal workflow). The workbox `navigateFallbackAllowlist` in `vite.config.ts` keeps the main service worker from hijacking those preview paths.
+**No backend for data or AI.** `server.ts` only serves the app (Vite in dev, `dist/` in prod) plus `/api/health`; it exports `startServer()` so `tests/server.test.ts` can start it without the frontend. Production is a static build on GitHub Pages (`.github/workflows/pages.yml`). The workbox `navigateFallbackAllowlist` in `vite.config.ts` still excludes `pr-<N>/` paths, a harmless leftover from the former PR previews.
 
 **Storage layering** (`src/services/`):
 - `localDb.ts` — IndexedDB key/value store loaded fully into memory by `initLocalDb()` *before* the first React render (`src/main.tsx`), so reads (`kvGet`) are synchronous and usable in state initializers; writes update the cache then persist in order in the background. Falls back to localStorage, then memory. Migrates legacy `larchet_v1_*` localStorage keys on first run.
