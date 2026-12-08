@@ -1,0 +1,31 @@
+# Vérifie chaque PR et chaque envoi sur main : types (tsc) et tests (vitest).
+# Séparé de pages.yml, qui tourne depuis main avec les droits d'écriture Pages.
+name: Vérifications
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verifications-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Installer
+        run: bun install --frozen-lockfile
+      - name: Types
+        run: npm run lint
+      - name: Tests
+        run: npm test

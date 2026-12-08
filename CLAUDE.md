@@ -18,6 +18,10 @@ L'Archet is an installable PWA that acts as a virtual violin teacher: real-time 
 
 Tests run in the `node` environment (`vitest.config.ts`, separate from `vite.config.ts` so PWA/Tailwind plugins aren't loaded). They cover `src/**/*.test.ts` and `tests/**/*.test.ts`; there are no component tests. IndexedDB is simulated with `import 'fake-indexeddb/auto'`, and `src/test-utils/memoryStorage.ts` installs an in-memory `localStorage`.
 
+CI: `verifications.yml` runs `npm run lint` + `npm test` on every PR and push to `main`; `pages.yml` only builds and publishes (no checks).
+
+`docs/audit-2026-12.md` is the running audit + prioritized action plan (section 6, "Lots" with checkboxes, ticked as fixes land). When a change addresses one of its items, tick it there.
+
 ## Architecture
 
 **No backend for data or AI.** `server.ts` only serves the app (Vite in dev, `dist/` in prod) plus `/api/health`; it exports `startServer()` so `tests/server.test.ts` can start it without the frontend. Production is a static build on GitHub Pages (`.github/workflows/pages.yml`), which also builds every open same-repo PR to `/Archet/pr-<N>/` (triggered via the `pr-apercu.yml` signal workflow). The workbox `navigateFallbackAllowlist` in `vite.config.ts` keeps the main service worker from hijacking those preview paths.
@@ -28,6 +32,7 @@ Tests run in the `node` environment (`vitest.config.ts`, separate from `vite.con
 - `syncMerge.ts` — pure merge of two snapshots: last-write-wins per item by clock (deletions included); session history and validated exercises are unioned.
 - `driveSync.ts` — optional Google Drive sync, browser-only via Google Identity Services, scope `drive.appdata`, single `larchet-sync.json` file. Needs `VITE_GOOGLE_CLIENT_ID` at build time (empty = feature disabled).
 - `mediaStore.ts` — large blobs (score preview images, lesson audio, drafts) in a separate IndexedDB store; not synced. `trash.ts` keeps deleted items + their media locally until restored/purged.
+- `storageHealth.ts` surfaces failed device writes (quota full, strict private mode) to the UI; `tabPresence.ts` warns when the app is open in several tabs, since each tab holds its data in memory and rewrites it.
 
 **Gemini** is called directly from the browser with the user's own API key (`geminiKey.ts`, stored only in localStorage, never in settings/backup/sync). `geminiTeacher.ts` holds the calls; it is loaded lazily via `geminiLazy.ts` to keep `@google/genai` out of the startup bundle. The model names in its header comment were verified — don't "correct" them. `offlineEvaluator.ts` produces the same `TeacherEvaluation` contract deterministically when AI is unavailable.
 
@@ -37,7 +42,7 @@ Tests run in the `node` environment (`vitest.config.ts`, separate from `vite.con
 
 **App updates**: the PWA uses `registerType: 'prompt'`; `appUpdate.ts` defers applying a new service worker until nothing is "busy" (`setAppBusy` — lesson recording, phrase being played/analysed). `staleChunk.ts` / `lazyWithReload.ts` reload once when a lazily-imported chunk from an old deploy is missing.
 
-**UI**: `src/App.tsx` is the shell (tabs, global state); large views live in `src/components/` (`PracticeStudio`, `RepertoireView`, `LessonsView`, `TechniqueView`, …), some lazy-loaded. Static pedagogical content is in `src/data/` (`curriculum.ts`, `techniquePath.ts`, `repertoirePath.ts`); shared types in `src/types.ts`. Real-time audio analysis is `audioEngine.ts`. Path alias `@/` maps to the repo root.
+**UI**: `src/App.tsx` is the shell (tabs, global state); large views live in `src/components/` (`PracticeStudio`, `RepertoireView`, `LessonsView`, `TechniqueView`, …), some lazy-loaded. Static pedagogical content is in `src/data/` (`curriculum.ts`, `techniquePath.ts`, `repertoirePath.ts`); shared types in `src/types.ts`. Real-time audio analysis is `audioEngine.ts`; per-note metrics are computed after the take in pure services (`phraseMetrics.ts`, and `phraseAlignment.ts`, which re-aligns metronome takes with one global mic-latency offset learned per device under a local-only key). Path alias `@/` maps to the repo root.
 
 ## Environment
 
