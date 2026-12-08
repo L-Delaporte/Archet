@@ -59,6 +59,29 @@ export function pitchDriftCents(centsInOrder: number[]): number {
   return Math.sqrt(smooth.reduce((a, b) => a + (b - mean) ** 2, 0) / smooth.length);
 }
 
+/**
+ * Correction d'octave guidée par la partition (audit A16) : le détecteur saute parfois à
+ * l'octave sur deux ou trois trames de suite, que le filtre du micro (médiane de 3) laisse
+ * passer. Quand la plupart des trames sont bien dans l'octave attendue, celles qui tombent
+ * pile une octave au-dessus ou au-dessous sont ramenées. Une note vraiment jouée à l'octave
+ * (majorité des trames) n'est pas touchée.
+ */
+export function foldOctaveGlitches(pitched: LiveAudioFrame[], expectedMidi: number): LiveAudioFrame[] {
+  if (pitched.length === 0) return pitched;
+  const midiOf = (f: LiveAudioFrame) => f.midi! + f.cents / 100;
+  const inOctave = pitched.filter((f) => Math.abs(midiOf(f) - expectedMidi) <= 1).length;
+  if (inOctave * 2 < pitched.length) return pitched;
+  return pitched.map((f) => {
+    const m = midiOf(f);
+    for (const shift of [12, -12]) {
+      if (Math.abs(m - shift - expectedMidi) <= 0.6) {
+        return {...f, frequency: f.frequency! / 2 ** (shift / 12), midi: f.midi! - shift};
+      }
+    }
+    return f;
+  });
+}
+
 export function computeNoteMetric(
   note: ScoreNote,
   frames: LiveAudioFrame[],
@@ -66,7 +89,10 @@ export function computeNoteMetric(
 ): NotePerformanceMetric {
   const tol = ctx.toleranceCents;
   const preferFlats = ctx.sharpsOrFlats < 0;
-  const pitched = frames.filter((f) => f.frequency !== null && f.midi !== null);
+  const pitched = foldOctaveGlitches(
+    frames.filter((f) => f.frequency !== null && f.midi !== null),
+    note.midi,
+  );
 
   const base: NotePerformanceMetric = {
     noteId: note.id,

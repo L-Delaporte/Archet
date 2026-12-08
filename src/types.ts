@@ -294,6 +294,8 @@ export interface AppSettings {
   mfCalibratedIso?: string;
   pureListeningMode: boolean; // Hide live needle during phrase to train the ear
   metronomeEnabled: boolean;
+  /** Accompagnement de piano (accords déduits de la mélodie) avec le modèle et les prises. */
+  accompanimentEnabled?: boolean;
   droneEnabled: boolean;
   cloudProvider: CloudProviderId;
   cloudSyncEndpoint?: string;
