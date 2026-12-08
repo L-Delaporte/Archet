@@ -17,7 +17,13 @@ import {PEDAGOGICAL_PROFILES} from '../data/curriculum';
 import type {DriveSyncStatus} from '../App';
 import type {DriveMeta} from '../services/driveSync';
 import {getLocalBackend} from '../services/localDb';
-import {buildBackupPayload, restoreFromBackupJson, type RestoredData} from '../services/storage';
+import {
+  buildBackupPayload,
+  loadTakeOffsetMs,
+  restoreFromBackupJson,
+  saveTakeOffsetMs,
+  type RestoredData,
+} from '../services/storage';
 import type {
   AppSettings,
   IntonationMode,
@@ -210,6 +216,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         intonationMode={activeIntonation}
         onChangeA4Hz={(hz) => onUpdateSettings({referenceA4Hz: hz})}
       />
+
+      <MicLagSettings />
 
       {/* Clé API Gemini personnelle */}
       <GeminiKeySettings />
@@ -573,3 +581,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     </div>
   );
 };
+
+/**
+ * Retard du micro appris pendant les prises au métronome (voir phraseAlignment.ts).
+ * Rien à régler : on l'affiche, et on peut l'oublier après un changement de micro.
+ */
+function MicLagSettings() {
+  const [lagMs, setLagMs] = useState(() => loadTakeOffsetMs());
+  return (
+    <div className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
+      <h2 className="font-display text-lg font-semibold text-[#1C1917]">Retard du micro</h2>
+      <p className="mt-1.5 text-sm leading-relaxed text-[#57534E]">
+        Au métronome, le son arrive au téléphone un peu après le clic (micro, analyse, temps de
+        réaction). L’Archet mesure ce retard à chaque prise et en tient compte : aucune note
+        n’est comptée fausse parce qu’elle a commencé un peu tard.
+      </p>
+      <p className="mt-2 text-sm font-medium text-[#1C1917]" aria-live="polite">
+        {lagMs === undefined
+          ? 'Pas encore mesuré : il le sera à votre première prise au métronome.'
+          : `Retard mesuré sur cet appareil : environ ${lagMs} ms.`}
+      </p>
+      {lagMs !== undefined && (
+        <button
+          type="button"
+          onClick={() => {
+            saveTakeOffsetMs(undefined);
+            setLagMs(undefined);
+          }}
+          className="mt-3 inline-flex min-h-[44px] items-center rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-4 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+        >
+          Remesurer (après un changement de micro ou d’écouteurs)
+        </button>
+      )}
+    </div>
+  );
+}

@@ -50,6 +50,11 @@ import {
 import {evaluatePhraseLocallyOffline, checkPhraseAgainstProfile} from '../services/offlineEvaluator';
 import {buildPhraseTelemetry, computeNoteMetrics, FORTE_MIN_DB, measuredBpm, PIANO_MAX_DB} from '../services/phraseMetrics';
 import {choosePhrasePriorities} from '../services/phrasePriorities';
+import {assignFramesToNotes, estimateTakeOffset, noteWindows, updateLearnedOffset, type NoteWindow} from '../services/phraseAlignment';
+import {loadTakeOffsetMs, saveTakeOffsetMs} from '../services/storage';
+import {nextTempoStep} from '../services/tempoLadder';
+import {harmonizeRange} from '../services/accompaniment';
+import {describeLiveCents, describeLiveVolume, livePitchForNote} from '../services/liveDescriptions';
 import {
   breakStore,
   practiceMinutes,
@@ -84,21 +89,6 @@ import type {
 } from '../types';
 import {EngravedScore} from './EngravedScore';
 import {quarterBeatsPerMeasure} from '../services/notation';
-
-/** Écart de justesse en direct, en mots simples. */
-function describeLiveCents(cents: number, tolerance: number): string {
-  const abs = Math.abs(cents);
-  if (abs <= tolerance * 0.6) return 'Juste';
-  const dir = cents > 0 ? 'haut' : 'bas';
-  return abs > tolerance * 1.7 ? `Trop ${dir}` : `Un peu ${dir}`;
-}
-
-/** Volume en direct comparé au niveau sonore réglé (mf), mêmes seuils que le bilan. */
-function describeLiveVolume(relativeDb: number): string {
-  if (relativeDb <= PIANO_MAX_DB) return 'Doux (p)';
-  if (relativeDb >= FORTE_MIN_DB) return 'Fort (f)';
-  return 'Moyen (mf)';
-}
 
 interface PracticeStudioProps {
   piece: ScorePiece;
@@ -144,8 +134,37 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const loopMeasure = loopRange?.start ?? null;
   const loopEndMeasure = loopRange?.end ?? null;
   const [consecutiveLoopPasses, setConsecutiveLoopPasses] = useState(0);
+  // Phrase entière réussie au micro en regardant l'aiguille : on propose de la rejouer à l'oreille.
+  const [suggestEarOnly, setSuggestEarOnly] = useState(false);
+  // Phrase réussie sous le tempo cible : palier suivant proposé.
+  const [tempoStepOffer, setTempoStepOffer] = useState<number | null>(null);
+  // Accompagnement seul, en boucle, pour jouer avec lui (sans analyse).
+  const [isPlayingAccompLoop, setIsPlayingAccompLoop] = useState(false);
+  const accompLoopRef = useRef(false);
+  accompLoopRef.current = isPlayingAccompLoop;
+  // Accompagnement coupé, autre pièce, autre tempo ou autre plage : la boucle s'arrête
+  // (sinon elle continuerait avec d'anciens réglages, ou sans bouton pour l'arrêter).
+  useEffect(() => {
+    if (!accompLoopRef.current) return;
+    violinSynth.stopSequence();
+    setIsPlayingAccompLoop(false);
+  }, [settings.accompanimentEnabled, piece.id, bpm, loopRange]);
   const [loopReadyToChain, setLoopReadyToChain] = useState(false);
   const [liveFrame, setLiveFrame] = useState<LiveAudioFrame | null>(null);
+  // Écart en direct par rapport à la note attendue, comme dans le bilan.
+  const livePitch = liveFrame
+    ? livePitchForNote(
+        liveFrame,
+        activeNoteIndex >= 0 ? piece.notes[activeNoteIndex] : null,
+        {
+          referenceA4Hz: settings.referenceA4Hz,
+          intonationMode,
+          sharpsOrFlats: piece.sharpsOrFlats,
+          minor: isMinorKey(piece.keySignature),
+        },
+        activeNoteIndex > 0 ? piece.notes[activeNoteIndex - 1] : null,
+      )
+    : null;
   /** Dernière trame reçue, même quand l'affichage n'est pas rafraîchi (limité à ~15 Hz). */
   const liveFrameRef = useRef<LiveAudioFrame | null>(null);
   const lastLiveFrameRenderRef = useRef(0);
@@ -241,6 +260,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const capturedSamplesRef = useRef<Map<string, LiveAudioFrame[]>>(new Map());
   const currentNoteIdRef = useRef<string | null>(null);
   const phraseStartTimeRef = useRef<number>(0);
+  // Mode métronome : toutes les trames de la prise et les fenêtres prévues par la partition,
+  // pour attribuer les trames aux notes après coup, une fois le décalage du micro mesuré.
+  const takeTimelineRef = useRef<LiveAudioFrame[]>([]);
+  const metronomeWindowsRef = useRef<NoteWindow[] | null>(null);
 
   // Adaptive / Wait-Mode cursor state refs
   const waitStateRef = useRef<{
@@ -414,12 +437,16 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     const targetNotes = notesOverride ?? activeNotes;
     const targetTempo = bpmOverride ?? bpm;
     setIsPlayingRef(true);
+    setIsPlayingAccompLoop(false);
     violinSynth.playNotesSequence({
       notes: targetNotes,
       bpm: targetTempo,
       referenceA4Hz: settings.referenceA4Hz,
       intonationMode,
       sharpsOrFlats: piece.sharpsOrFlats,
+      chords: settings.accompanimentEnabled
+        ? harmonizeRange(piece.notes, targetNotes, piece.sharpsOrFlats, isMinorKey(piece.keySignature))
+        : undefined,
       onNoteIndex: (localIdx) => {
         if (localIdx < 0) {
           setActiveNoteIndex(-1);
@@ -434,6 +461,26 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         setActiveNoteIndex(-1);
       },
     });
+  };
+
+  /** Accompagnement seul, en boucle sur la phrase ou la plage choisie, pour jouer avec lui. */
+  const handleToggleAccompLoop = () => {
+    if (isPlayingAccompLoop) {
+      violinSynth.stopSequence();
+      setIsPlayingAccompLoop(false);
+      return;
+    }
+    if (isPlayingRef) {
+      setIsPlayingRef(false);
+      setActiveNoteIndex(-1);
+    }
+    violinSynth.playAccompanimentLoop({
+      chords: harmonizeRange(piece.notes, activeNotes, piece.sharpsOrFlats, isMinorKey(piece.keySignature)),
+      bpm,
+      referenceA4Hz: settings.referenceA4Hz,
+      countInBeats: quarterBeatsPerMeasure(piece.timeSignature),
+    });
+    setIsPlayingAccompLoop(true);
   };
 
   const handleTogglePlayOwnTake = () => {
@@ -493,6 +540,29 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     }
   };
 
+  /**
+   * Mode métronome : recale toute la prise d'un seul décalage (retard du micro, réaction),
+   * mesuré sur l'accord des hauteurs, puis attribue les trames aux notes. Les autres modes
+   * suivent déjà l'élève en direct.
+   */
+  function alignedSamples(notes: ScoreNote[]): Map<string, LiveAudioFrame[]> {
+    const windows = metronomeWindowsRef.current;
+    metronomeWindowsRef.current = null;
+    if (playMode !== 'metronome' || !windows) return capturedSamplesRef.current;
+    const ids = new Set(notes.map((n) => n.id));
+    const learned = loadTakeOffsetMs();
+    const estimate = estimateTakeOffset(takeTimelineRef.current, windows, learned ?? 0);
+    // Avec le piano sans écouteurs, ses accords (souvent la note de la mélodie, pile à l'heure)
+    // tireraient le retard appris vers zéro : on aligne la prise, sans rien apprendre.
+    if (estimate.measured && !settings.accompanimentEnabled) {
+      saveTakeOffsetMs(updateLearnedOffset(learned, estimate.shiftMs));
+    }
+    const map = assignFramesToNotes(takeTimelineRef.current, windows, estimate.shiftMs);
+    takeTimelineRef.current = [];
+    for (const id of [...map.keys()]) if (!ids.has(id)) map.delete(id);
+    return map;
+  }
+
   function computeMetricsFromSamples(
     notes: ScoreNote[],
     samplesMap: Map<string, LiveAudioFrame[]>,
@@ -543,6 +613,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       exerciseCheck.missing = ['jouez l’exercice au micro : un essai sans micro ne compte pas'];
     }
     setExerciseResult(exerciseCheck);
+    // Pardue & McPherson 2019 : l'aiguille crée une dépendance. Une fois la phrase réussie
+    // avec elle, on invite à la rejouer sans, pour que l'oreille prenne le relais.
+    const realFullTake = passed && !simulatedTakeRef.current && loopMeasure === null;
+    // En mode Attente, l'aiguille reste affichée (elle guide la note attendue).
+    setSuggestEarOnly(realFullTake && playMode !== 'wait' && !settings.pureListeningMode);
+    // Seul le mode métronome impose le tempo : en mode souple, c'est l'élève qui le mène.
+    setTempoStepOffer(realFullTake && playMode === 'metronome' ? nextTempoStep(bpm, piece.targetBpm) : null);
     if (loopMeasure !== null) {
       if (passed) {
         setConsecutiveLoopPasses((prev) => {
@@ -670,7 +747,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       monitorRef.current?.stop();
       monitorRef.current = null;
 
-      const telemetry = computeMetricsFromSamples(notesToEvaluate, capturedSamplesRef.current);
+      const telemetry = computeMetricsFromSamples(notesToEvaluate, alignedSamples(notesToEvaluate));
       void submitTelemetryToTeacher(telemetry, token);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -749,6 +826,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     setWaitHintText(null);
     violinSynth.stopSequence();
     setIsPlayingRef(false);
+    setIsPlayingAccompLoop(false);
     if (isPlayingTake && takeAudioElRef.current) {
       takeAudioElRef.current.pause();
       setIsPlayingTake(false);
@@ -756,6 +834,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
     capturedSamplesRef.current = new Map();
     activeNotes.forEach((n) => capturedSamplesRef.current.set(n.id, []));
+    takeTimelineRef.current = [];
+    metronomeWindowsRef.current = null;
     const tol = profile.centsTolerance;
     const beatMs = (60 / bpm) * 1000;
 
@@ -783,6 +863,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           if (nid) {
             capturedSamplesRef.current.get(nid)?.push(frame);
           }
+          if (metronomeWindowsRef.current) takeTimelineRef.current.push(frame);
 
           // Adaptive Wait Mode & Flexible Rubato Score Following
           const ws = waitStateRef.current;
@@ -822,7 +903,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 ws.inTuneSinceMs = null;
                 const dirHint = err > 0 ? 'trop haut ↓' : 'trop bas ↑';
                 setWaitHintText(
-                  `${midiToFrenchLabel(currentNote.midi, piece.sharpsOrFlats < 0)} attendu (${dirHint}, ${err > 0 ? '+' : ''}${Math.round(err)} c)`,
+                  `${midiToFrenchLabel(currentNote.midi, piece.sharpsOrFlats < 0)} attendu (${dirHint})`,
                 );
               }
             } else {
@@ -922,6 +1003,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
 
     const countBeats = quarterBeatsPerMeasure(piece.timeSignature);
     setPhase('countdown');
+    const scheduleOriginMs = performance.now();
+    if (playMode === 'metronome') {
+      // Heures prévues par la partition (pas celles où chaque minuteur s'est déclenché).
+      metronomeWindowsRef.current = noteWindows(activeNotes, beatMs, scheduleOriginMs + countBeats * beatMs);
+    }
 
     for (let b = 0; b < countBeats; b++) {
       const tid = window.setTimeout(() => {
@@ -953,6 +1039,16 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     }, phraseStartMs);
     timersRef.current.push(startListenTid);
 
+    if (playMode === 'metronome' && settings.accompanimentEnabled) {
+      harmonizeRange(piece.notes, activeNotes, piece.sharpsOrFlats, isMinorKey(piece.keySignature)).forEach((c) => {
+        const tid = window.setTimeout(
+          () => violinSynth.playPianoChord(c.midis, c.durationBeats * beatMs / 1000, settings.referenceA4Hz),
+          phraseStartMs + c.startBeat * beatMs,
+        );
+        timersRef.current.push(tid);
+      });
+    }
+
     if (playMode === 'metronome') {
       let offsetMs = phraseStartMs;
       activeNotes.forEach((note) => {
@@ -969,9 +1065,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         offsetMs += durMs;
       });
 
+      // On écoute un peu après la dernière note : le son arrive avec le retard du micro.
+      const learnedLagMs = Math.max(0, Math.min(350, loadTakeOffsetMs() ?? 0));
       const endTid = window.setTimeout(() => {
         void finishLivePhrase(activeNotes);
-      }, offsetMs + 150);
+      }, offsetMs + 150 + learnedLagMs);
       timersRef.current.push(endTid);
     }
   };
@@ -1112,6 +1210,19 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const buildPupitreLiveState = useCallback(
     (frameOverride?: LiveAudioFrame | null): PupitreLiveState => {
       const f = frameOverride !== undefined ? frameOverride : liveFrameRef.current;
+      const fPitch = f
+        ? livePitchForNote(
+            f,
+            activeNoteIndex >= 0 ? piece.notes[activeNoteIndex] : null,
+            {
+              referenceA4Hz: settings.referenceA4Hz,
+              intonationMode,
+              sharpsOrFlats: piece.sharpsOrFlats,
+              minor: isMinorKey(piece.keySignature),
+            },
+            activeNoteIndex > 0 ? piece.notes[activeNoteIndex - 1] : null,
+          )
+        : null;
       const {sourcePreviewDataUrl: _ignored, ...cleanPiece} = piece;
       return {
         piece: cleanPiece,
@@ -1141,8 +1252,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
           f && f.frequency
             ? {
                 noteLabel: f.noteLabel,
-                cents: f.cents,
+                cents: fPitch?.cents ?? f.cents,
+                otherNote: fPitch?.otherNote ?? false,
                 relativeDb: f.relativeDb,
+                toleranceCents: profile.centsTolerance,
               }
             : null,
         updatedAt: Date.now(),
@@ -1162,6 +1275,8 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       isPlayingRef,
       lastMetrics,
       evaluation,
+      intonationMode,
+      profile.centsTolerance,
     ],
   );
 
@@ -1408,7 +1523,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   <button
                     type="button"
                     onClick={handleExitLoop}
-                    className="min-h-[36px] rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-3 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
+                    className="min-h-[44px] rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-3 py-1 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
                   >
                     Revenir à toute la phrase
                   </button>
@@ -1421,7 +1536,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               <button
                 type="button"
                 onClick={handleExitLoop}
-                className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`min-h-[44px] rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                   loopMeasure === null
                     ? 'bg-[#1C1917] text-white'
                     : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
@@ -1436,7 +1551,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   type="button"
                   onClick={() => selectLoop(loopRangeFor(m))}
                   aria-pressed={loopMeasure !== null && loopEndMeasure !== null && m >= loopMeasure && m <= loopEndMeasure}
-                  className={`inline-flex min-h-[36px] min-w-[46px] items-center justify-center rounded-lg px-2.5 py-1 font-mono text-xs font-medium transition-colors tabular-nums whitespace-nowrap ${
+                  className={`inline-flex min-h-[44px] min-w-[46px] items-center justify-center rounded-lg px-2.5 py-1 font-mono text-xs font-medium transition-colors tabular-nums whitespace-nowrap ${
                     loopMeasure !== null && loopEndMeasure !== null && m >= loopMeasure && m <= loopEndMeasure
                       ? 'bg-[#9A3412] text-white'
                       : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
@@ -1487,7 +1602,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                             const ws = waitStateRef.current;
                             if (ws) advanceAdaptiveCursor(ws.localIdx + 1);
                           }}
-                          className="min-h-[36px] rounded-lg px-2 underline hover:text-[#7C2D12] whitespace-nowrap"
+                          className="min-h-[44px] rounded-lg px-2 underline hover:text-[#7C2D12] whitespace-nowrap"
                         >
                           Passer cette note
                         </button>
@@ -1512,12 +1627,16 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                       <div className="rounded-xl bg-[#F9F6F0] p-2.5">
                         <div className="text-xs text-[#57534E]">Justesse</div>
                         <div className="mt-0.5 text-base font-semibold text-[#1C1917]">
-                          {liveFrame?.frequency ? describeLiveCents(liveFrame.cents, profile.centsTolerance) : '—'}
+                          {livePitch
+                            ? livePitch.otherNote
+                              ? 'Autre note'
+                              : describeLiveCents(livePitch.cents, profile.centsTolerance)
+                            : '—'}
                         </div>
-                        {liveFrame?.frequency ? (
+                        {livePitch && !livePitch.otherNote ? (
                           <div className="font-mono text-[11px] text-[#78716C] tabular-nums" title="En cents : centièmes de demi-ton">
-                            {liveFrame.cents > 0 ? '+' : ''}
-                            {liveFrame.cents} cents
+                            {livePitch.cents > 0 ? '+' : ''}
+                            {livePitch.cents} cents
                           </div>
                         ) : null}
                       </div>
@@ -1608,6 +1727,52 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 </div>
               )}
 
+              {tempoStepOffer !== null && tempoStepOffer > bpm && !loopReadyToChain && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#15803D]/30 bg-[#15803D]/5 px-4 py-3">
+                  <div>
+                    <div className="text-sm font-semibold text-[#15803D]">Réussie à {bpm}</div>
+                    <p className="text-xs text-[#1C1917]">
+                      Montez d’un petit palier vers le tempo visé ({piece.targetBpm}) : c’est en
+                      avançant par étapes qu’on ne reste pas bloqué au tempo lent.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBpm(tempoStepOffer);
+                      setTempoStepOffer(null);
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] whitespace-nowrap shrink-0"
+                  >
+                    Passer à {tempoStepOffer}
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {suggestEarOnly && !settings.pureListeningMode && !loopReadyToChain && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#15803D]/30 bg-[#15803D]/5 px-4 py-3">
+                  <div>
+                    <div className="text-sm font-semibold text-[#15803D]">Réussie avec l’aiguille</div>
+                    <p className="text-xs text-[#1C1917]">
+                      Rejouez-la maintenant sans regarder l’écran : votre oreille doit pouvoir juger
+                      seule. Le bilan dira si c’était juste.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings({pureListeningMode: true});
+                      setSuggestEarOnly(false);
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] whitespace-nowrap shrink-0"
+                  >
+                    <Ear className="h-4 w-4" />
+                    Cacher l’aiguille
+                  </button>
+                </div>
+              )}
+
               {breakMinutes !== null && (
                 <div className="mb-4 rounded-xl border border-[#1D4ED8]/25 bg-[#1D4ED8]/5 px-4 py-3" role="status">
                   <div className="text-sm font-semibold text-[#1E3A8A]">
@@ -1617,6 +1782,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     Posez le violon 3 à 5 minutes, relâchez les épaules, ouvrez et fermez la main
                     gauche. Le geste se fixe aussi pendant le repos, et les pauses évitent les tensions.
                   </p>
+                  <p className="mt-1 text-xs font-medium leading-relaxed text-[#1E3A8A]">
+                    Une douleur (poignet, épaule, cou, mâchoire) n’est jamais normale : arrêtez-vous,
+                    et si elle revient, parlez-en à votre professeur.
+                  </p>
                   <div className="mt-2 flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -1624,7 +1793,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         breakStore.set(takeBreak(breakStore.get()));
                         setBreakMinutes(null);
                       }}
-                      className="min-h-[38px] rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF]"
+                      className="min-h-[44px] rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF]"
                     >
                       Je fais une pause
                     </button>
@@ -1634,7 +1803,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         breakStore.set(snoozeBreak(breakStore.get(), Date.now()));
                         setBreakMinutes(null);
                       }}
-                      className="min-h-[38px] rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                      className="min-h-[44px] rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
                     >
                       Plus tard
                     </button>
@@ -1672,7 +1841,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelfAnswer('passe')}
-                      className="min-h-[32px] font-semibold text-[#9A3412] underline-offset-2 hover:underline"
+                      className="min-h-[44px] font-semibold text-[#9A3412] underline-offset-2 hover:underline"
                     >
                       Voir le bilan directement
                     </button>
@@ -1682,7 +1851,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         setSelfAnswer('passe');
                         onUpdateSettings({askSelfAssessment: false});
                       }}
-                      className="min-h-[32px] text-[#57534E] underline-offset-2 hover:underline"
+                      className="min-h-[44px] text-[#57534E] underline-offset-2 hover:underline"
                     >
                       Ne plus me poser la question
                     </button>
@@ -1768,7 +1937,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleSelectScoreNote(note)}
-                                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
                                     >
                                       <Volume2 className="h-3.5 w-3.5 text-[#9A3412]" />
                                       Entendre la note juste
@@ -1778,7 +1947,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleActivateSmartLoop(p.measure!)}
-                                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
                                     >
                                       <Repeat className="h-3.5 w-3.5 text-[#9A3412]" />
                                       Travailler la mesure {p.measure} lentement
@@ -1849,7 +2018,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   <button
                     type="button"
                     onClick={handleTogglePlayOwnTake}
-                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                       isPlayingTake
                         ? 'bg-[#1C1917] text-white'
                         : 'border border-[#E4DBCD] bg-white text-[#1C1917] hover:bg-[#F2ECE1]'
@@ -1870,7 +2039,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   <button
                     type="button"
                     onClick={() => handlePlayReference()}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] whitespace-nowrap"
                   >
                     <Volume2 className="h-3.5 w-3.5 text-[#9A3412]" />
                     {isPlayingRef ? 'Arrêter la référence' : 'Comparer à la référence'}
@@ -1962,12 +2131,15 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                           : '▲ À préciser'}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between text-sm">
-                    <span>Fiabilité de l’analyse</span>
-                    <span className="font-mono text-[#57534E] tabular-nums">
-                      {Math.round(evaluation.recommendedAction.confidence * 100)} %
-                    </span>
-                  </div>
+                  {/* Le bilan local donne des fiabilités fixes : on ne les affiche pas comme une mesure. */}
+                  {!evaluation.isOfflineLocal && (
+                    <div className="flex items-center justify-between text-sm">
+                      <span>Fiabilité de l’analyse</span>
+                      <span className="font-mono text-[#57534E] tabular-nums">
+                        {Math.round(evaluation.recommendedAction.confidence * 100)} %
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between text-sm">
                     <span>Action recommandée</span>
                     <span className="font-medium text-[#9A3412]">
@@ -2016,7 +2188,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     disabled={phase === 'listening' || phase === 'countdown'}
                     aria-pressed={playMode === mode.id}
                     onClick={() => setPlayMode(mode.id)}
-                    className={`min-h-[34px] rounded-lg px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[44px] rounded-lg px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                       playMode === mode.id
                         ? 'bg-white text-[#9A3412] shadow-sm'
                         : 'text-[#57534E] hover:text-[#1C1917]'
@@ -2131,7 +2303,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                       key={ratio}
                       type="button"
                       onClick={() => setBpm(val)}
-                      className="min-h-[36px] w-full min-w-0 truncate rounded-lg bg-[#F2ECE1] px-1.5 py-1 text-center font-mono text-xs text-[#1C1917] hover:bg-[#E4DBCD] tabular-nums"
+                      className="min-h-[44px] w-full min-w-0 truncate rounded-lg bg-[#F2ECE1] px-1.5 py-1 text-center font-mono text-xs text-[#1C1917] hover:bg-[#E4DBCD] tabular-nums"
                     >
                       {Math.round(ratio * 100)} % ({val})
                     </button>
@@ -2175,10 +2347,52 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   {settings.metronomeEnabled ? 'Actif' : 'Inactif'}
                 </span>
               </button>
-              {(settings.metronomeEnabled || droneActive) && (
+              <button
+                type="button"
+                aria-pressed={!!settings.accompanimentEnabled}
+                onClick={() => onUpdateSettings({accompanimentEnabled: !settings.accompanimentEnabled})}
+                className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
+                  settings.accompanimentEnabled
+                    ? 'border-[#1C1917] bg-[#1C1917]/5 text-[#1C1917]'
+                    : 'border-[#E4DBCD] bg-[#F9F6F0] text-[#57534E]'
+                }`}
+              >
+                <span className="font-medium">Accompagnement au piano</span>
+                <span className="text-xs font-semibold">
+                  {settings.accompanimentEnabled ? 'Actif' : 'Inactif'}
+                </span>
+              </button>
+              {settings.accompanimentEnabled && (
+                <div className="space-y-2 px-1">
+                  <p className="text-xs text-[#57534E]">
+                    Des accords simples, déduits de la mélodie (pas la partie de piano du compositeur).
+                    Ils jouent avec le modèle et pendant les prises au métronome.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={takeInProgress}
+                    onClick={handleToggleAccompLoop}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-50"
+                  >
+                    {isPlayingAccompLoop ? <Square className="h-4 w-4" /> : <Repeat className="h-4 w-4 text-[#9A3412]" />}
+                    {isPlayingAccompLoop
+                      ? 'Arrêter l’accompagnement'
+                      : `Jouer avec lui en boucle${loopRange ? ` (${rangeLabel(loopRange).toLowerCase()})` : ''}`}
+                  </button>
+                </div>
+              )}
+              {(settings.metronomeEnabled || droneActive || settings.accompanimentEnabled) && (
                 <p className="px-1 text-xs text-[#57534E]">
-                  Le micro entend aussi {droneActive && settings.metronomeEnabled ? 'le bourdon et le métronome' : droneActive ? 'le bourdon' : 'le métronome'} :
-                  avec des écouteurs, le bilan est plus fiable.
+                  Le micro entend aussi{' '}
+                  {[
+                    droneActive ? 'le bourdon' : null,
+                    settings.metronomeEnabled ? 'le métronome' : null,
+                    settings.accompanimentEnabled ? 'le piano' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')
+                    .replace(/, ([^,]*)$/, ' et $1')}{' '}
+                  : avec des écouteurs, le bilan est plus fiable.
                 </p>
               )}
 

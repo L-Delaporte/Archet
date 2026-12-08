@@ -7,6 +7,7 @@ import {
   Circle,
   Ear,
   Flag,
+  Mic,
   Music,
   Play,
   RotateCcw,
@@ -21,7 +22,7 @@ import {
   levelProgress,
   nextPathExercise,
   passDaysById,
-  reviewCandidates,
+  interleavedReview,
   tempoToValidate,
   validatedIds,
   type ExerciseState,
@@ -34,6 +35,7 @@ import {lazyWithReload} from '../services/lazyWithReload';
 
 // Ouverts rarement : chargés à la demande.
 const EarTrainer = lazyWithReload(() => import('./EarTrainer').then((m) => ({default: m.EarTrainer})));
+const EchoTrainer = lazyWithReload(() => import('./EchoTrainer').then((m) => ({default: m.EchoTrainer})));
 const NoteReadingGame = lazyWithReload(() =>
   import('./NoteReadingGame').then((m) => ({default: m.NoteReadingGame})),
 );
@@ -117,11 +119,11 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
     () => nextPathExercise(completedExercises, startLevel, domainFilter),
     [completedExercises, startLevel, domainFilter],
   );
-  const toReview = useMemo(() => reviewCandidates(completedExercises), [completedExercises]);
+  const toReview = useMemo(() => interleavedReview(completedExercises), [completedExercises]);
 
   const [openLevels, setOpenLevels] = useState<Set<number>>(() => new Set([curLevel]));
   const [ficheId, setFicheId] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'start' | 'lexique' | 'oreille' | 'lecture' | null>(null);
+  const [dialog, setDialog] = useState<'start' | 'lexique' | 'oreille' | 'echo' | 'lecture' | null>(null);
   const [checked, setChecked] = useState<Set<number>>(new Set());
 
   useEffect(() => {
@@ -224,15 +226,18 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
         {toReview.length > 0 && (
           <div className="mt-5 border-t border-[#E4DBCD] pt-4">
             <div className="text-xs font-semibold text-[#57534E]">
-              À revoir aujourd’hui pour les maîtriser
+              Révision du jour : jouez-les à la suite, dans cet ordre
             </div>
+            <p className="mt-0.5 text-xs text-[#57534E]">
+              Mélanger les acquis les ancre mieux que de répéter le même exercice en bloc.
+            </p>
             <div className="mt-2 flex flex-wrap gap-2">
               {toReview.map((ex) => (
                 <button
                   key={ex.id}
                   type="button"
                   onClick={() => onStartPiece(ex)}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
                 >
                   <RotateCcw className="h-3.5 w-3.5 text-[#9A3412]" />
                   {ex.title}
@@ -269,6 +274,14 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
           >
             <Ear className="h-3.5 w-3.5" />
             Entraîner l’oreille
+          </button>
+          <button
+            type="button"
+            onClick={() => setDialog('echo')}
+            className="inline-flex items-center gap-1.5 font-semibold text-[#9A3412] hover:underline"
+          >
+            <Mic className="h-3.5 w-3.5" />
+            Chanter puis jouer la note
           </button>
           <button
             type="button"
@@ -602,7 +615,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                     <ul className="mt-2 space-y-1.5">
                       {fiche.selfCheck.map((item, i) => (
                         <li key={i}>
-                          <label className="flex min-h-[36px] cursor-pointer items-start gap-2.5 text-sm text-[#1C1917]">
+                          <label className="flex min-h-[44px] cursor-pointer items-start gap-2.5 text-sm text-[#1C1917]">
                             <input
                               type="checkbox"
                               className="mt-1 h-4 w-4 accent-[#9A3412]"
@@ -708,6 +721,16 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
           <div className="mt-3">
             <Suspense fallback={loading}>
               <EarTrainer referenceA4Hz={referenceA4Hz} />
+            </Suspense>
+          </div>
+        </Modal>
+      )}
+
+      {dialog === 'echo' && (
+        <Modal title="Reproduire la note" onClose={() => setDialog(null)}>
+          <div className="mt-3">
+            <Suspense fallback={loading}>
+              <EchoTrainer referenceA4Hz={referenceA4Hz} calibratedMfDb={calibratedMfDb} />
             </Suspense>
           </div>
         </Modal>
