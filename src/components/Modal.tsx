@@ -25,6 +25,10 @@ export const Modal: React.FC<{
 
   useEffect(() => {
     openStack.push(id);
+    // Le reste de l'app devient inaccessible (lecteur d'écran, Tab, clics) tant qu'une fenêtre
+    // est ouverte : aria-modal seul n'est pas respecté par tous les lecteurs (VoiceOver iOS).
+    // Les fenêtres sont rendues dans <body>, à côté de #root : elles ne sont pas touchées.
+    document.getElementById('root')?.setAttribute('inert', '');
     const previous = document.activeElement as HTMLElement | null;
     panelRef.current?.focus();
 
@@ -54,6 +58,7 @@ export const Modal: React.FC<{
       window.removeEventListener('keydown', onKey);
       const idx = openStack.lastIndexOf(id);
       if (idx >= 0) openStack.splice(idx, 1);
+      if (openStack.length === 0) document.getElementById('root')?.removeAttribute('inert');
       // Rendre le focus à l'élément qui a ouvert la fenêtre, s'il est encore là.
       if (previous && document.contains(previous)) previous.focus();
     };

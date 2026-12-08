@@ -198,6 +198,35 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
     liveFrame !== null &&
     Math.abs(activeCents) <= activeTol;
 
+  // Lecteur d'écran : l'aiguille n'est pas lisible. On annonce en mots, au plus toutes les
+  // 2 secondes et seulement quand le conseil change ; une corde accordée est dite aussitôt.
+  const [spoken, setSpoken] = useState('');
+  const lastSpokenAt = useRef(0);
+  const liveAdvice = !tunerOn || !liveFrame?.frequency
+    ? ''
+    : tunerMode === 'guided'
+      ? detectedString
+        ? `${detectedString.label} : ${isInTune ? 'juste' : activeCents > 0 ? 'trop haut, détendez' : 'trop bas, tendez'}`
+        : ''
+      : `${liveFrame.noteLabel} : ${isInTune ? 'juste' : activeCents > 0 ? 'trop haut' : 'trop bas'}`;
+  useEffect(() => {
+    if (!liveAdvice || liveAdvice === spoken) return;
+    const now = performance.now();
+    if (now - lastSpokenAt.current < 2000) return;
+    lastSpokenAt.current = now;
+    setSpoken(liveAdvice);
+  }, [liveAdvice, spoken]);
+  const tunedCount = useRef(0);
+  useEffect(() => {
+    if (tunedStrings.length > tunedCount.current) {
+      const midi = tunedStrings[tunedStrings.length - 1];
+      const label = strings.find((x) => x.midi === midi)?.label ?? '';
+      lastSpokenAt.current = performance.now();
+      setSpoken(tunedStrings.length === 4 ? `${label} accordée. Les 4 cordes sont accordées.` : `${label} accordée.`);
+    }
+    tunedCount.current = tunedStrings.length;
+  }, [tunedStrings]);
+
   return (
     <div
       className={
@@ -272,6 +301,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
               key={preset.hz}
               type="button"
               onClick={() => onChangeA4Hz(preset.hz)}
+              aria-pressed={active}
               className={`flex min-h-[48px] w-full min-w-0 flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition-colors ${
                 active
                   ? 'border-[#9A3412] bg-[#9A3412] text-white'
@@ -385,7 +415,12 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-sm font-semibold text-[#1C1917]">{s.label}</span>
-                  {isTuned && <CheckCircle2 className="h-4 w-4 shrink-0 text-[#15803D]" />}
+                  {isTuned && (
+                    <>
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#15803D]" aria-hidden="true" />
+                      <span className="sr-only">, accordée</span>
+                    </>
+                  )}
                 </div>
                 <div className="font-mono text-xs text-[#57534E] tabular-nums">
                   {s.freq.toFixed(1)} Hz
@@ -397,6 +432,8 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
               <button
                 type="button"
                 onClick={() => handleToggleDrone(s.midi)}
+                aria-pressed={isDrone}
+                aria-label={`Bourdon ${s.label}`}
                 className={`mt-2 flex min-h-[44px] w-full min-w-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                   isDrone
                     ? 'bg-[#9A3412] text-white'
@@ -458,6 +495,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
                 <button
                   type="button"
                   onClick={() => setTunerMode('guided')}
+                  aria-pressed={tunerMode === 'guided'}
                   className={`min-w-0 truncate rounded-md px-2.5 py-1.5 text-center text-xs font-medium transition-colors ${
                     tunerMode === 'guided'
                       ? 'bg-white text-[#1C1917] shadow-sm'
@@ -469,6 +507,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
                 <button
                   type="button"
                   onClick={() => setTunerMode('chromatic')}
+                  aria-pressed={tunerMode === 'chromatic'}
                   className={`min-w-0 truncate rounded-md px-2.5 py-1.5 text-center text-xs font-medium transition-colors ${
                     tunerMode === 'chromatic'
                       ? 'bg-white text-[#1C1917] shadow-sm'
@@ -529,7 +568,10 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
               )}
             </div>
 
-            <div className="relative mt-4 h-3 w-full overflow-hidden rounded-full bg-[#E4DBCD]">
+            <p className="sr-only" aria-live="polite">
+              {spoken}
+            </p>
+            <div className="relative mt-4 h-3 w-full overflow-hidden rounded-full bg-[#E4DBCD]" aria-hidden="true">
               {/* Green tolerance zone */}
               <div
                 className="absolute top-0 bottom-0 bg-[#15803D]/25"
@@ -551,7 +593,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
                 }}
               />
             </div>
-            <div className="mt-1.5 flex justify-between font-mono text-xs text-[#57534E] tabular-nums">
+            <div className="mt-1.5 flex justify-between font-mono text-xs text-[#57534E] tabular-nums" aria-hidden="true">
               <span>-50 c (trop bas)</span>
               <span>0 c (La {referenceA4Hz} Hz)</span>
               <span>+50 c (trop haut)</span>

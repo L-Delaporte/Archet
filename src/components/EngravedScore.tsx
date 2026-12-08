@@ -463,7 +463,10 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               viewBox={`0 0 ${sys.width} ${systemHeight}`}
               className="h-auto w-full min-w-[540px] select-none"
               role="img"
-              aria-label={`Partition gravée : ${piece.title}, portée ${sys.systemIdx + 1}`}
+              aria-label={`Partition : ${piece.title}, mesures ${sys.measures[0]} à ${sys.measures[sys.measures.length - 1]}. Notes : ${piece.notes
+                .filter((n) => sys.measures.includes(n.measure))
+                .map((n) => (n.isRest ? 'silence' : midiToFrenchLabel(n.midi, piece.sharpsOrFlats < 0).split(' ')[0]))
+                .join(', ')}.`}
             >
               {/* Smart Loop Measure Highlight */}
               {loopMeasure !== null &&
