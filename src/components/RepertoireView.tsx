@@ -573,8 +573,8 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                 Conversion 100 % locale terminée en {omrDiag.processingMs} ms
               </span>
               <span className="font-mono text-[#57534E] tabular-nums">
-                {omrDiag.stavesDetected} portée(s) · {omrDiag.notesDetected} tête(s) · Confiance{' '}
-                {omrDiag.confidenceLabel}
+                {omrDiag.stavesDetected} portée(s) · {omrDiag.notesDetected} note(s) · Lecture{' '}
+                {omrDiag.confidenceLabel === 'Modèle manuel' ? 'à vérifier' : omrDiag.confidenceLabel.toLowerCase() === 'élevée' ? 'fiable' : 'à vérifier par endroits'}
               </span>
             </div>
             <p className="mt-1.5 text-sm text-[#1C1917]">{omrDiag.summary}</p>
@@ -770,7 +770,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                           dotted: d.val === 1.5,
                         }))
                       }
-                      className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-medium ${
+                      className={`min-h-[44px] rounded-lg px-2.5 py-1 text-xs font-medium ${
                         selectedNote.durationBeats === d.val
                           ? 'bg-[#1C1917] text-white'
                           : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'
@@ -798,7 +798,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                         key={b.label}
                         type="button"
                         onClick={() => updateSelectedNote((n) => ({...n, bowing: b.val}))}
-                        className={`min-h-[36px] flex-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                        className={`min-h-[44px] flex-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap ${
                           selectedNote.bowing === b.val
                             ? 'bg-[#9A3412] text-white'
                             : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'
@@ -821,7 +821,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                         key={dyn}
                         type="button"
                         onClick={() => updateSelectedNote((n) => ({...n, dynamic: dyn}))}
-                        className={`min-h-[36px] rounded-lg px-2.5 py-1 font-display text-xs italic font-semibold ${
+                        className={`min-h-[44px] rounded-lg px-2.5 py-1 font-display text-xs italic font-semibold ${
                           selectedNote.dynamic === dyn
                             ? 'bg-[#9A3412] text-white'
                             : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'
@@ -844,7 +844,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                         key={art.id}
                         type="button"
                         onClick={() => updateSelectedNote((n) => ({...n, articulation: art.id}))}
-                        className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-medium ${
+                        className={`min-h-[44px] rounded-lg px-2.5 py-1 text-xs font-medium ${
                           selectedNote.articulation === art.id
                             ? 'bg-[#9A3412] text-white'
                             : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'
@@ -1000,7 +1000,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                   <button
                     type="button"
                     onClick={() => abortControllerRef.current?.abort()}
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#B91C1C]/30 bg-white px-2.5 py-1 text-xs font-semibold text-[#B91C1C] hover:bg-[#B91C1C]/5"
+                    className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-[#B91C1C]/30 bg-white px-2.5 py-1 text-xs font-semibold text-[#B91C1C] hover:bg-[#B91C1C]/5"
                   >
                     <X className="h-3.5 w-3.5" />
                     Arrêter
@@ -1105,7 +1105,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                       disabled={pdfPageNum <= 1 || Boolean(busyStep)}
                       onClick={() => void handleChangePdfPage(pdfPageNum - 1)}
                       aria-label="Page précédente"
-                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E4DBCD] bg-white text-[#1C1917] disabled:opacity-40"
+                      className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#E4DBCD] bg-white text-[#1C1917] disabled:opacity-40"
                     >
                       <ChevronLeft className="h-4 w-4" />
                     </button>
@@ -1132,7 +1132,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                       disabled={pdfPageNum >= pdfPageCount || Boolean(busyStep)}
                       onClick={() => void handleChangePdfPage(pdfPageNum + 1)}
                       aria-label="Page suivante"
-                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E4DBCD] bg-white text-[#1C1917] disabled:opacity-40"
+                      className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#E4DBCD] bg-white text-[#1C1917] disabled:opacity-40"
                     >
                       <ChevronRight className="h-4 w-4" />
                     </button>

@@ -232,7 +232,7 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
                 setFilter(f);
                 setSelectedIdx(null);
               }}
-              className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-medium ${
+              className={`min-h-[44px] rounded-lg px-3 py-1 text-xs font-medium ${
                 filter === f ? 'bg-[#1C1917] text-white' : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
               }`}
             >
@@ -425,7 +425,7 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
                               }`}
                             >
                               {item.avgCents > 0 ? '+' : ''}
-                              {item.avgCents} c
+                              {item.avgCents} cents
                             </span>
                           </div>
                           <div className="text-xs text-[#57534E]">

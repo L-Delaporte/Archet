@@ -129,7 +129,7 @@ export const PWAInstallButton: React.FC<{showFallbackHint?: boolean; className?:
                   type="button"
                   onClick={() => setShowGuide(false)}
                   aria-label="Fermer"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
+                  className="flex h-11 w-11 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
                 >
                   <X className="h-4 w-4" />
                 </button>

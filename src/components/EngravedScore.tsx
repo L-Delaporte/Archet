@@ -428,7 +428,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               type="button"
               disabled={safePage <= 0}
               onClick={() => setScorePage((p) => Math.max(0, p - 1))}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               Préc.
@@ -437,7 +437,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               type="button"
               disabled={safePage >= totalPages - 1}
               onClick={() => setScorePage((p) => Math.min(totalPages - 1, p + 1))}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
             >
               Suiv.
               <ChevronRight className="h-3.5 w-3.5" />

@@ -17,7 +17,7 @@ export const AiInfoButton: React.FC<{
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className={`inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-[#9A3412] hover:underline ${className}`}
+        className={`inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#9A3412] hover:underline ${className}`}
       >
         <Info className="h-3.5 w-3.5 shrink-0" />
         {label}
@@ -47,7 +47,7 @@ export const AiInfoButton: React.FC<{
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Fermer"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
               >
                 <X className="h-4 w-4" />
               </button>

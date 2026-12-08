@@ -223,7 +223,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
                     <button
                       type="button"
                       onClick={onEditDiapason}
-                      className="inline-flex min-h-[36px] items-center px-1 font-semibold text-[#9A3412] hover:underline"
+                      className="inline-flex min-h-[44px] items-center px-1 font-semibold text-[#9A3412] hover:underline"
                     >
                       Changer
                     </button>
@@ -316,7 +316,11 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
                 onBlur={commitHzDraft}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') commitHzDraft();
-                  if (e.key === 'Escape') setHzDraft(null);
+                  if (e.key === 'Escape') {
+                    // Annule la saisie sans fermer la fenêtre du diapason.
+                    e.nativeEvent.stopPropagation();
+                    setHzDraft(null);
+                  }
                 }}
                 aria-label="Fréquence du La de référence en Hertz"
                 className="w-14 bg-transparent text-center font-mono text-base font-semibold text-[#1C1917] tabular-nums focus:outline-none"
@@ -393,7 +397,7 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
               <button
                 type="button"
                 onClick={() => handleToggleDrone(s.midi)}
-                className={`mt-2 flex min-h-[36px] w-full min-w-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`mt-2 flex min-h-[44px] w-full min-w-0 items-center justify-center rounded-lg px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                   isDrone
                     ? 'bg-[#9A3412] text-white'
                     : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'

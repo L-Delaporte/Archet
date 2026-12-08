@@ -695,7 +695,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateTab('cours')}
-              className="min-h-[36px] shrink-0 rounded-lg px-3 text-xs font-semibold text-[#B91C1C] underline"
+              className="min-h-[44px] shrink-0 rounded-lg px-3 text-xs font-semibold text-[#B91C1C] underline"
             >
               Revenir au cours
             </button>
@@ -844,7 +844,7 @@ export default function App() {
                       setWelcomeDismissed(true);
                     }}
                     aria-label="Fermer le message de bienvenue"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -854,7 +854,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setHomeDialog('level')}
-                    className="min-h-[32px] font-semibold text-[#9A3412] underline"
+                    className="min-h-[44px] font-semibold text-[#9A3412] underline"
                   >
                     Changer
                   </button>
@@ -1041,14 +1041,14 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setHomeDialog('points')}
-                        className="min-h-[36px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
+                        className="min-h-[44px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
                       >
                         Historique
                       </button>
                       <button
                         type="button"
                         onClick={() => navigateTab('cours')}
-                        className="min-h-[36px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
+                        className="min-h-[44px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
                       >
                         Voir mes cours
                       </button>
@@ -1078,7 +1078,7 @@ export default function App() {
                                   handleUpdateWorkPointStatus(wp.lessonId, wp.id, 'maitrise')
                                 }
                                 aria-label={`Marquer ${wp.title} comme maîtrisé`}
-                                className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-[#F2ECE1]"
+                                className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg hover:bg-[#F2ECE1]"
                               >
                                 {wp.status === 'en_cours' ? (
                                   <CheckCircle2 className="h-5 w-5 text-[#B45309]" />
@@ -1235,7 +1235,7 @@ export default function App() {
       {undoToast && (
         <div
           role="status"
-          className="fixed inset-x-3 bottom-20 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl bg-[#1C1917] px-4 py-3 text-sm text-white shadow-lg md:bottom-6"
+          className="fixed inset-x-3 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl bg-[#1C1917] px-4 py-3 text-sm text-white shadow-lg md:bottom-6"
         >
           <CheckCircle2 className="h-4 w-4 shrink-0 text-[#86EFAC]" />
           <span className="min-w-0 flex-1 truncate">{undoToast.message}</span>
@@ -1246,7 +1246,7 @@ export default function App() {
               undoToast.onUndo();
               setUndoToast(null);
             }}
-            className="min-h-[36px] shrink-0 rounded-lg px-3 font-semibold text-[#FDBA74] hover:bg-white/10"
+            className="min-h-[44px] shrink-0 rounded-lg px-3 font-semibold text-[#FDBA74] hover:bg-white/10"
           >
             Annuler
           </button>
