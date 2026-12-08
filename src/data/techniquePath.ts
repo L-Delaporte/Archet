@@ -1977,6 +1977,97 @@ const NEW_EXERCISES: NewExercise[] = [
       4,
     ),
   },
+  // ===================== AJOUTS : schémas de doigts =====================
+  {
+    id: 'path-2-schemas-doigts',
+    title: 'Les schémas de doigts : 1-23-4 et 12-3-4',
+    pillar: 'main_gauche',
+    level: 2,
+    order: 11,
+    techniqueFocus: 'Savoir où se touchent les doigts, avant de jouer',
+    pedagogicalGoal:
+      'Reconnaître les deux premiers schémas de la main gauche sur la corde de La : 2ème et 3ème doigts collés (Do dièse), puis 1er et 2ème collés (Do bécarre).',
+    steps: [
+      'Un schéma dit quels doigts se touchent. « 1-23-4 » : le 2ème et le 3ème doigt sont collés, les autres espacés d’un ton.',
+      'Posez le schéma 1-23-4 sur la corde de La avant de jouer : La, Si, Do dièse, Ré, Mi.',
+      '« 12-3-4 » : c’est maintenant le 1er et le 2ème doigt qui se touchent. Le 2ème doigt recule vers le 1er : Do bécarre.',
+      'À la fin, alternez Do dièse et Do bécarre : seul le 2ème doigt bouge, le 1er et le 3ème restent posés.',
+      'Avant chaque reprise, dites le schéma à voix haute : la main se prépare avant l’archet.',
+    ],
+    keySignature: 'Ré majeur',
+    sharpsOrFlats: 2,
+    targetBpm: 63,
+    notes: bars(
+      [
+        // Schéma 1-23-4 (Do dièse).
+        [69, 1, '0'], [71, 1, '1'], [73, 1, '2'], [74, 1, '3'],
+        [76, 2, '4'], [74, 1, '3'], [73, 1, '2'],
+        [71, 1, '1'], [69, 1, '0'], [69, 2, '0'],
+        // Schéma 12-3-4 (Do bécarre).
+        [69, 1, '0'], [71, 1, '1'], [72, 1, '2'], [74, 1, '3'],
+        [76, 2, '4'], [74, 1, '3'], [72, 1, '2'],
+        [71, 1, '1'], [69, 1, '0'], [69, 2, '0'],
+        // Seul le 2ème doigt bouge.
+        [73, 1, '2'], [72, 1, '2'], [73, 1, '2'], [72, 1, '2'],
+        [74, 4, '3'],
+        [69, 4, '0'],
+      ],
+      4,
+    ),
+  },
+  {
+    id: 'path-3-schemas-cordes',
+    title: 'Changer de schéma d’une corde à l’autre',
+    pillar: 'main_gauche',
+    level: 3,
+    order: 10,
+    techniqueFocus: '1-23-4 sur Sol et Ré, 12-3-4 sur La et Mi',
+    pedagogicalGoal:
+      'Dans la gamme de Sol, la main change de schéma en passant sur la corde de La : préparer ce changement au lieu de le subir.',
+    steps: [
+      'Cordes de Sol et de Ré : schéma 1-23-4 (Si-Do et Fa dièse-Sol collés).',
+      'Cordes de La et de Mi : schéma 12-3-4 (Si-Do et Fa dièse-Sol se touchent maintenant entre le 1er et le 2ème doigt).',
+      'Pendant le 4ème doigt de la corde de Ré, pensez déjà au 2ème doigt bas de la corde de La.',
+      'Le 4ème doigt sur une corde sonne comme la corde à vide suivante : écoutez l’unisson.',
+    ],
+    keySignature: 'Sol majeur',
+    sharpsOrFlats: 1,
+    targetBpm: 66,
+    droneMidi: 55,
+    notes: bars(
+      [
+        [55, 1, '0'], [57, 1, '1'], [59, 1, '2'], [60, 1, '3'],
+        [62, 1, '4'], [62, 1, '0'], [64, 1, '1'], [66, 1, '2'],
+        [67, 1, '3'], [69, 1, '4'], [69, 1, '0'], [71, 1, '1'],
+        [72, 1, '2'], [74, 1, '3'], [76, 1, '4'], [76, 1, '0'],
+        [78, 1, '1'], [79, 1, '2'], [81, 1, '3'], [83, 1, '4'],
+        [79, 4, '2'],
+      ],
+      4,
+    ),
+  },
+  {
+    id: 'path-2-improviser',
+    title: 'Improviser en Ré majeur',
+    pillar: 'justesse',
+    level: 2,
+    order: 12,
+    techniqueFocus: 'Inventer une mélodie avec les notes de la gamme de Ré',
+    pedagogicalGoal:
+      'Jouer librement quelques minutes avec les notes que vous connaissez, autour de la corde de Ré : l’oreille guide la main, sans partition.',
+    steps: [
+      'Faites sonner la corde de Ré à vide entre vos phrases : c’est votre point d’appui.',
+      'Utilisez seulement Ré, Mi, Fa dièse, Sol, La, Si, Do dièse : rien ne peut sonner faux dans cette gamme.',
+      'Commencez par des questions-réponses : une petite phrase de 4 notes, puis une autre qui lui répond.',
+      'Finissez toujours sur Ré : écoutez comme la phrase se pose, surtout juste avant la corde à vide.',
+      'Enregistrez-vous avec le téléphone, puis réécoutez : gardez la phrase que vous préférez.',
+    ],
+    selfCheck: [
+      'J’ai joué au moins deux minutes sans m’arrêter pour chercher.',
+      'Mes phrases finissent sur Ré, et je l’entends se poser.',
+      'J’ai trouvé une petite mélodie que je peux rejouer.',
+    ],
+  },
 ];
 
 function buildNewExercise(def: NewExercise): ScorePiece {
@@ -2049,6 +2140,9 @@ export const LATER_ADDITIONS = new Set([
   'path-5-sol-mineur-2oct',
   'path-0-variations-vide',
   'path-1-variations-melodie',
+  'path-2-schemas-doigts',
+  'path-3-schemas-cordes',
+  'path-2-improviser',
 ]);
 
 /** Tous les exercices du parcours, dans l'ordre : niveau, puis ordre dans le niveau. */

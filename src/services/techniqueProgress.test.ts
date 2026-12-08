@@ -10,6 +10,8 @@ import {
   nextPathExercise,
   nextPlayableExercise,
   passDaysById,
+  interleavedReview,
+  MASTERED_REVIEW_AFTER_DAYS,
   reviewCandidates,
   validatedIds,
   withPass,
@@ -94,6 +96,32 @@ describe('progression', () => {
     const entries = withPass([], 'tech-justesse-1', '2026-12-01');
     expect(reviewCandidates(entries, '2026-12-01')).toEqual([]);
     expect(reviewCandidates(entries, '2026-12-02').map((e) => e.id)).toEqual(['tech-justesse-1']);
+  });
+});
+
+describe('révision mélangée des acquis', () => {
+  const playable = TECHNICAL_EXERCISES.filter((e) => e.notes.length > 0);
+  const pillars = [...new Set(playable.map((e) => e.pillar))];
+  const onePerPillar = pillars.slice(0, 3).map((p) => playable.find((e) => e.pillar === p)!);
+
+  it('mélange des familles différentes', () => {
+    let entries: string[] = [];
+    onePerPillar.forEach((e) => (entries = withPass(entries, e.id, '2026-12-01')));
+    const sameFamily = playable.filter((e) => e.pillar === onePerPillar[0].pillar).slice(1, 3);
+    sameFamily.forEach((e) => (entries = withPass(entries, e.id, '2026-12-01')));
+    const review = interleavedReview(entries, '2026-12-02');
+    expect(review.length).toBe(4);
+    expect(new Set(review.slice(0, 3).map((e) => e.pillar)).size).toBe(3);
+    for (let i = 1; i < review.length; i++) expect(review[i].pillar).not.toBe(review[i - 1].pillar);
+  });
+
+  it('ramène un acquis maîtrisé oublié depuis une semaine, pas avant', () => {
+    const ex = onePerPillar[0];
+    let entries = withPass([], ex.id, '2026-11-20');
+    entries = withPass(entries, ex.id, '2026-11-21');
+    expect(interleavedReview(entries, '2026-11-25')).toEqual([]);
+    const later = `2026-11-${21 + MASTERED_REVIEW_AFTER_DAYS}`;
+    expect(interleavedReview(entries, later).map((e) => e.id)).toEqual([ex.id]);
   });
 });
 

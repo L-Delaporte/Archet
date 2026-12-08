@@ -192,6 +192,55 @@ export function reviewCandidates(entries: string[], today: string = localDayKey(
     .slice(0, max);
 }
 
+/** Un acquis maîtrisé revient en révision après ce nombre de jours sans être rejoué. */
+export const MASTERED_REVIEW_AFTER_DAYS = 7;
+
+function daysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T12:00:00`) - Date.parse(`${a}T12:00:00`)) / 86_400_000);
+}
+
+/**
+ * Révision mélangée (Carter & Grahn 2016) : 3 ou 4 acquis de familles différentes, à jouer
+ * à la suite plutôt qu'en bloc. D'abord ceux qui restent à maîtriser (les plus anciens),
+ * puis les acquis maîtrisés pas rejoués depuis une semaine. Jamais deux exercices de la
+ * même famille à la suite.
+ */
+export function interleavedReview(entries: string[], today: string = localDayKey(), max = 4): ScorePiece[] {
+  const validated = validatedIds(entries);
+  const days = passDaysById(entries);
+  const lastDay = (id: string) => days.get(id)?.slice(-1)[0] ?? '';
+  const due = TECHNICAL_EXERCISES.filter((e) => {
+    if (e.notes.length === 0) return false;
+    const state = exerciseState(e.id, validated, days);
+    const last = lastDay(e.id);
+    if (state === 'valide') return !last || last < today;
+    if (state === 'maitrise') return !last || daysBetween(last, today) >= MASTERED_REVIEW_AFTER_DAYS;
+    return false;
+  }).sort((a, b) => {
+    const sa = exerciseState(a.id, validated, days) === 'valide' ? 0 : 1;
+    const sb = exerciseState(b.id, validated, days) === 'valide' ? 0 : 1;
+    return sa - sb || lastDay(a.id).localeCompare(lastDay(b.id));
+  });
+
+  // Une famille par tour, pour mélanger justesse, archet, gammes…
+  const picked: ScorePiece[] = [];
+  const usedPillars = new Set<string>();
+  for (const e of due) {
+    if (picked.length >= max) break;
+    if (usedPillars.has(e.pillar)) continue;
+    picked.push(e);
+    usedPillars.add(e.pillar);
+  }
+  for (const e of due) {
+    if (picked.length >= max) break;
+    if (picked.includes(e)) continue;
+    const prev = picked[picked.length - 1];
+    if (prev && prev.pillar === e.pillar) continue;
+    picked.push(e);
+  }
+  return picked;
+}
+
 /** Tempo minimal pour valider l'étape. */
 export function tempoToValidate(piece: ScorePiece): number {
   return Math.round(piece.targetBpm * TEMPO_RATIO_TO_VALIDATE);

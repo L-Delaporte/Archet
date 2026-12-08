@@ -56,6 +56,10 @@ export interface PupitreLiveState {
     noteLabel: string;
     cents: number;
     relativeDb: number;
+    /** Tolérance du profil, pour dire « juste » avec les mêmes seuils que le téléphone. */
+    toleranceCents?: number;
+    /** Une autre note que celle attendue est jouée. */
+    otherNote?: boolean;
   } | null;
   updatedAt: number;
 }
