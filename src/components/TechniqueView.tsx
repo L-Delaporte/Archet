@@ -35,6 +35,9 @@ import {lazyWithReload} from '../services/lazyWithReload';
 
 // Ouverts rarement : chargés à la demande.
 const EarTrainer = lazyWithReload(() => import('./EarTrainer').then((m) => ({default: m.EarTrainer})));
+const DoubleStopTrainer = lazyWithReload(() =>
+  import('./DoubleStopTrainer').then((m) => ({default: m.DoubleStopTrainer})),
+);
 const NoteReadingGame = lazyWithReload(() =>
   import('./NoteReadingGame').then((m) => ({default: m.NoteReadingGame})),
 );
@@ -641,6 +644,17 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                       ))}
                     </ul>
                   </div>
+                )}
+
+                {!!fiche.doubleStops?.length && (
+                  <Suspense fallback={loading}>
+                    <DoubleStopTrainer
+                      key={fiche.id}
+                      pairs={fiche.doubleStops}
+                      referenceA4Hz={referenceA4Hz}
+                      calibratedMfDb={calibratedMfDb}
+                    />
+                  </Suspense>
                 )}
 
                 {isSelf && fiche.selfCheck && (

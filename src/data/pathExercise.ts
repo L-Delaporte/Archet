@@ -1,5 +1,5 @@
 /** Définition d'un exercice du parcours technique, et aides pour écrire ses notes. */
-import type {ExerciseCheck, SkillPillar} from '../types';
+import type {DoubleStopTarget, ExerciseCheck, SkillPillar} from '../types';
 import type {makeNotes} from './curriculum';
 import type {MelodyOptions} from './repertoirePath';
 
@@ -15,6 +15,7 @@ export interface NewExercise {
   keyCheckpoints?: string[];
   checks?: ExerciseCheck[];
   selfCheck?: string[];
+  doubleStops?: DoubleStopTarget[];
   keySignature?: string;
   sharpsOrFlats?: number;
   timeSignature?: [number, number];
