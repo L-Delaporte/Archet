@@ -211,10 +211,13 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
       : `${liveFrame.noteLabel} : ${isInTune ? 'juste' : activeCents > 0 ? 'trop haut' : 'trop bas'}`;
   useEffect(() => {
     if (!liveAdvice || liveAdvice === spoken) return;
-    const now = performance.now();
-    if (now - lastSpokenAt.current < 2000) return;
-    lastSpokenAt.current = now;
-    setSpoken(liveAdvice);
+    // Trop tôt après la dernière annonce : on la reporte (le dernier conseil gagne).
+    const wait = Math.max(0, 2000 - (performance.now() - lastSpokenAt.current));
+    const t = window.setTimeout(() => {
+      lastSpokenAt.current = performance.now();
+      setSpoken(liveAdvice);
+    }, wait);
+    return () => window.clearTimeout(t);
   }, [liveAdvice, spoken]);
   const tunedCount = useRef(0);
   useEffect(() => {

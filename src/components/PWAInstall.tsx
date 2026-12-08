@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
-import {Download, WifiOff, X} from 'lucide-react';
+import {Download, WifiOff} from 'lucide-react';
+import {Modal} from './Modal';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -119,43 +120,28 @@ export const PWAInstallButton: React.FC<{showFallbackHint?: boolean; className?:
         </button>
 
         {showGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-xs">
-            <div className="w-full max-w-sm rounded-2xl border border-[#E4DBCD] bg-white p-6">
-              <div className="flex items-start justify-between gap-3">
-                <h3 className="font-display text-lg font-semibold text-[#1C1917]">
-                  Mettre L’Archet sur l’écran d’accueil
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowGuide(false)}
-                  aria-label="Fermer"
-                  className="flex h-11 w-11 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              {isIOS ? (
-                <p className="mt-3 text-sm leading-relaxed text-[#57534E]">
-                  1. Dans Safari, touchez le bouton <strong>Partager</strong> (le carré avec une flèche vers le haut).
-                  <br />
-                  2. Faites défiler et touchez <strong>Sur l’écran d’accueil</strong>, puis <strong>Ajouter</strong>.
-                </p>
-              ) : (
-                <p className="mt-3 text-sm leading-relaxed text-[#57534E]">
-                  Sur Android, dans Chrome : ouvrez le menu <strong>⋮</strong> en haut
-                  à droite puis touchez <strong>Ajouter à l’écran d’accueil</strong> ou{' '}
-                  <strong>Installer l’application</strong>.
-                </p>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowGuide(false)}
-                className="mt-5 min-h-[44px] w-full rounded-xl bg-[#1C1917] py-2.5 text-sm font-medium text-white hover:bg-[#292524]"
-              >
-                Compris
-              </button>
-            </div>
-          </div>
+          <Modal title="Mettre L’Archet sur l’écran d’accueil" onClose={() => setShowGuide(false)}>
+            {isIOS ? (
+              <p className="text-sm leading-relaxed text-[#57534E]">
+                1. Dans Safari, touchez le bouton <strong>Partager</strong> (le carré avec une flèche vers le haut).
+                <br />
+                2. Faites défiler et touchez <strong>Sur l’écran d’accueil</strong>, puis <strong>Ajouter</strong>.
+              </p>
+            ) : (
+              <p className="text-sm leading-relaxed text-[#57534E]">
+                Sur Android, dans Chrome : ouvrez le menu <strong>⋮</strong> en haut
+                à droite puis touchez <strong>Ajouter à l’écran d’accueil</strong> ou{' '}
+                <strong>Installer l’application</strong>.
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowGuide(false)}
+              className="mt-5 min-h-[44px] w-full rounded-xl bg-[#1C1917] py-2.5 text-sm font-medium text-white hover:bg-[#292524]"
+            >
+              Compris
+            </button>
+          </Modal>
         )}
       </>
     );

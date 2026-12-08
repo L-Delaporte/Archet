@@ -25,11 +25,12 @@ export const Modal: React.FC<{
 
   useEffect(() => {
     openStack.push(id);
+    // Lu avant de rendre la page inerte : certains navigateurs retirent alors le focus.
+    const previous = document.activeElement as HTMLElement | null;
     // Le reste de l'app devient inaccessible (lecteur d'écran, Tab, clics) tant qu'une fenêtre
     // est ouverte : aria-modal seul n'est pas respecté par tous les lecteurs (VoiceOver iOS).
     // Les fenêtres sont rendues dans <body>, à côté de #root : elles ne sont pas touchées.
     document.getElementById('root')?.setAttribute('inert', '');
-    const previous = document.activeElement as HTMLElement | null;
     panelRef.current?.focus();
 
     const onKey = (e: KeyboardEvent) => {
