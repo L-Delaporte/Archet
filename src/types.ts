@@ -100,6 +100,18 @@ export interface ScorePiece {
    * lui-même pour le valider. L'exercice n'a alors pas de notes à jouer dans le Studio.
    */
   selfCheck?: string[];
+  /** Doubles cordes que le micro peut écouter (aide à l'oreille ; la validation reste à cocher). */
+  doubleStops?: DoubleStopTarget[];
+}
+
+/** Une double corde attendue : deux notes MIDI et celle qu'on ajuste pour rendre l'intervalle pur. */
+export interface DoubleStopTarget {
+  low: number;
+  high: number;
+  /** La note qu'on déplace (doigt) ou qu'on accorde (corde à vide, si `finger` est absent). */
+  adjust: 'low' | 'high';
+  /** Doigt posé sur la note à ajuster ; absent = corde à vide (on l'accorde). */
+  finger?: string;
 }
 
 /** Critère propre à un exercice technique, en plus de la justesse. */

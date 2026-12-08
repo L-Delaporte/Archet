@@ -6,7 +6,7 @@
  * exercices sont définis ici.
  */
 import {CORE_TECHNICAL_EXERCISES, makeNotes} from './curriculum';
-import type {ExerciseCheck, ScorePiece, SkillLevel, SkillPillar} from '../types';
+import type {DoubleStopTarget, ExerciseCheck, ScorePiece, SkillLevel, SkillPillar} from '../types';
 
 export interface PathLevelMeta {
   level: number;
@@ -332,6 +332,7 @@ interface NewExercise {
   keyCheckpoints?: string[];
   checks?: ExerciseCheck[];
   selfCheck?: string[];
+  doubleStops?: DoubleStopTarget[];
   keySignature?: string;
   sharpsOrFlats?: number;
   timeSignature?: [number, number];
@@ -984,7 +985,17 @@ const NEW_EXERCISES: NewExercise[] = [
       'Gardez cette double corde et posez le 1er doigt sur la corde de Ré (Mi + La), puis le 2ème (Fa# + La), puis le 3ème (Sol + La).',
       'Le 3ème doigt (Sol) avec La forme un intervalle dur à l’oreille : ajustez jusqu’à ce que le son soit stable, sans battement.',
       'Recommencez sur les cordes de La et de Mi (Si + Mi, Do# + Mi, Ré + Mi).',
-      'Le micro ne sait pas encore juger deux notes à la fois : vous validez vous-même.',
+      'Dans « Écouter mes doubles cordes », plus bas, touchez « Écouter » : le micro dit si l’intervalle est pur et quel doigt bouger. Vous validez ensuite vous-même.',
+    ],
+    doubleStops: [
+      {low: 62, high: 69, adjust: 'low'},
+      {low: 64, high: 69, adjust: 'low', finger: '1'},
+      {low: 66, high: 69, adjust: 'low', finger: '2'},
+      {low: 67, high: 69, adjust: 'low', finger: '3'},
+      {low: 69, high: 76, adjust: 'high'},
+      {low: 71, high: 76, adjust: 'low', finger: '1'},
+      {low: 73, high: 76, adjust: 'low', finger: '2'},
+      {low: 74, high: 76, adjust: 'low', finger: '3'},
     ],
     selfCheck: [
       'Les deux cordes sonnent ensemble, avec le même volume.',
@@ -1079,7 +1090,11 @@ const NEW_EXERCISES: NewExercise[] = [
       'Commencez chaque double corde en jouant d’abord les deux notes séparément.',
       'Puis jouez-les ensemble, lentement, en partageant le poids de l’archet sur les deux cordes.',
       'Ajustez le doigt le plus haut jusqu’à ce que le son devienne calme.',
-      'Le micro ne sait pas encore juger deux notes à la fois : vous validez vous-même.',
+      'Dans « Écouter mes doubles cordes », plus bas, touchez « Écouter » : le micro dit si l’intervalle est pur et quel doigt bouger. Vous validez ensuite vous-même.',
+    ],
+    doubleStops: [
+      {low: 67, high: 71, adjust: 'high', finger: '1'},
+      {low: 64, high: 73, adjust: 'high', finger: '2'},
     ],
     selfCheck: [
       'Mes deux doigts sont arrondis et ne touchent pas les cordes voisines.',
@@ -1239,7 +1254,7 @@ const NEW_EXERCISES: NewExercise[] = [
       'Octave : 1er doigt sur la corde de Sol (La) et 4ème doigt sur la corde de Ré (La) : les deux La sonnent ensemble.',
       'Gardez la main en forme d’octave et déplacez-la d’un bloc sur la gamme.',
       'Accord de 3 notes : posez l’archet sur deux cordes, puis basculez rapidement vers la troisième.',
-      'Le micro ne sait pas encore juger deux notes à la fois : vous validez vous-même.',
+      'Le micro ne peut pas juger une octave : la note aiguë se confond avec les harmoniques de la grave. Écoutez si le son devient « une seule note renforcée », puis validez vous-même.',
     ],
     selfCheck: [
       'Mes octaves sonnent comme une seule note renforcée, sans battement.',
@@ -2092,6 +2107,7 @@ function buildNewExercise(def: NewExercise): ScorePiece {
     steps: def.steps,
     checks: def.checks,
     selfCheck: def.selfCheck,
+    doubleStops: def.doubleStops,
   };
 }
 

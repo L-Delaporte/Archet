@@ -531,11 +531,32 @@ export class ViolinAudioMonitor {
      * autre app qui prend le micro (fréquent sur iPhone). Appelé une seule fois.
      */
     onInterrupted?: (reason: AudioInterruption) => void;
+    /**
+     * Taille d'une fenêtre longue (puissance de 2) à lire avec readLongWindow(), pour les
+     * analyses qui demandent une résolution fine en fréquence (doubles cordes).
+     */
+    longWindowSize?: number;
   }) {
     this.referenceA4Hz = options.referenceA4Hz;
     this.calibratedMfDb = options.calibratedMfDb;
     this.onFrame = options.onFrame;
     this.onInterrupted = options.onInterrupted;
+    this.longWindowSize = options.longWindowSize ?? 0;
+  }
+
+  private longWindowSize: number;
+  private longAnalyser: AnalyserNode | null = null;
+  private longBuffer: Float32Array<ArrayBuffer> | null = null;
+
+  /**
+   * Les derniers échantillons du micro, d'un seul tenant (un second AnalyserNode, sans trou
+   * ni recouvrement, quel que soit le moteur). Null si le micro n'est pas ouvert ou si
+   * longWindowSize n'a pas été demandé.
+   */
+  readLongWindow(): {samples: Float32Array; sampleRate: number} | null {
+    if (!this.longAnalyser || !this.longBuffer || !this.ctx) return null;
+    this.longAnalyser.getFloatTimeDomainData(this.longBuffer);
+    return {samples: this.longBuffer, sampleRate: this.ctx.sampleRate};
   }
 
   private reportInterruption(reason: AudioInterruption) {
@@ -603,6 +624,13 @@ export class ViolinAudioMonitor {
     this.buffer = new Float32Array(this.analyser.fftSize);
     this.freqData = new Float32Array(this.analyser.frequencyBinCount);
     source.connect(this.analyser);
+    if (this.longWindowSize > 0) {
+      this.longAnalyser = this.ctx.createAnalyser();
+      this.longAnalyser.fftSize = this.longWindowSize;
+      this.longAnalyser.smoothingTimeConstant = 0;
+      this.longBuffer = new Float32Array(this.longWindowSize);
+      source.connect(this.longAnalyser);
+    }
 
     // Attempt AudioWorklet for jitter-free DSP cadence
     let workletReady = false;
@@ -759,6 +787,8 @@ export class ViolinAudioMonitor {
       this.ctx = null;
     }
     this.analyser = null;
+    this.longAnalyser = null;
+    this.longBuffer = null;
     this.prevFreqData = null;
     this.pitchHistory = [];
     this.recentRawMidi = [];
