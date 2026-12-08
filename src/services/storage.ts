@@ -293,3 +293,19 @@ export function applySyncedSnapshot(snap: SyncSnapshot): RestoredData {
     completedExercises: loadCompletedExercises(),
   };
 }
+
+/**
+ * Décalage entre la partition et le son du micro, appris pendant les prises au métronome
+ * (voir phraseAlignment.ts). Propre à cet appareil (micro, navigateur) : il n'entre ni dans
+ * les réglages, ni dans la sauvegarde, ni dans la synchro.
+ */
+export const TAKE_OFFSET_KEY = 'larchet_v1_take_offset_ms';
+
+export function loadTakeOffsetMs(): number | undefined {
+  const v = kvGet<number>(TAKE_OFFSET_KEY);
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+export function saveTakeOffsetMs(ms: number | undefined) {
+  kvSet(TAKE_OFFSET_KEY, ms === undefined ? null : Math.round(ms));
+}
