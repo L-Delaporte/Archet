@@ -2,7 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {ChevronLeft, ChevronRight} from 'lucide-react';
 import type {NotePerformanceMetric, ScoreNote, ScorePiece} from '../types';
 import {midiToFrenchLabel} from '../services/audioEngine';
-import {ACCIDENTAL_GLYPH, accidentalsForNotes, spellNote, type Accidental} from '../services/notation';
+import {ACCIDENTAL_GLYPH, accidentalsForNotes, spellNote, writtenWithFlat, type Accidental} from '../services/notation';
 
 interface EngravedScoreProps {
   piece: ScorePiece;
@@ -96,8 +96,8 @@ interface PositionedNote {
 
 interface BeamGroup {
   indices: number[];
-  /** Deuxième barre (doubles croches) : segments entiers, ou demi-barres pour une double isolée. */
-  secondary: Array<{x1: number; x2: number}>;
+  /** Deuxième et troisième barres (doubles et triples croches) : segments entiers ou demi-barres. */
+  secondary: Array<{x1: number; x2: number; rank: 2 | 3}>;
   stemUp: boolean;
   yStart: number;
   yEnd: number;
@@ -117,6 +117,8 @@ interface SystemLayout {
   isLast: boolean;
   width: number;
 }
+
+const MAX_NOTES_PER_LINE = 24;
 
 const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
   piece,
@@ -160,14 +162,25 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
     );
     if (uniqueMeasures.length === 0) return [];
 
+    // Une ligne trop chargée serait réduite jusqu'à devenir illisible : on y met moins de mesures.
     const chunks: number[][] = [];
-    for (let i = 0; i < uniqueMeasures.length; i += measuresPerSystem) {
-      chunks.push(uniqueMeasures.slice(i, i + measuresPerSystem));
-    }
+    let line: number[] = [];
+    let lineNotes = 0;
+    uniqueMeasures.forEach((m) => {
+      const count = piece.notes.filter((n) => n.measure === m).length;
+      if (line.length > 0 && (line.length >= measuresPerSystem || lineNotes + count > MAX_NOTES_PER_LINE)) {
+        chunks.push(line);
+        line = [];
+        lineNotes = 0;
+      }
+      line.push(m);
+      lineNotes += count;
+    });
+    chunks.push(line);
 
     const indexedNotes = piece.notes.map((note, globalIdx) => ({note, globalIdx}));
 
-    return chunks.map((measures, systemIdx) => {
+    const laidOut = chunks.map((measures, systemIdx) => {
       const isFirst = systemIdx === 0;
       const isLast = systemIdx === chunks.length - 1;
       const sysHeaderWidth =
@@ -193,7 +206,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
           lastMeasure = note.measure;
         }
 
-        const step = note.isRest ? 4 : spellNote(note.midi, piece.sharpsOrFlats).step;
+        const step = note.isRest ? 4 : spellNote(note.midi, piece.sharpsOrFlats, note.accidental).step;
         const accidental = note.isRest ? null : (accidentalMap.get(note.id) ?? null);
         const y = bottomLineY - step * halfGap;
         const stemUp = step < 4;
@@ -227,7 +240,22 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
         if (curBound) curBound.xEnd = cursorX - 6;
       });
 
-      // Compute beamed eighth-note groups within the same measure (2–4 consecutive eighths)
+      // Notes liées par des barres : par temps dès qu'il y a des doubles croches, par demi-mesure
+      // pour les croches seules, et par groupe de trois croches dans les mesures à 3/8 ou 6/8.
+      const compound = piece.timeSignature[1] === 8;
+      const beatSpan = compound ? 1.5 : 1;
+      const slotOf = (n: ScoreNote, span: number) => Math.floor((n.beatInMeasure - 1) / span + 1e-6);
+      const spanFor = (n: ScoreNote) => {
+        if (compound) return beatSpan;
+        const hasShort = positions.some(
+          (p) =>
+            !p.note.isRest &&
+            p.note.durationBeats < 0.5 &&
+            p.note.measure === n.measure &&
+            slotOf(p.note, 2) === slotOf(n, 2),
+        );
+        return hasShort ? 1 : 2;
+      };
       const beams: BeamGroup[] = [];
       let i = 0;
       while (i < positions.length) {
@@ -236,14 +264,15 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
         if (!cur.note.isRest && cur.note.durationBeats < 1) {
           const group: number[] = [i];
           let j = i + 1;
+          const span = spanFor(cur.note);
+          const maxInGroup = span === 2 ? 4 : 8;
           while (
             j < positions.length &&
-            group.length < 4 &&
+            group.length < maxInGroup &&
             !positions[j].note.isRest &&
             positions[j].note.durationBeats < 1 &&
             positions[j].note.measure === cur.note.measure &&
-            Math.floor((positions[j].note.beatInMeasure - 1) / 2) ===
-              Math.floor((cur.note.beatInMeasure - 1) / 2)
+            slotOf(positions[j].note, span) === slotOf(cur.note, span)
           ) {
             group.push(j);
             j++;
@@ -266,23 +295,26 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
             });
 
             const stemX = (idx: number) => positions[idx].x + xOffset;
-            const isSixteenth = (idx: number) => positions[idx].note.durationBeats <= 0.25;
-            const secondary: Array<{x1: number; x2: number}> = [];
+            const secondary: BeamGroup['secondary'] = [];
             // Temps de la note : la deuxième barre ne traverse pas la limite d'un temps.
-            const beatOf = (i: number) => Math.floor(positions[i].note.beatInMeasure + 1e-6);
-            group.forEach((idx, k) => {
-              if (!isSixteenth(idx)) return;
-              const next = group[k + 1];
-              const prev = group[k - 1];
-              const joinsNext = next !== undefined && isSixteenth(next) && beatOf(next) === beatOf(idx);
-              const joinedByPrev = prev !== undefined && isSixteenth(prev) && beatOf(prev) === beatOf(idx);
-              if (joinsNext) {
-                secondary.push({x1: stemX(idx), x2: stemX(next)});
-              } else if (!joinedByPrev) {
-                // Double croche seule : demi-barre vers la note du même temps (croche pointée).
-                const dir = next !== undefined && beatOf(next) === beatOf(idx) ? 1 : -1;
-                secondary.push({x1: stemX(idx), x2: stemX(idx) + dir * 9});
-              }
+            const beatOf = (i: number) => slotOf(positions[i].note, beatSpan);
+            ([2, 3] as const).forEach((rank) => {
+              const isShort = (idx: number) =>
+                positions[idx].note.durationBeats < (rank === 2 ? 0.5 : 0.25);
+              group.forEach((idx, k) => {
+                if (!isShort(idx)) return;
+                const next = group[k + 1];
+                const prev = group[k - 1];
+                const joinsNext = next !== undefined && isShort(next) && beatOf(next) === beatOf(idx);
+                const joinedByPrev = prev !== undefined && isShort(prev) && beatOf(prev) === beatOf(idx);
+                if (joinsNext) {
+                  secondary.push({x1: stemX(idx), x2: stemX(next), rank});
+                } else if (!joinedByPrev) {
+                  // Note courte seule : demi-barre vers la note du même temps (croche pointée).
+                  const dir = next !== undefined && beatOf(next) === beatOf(idx) ? 1 : -1;
+                  secondary.push({x1: stemX(idx), x2: stemX(idx) + dir * 9, rank});
+                }
+              });
             });
 
             beams.push({
@@ -309,6 +341,20 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
         if (p.note.slurEnd && startPos) {
           slurs.push({x1: startPos.x, y1: startPos.y, x2: p.x, y2: p.y});
           startPos = null;
+        } else if (p.note.slurEnd && !p.note.slurStart) {
+          // Liaison commencée à la ligne précédente : on en grave la fin.
+          const before = piece.notes
+            .slice(0, p.globalIdx)
+            .reverse()
+            .find((n) => n.slurStart || n.slurEnd);
+          if (before?.slurStart) slurs.push({x1: positions[0].x - 16, y1: p.y, x2: p.x, y2: p.y});
+        }
+      }
+      if (startPos) {
+        const lastIdx = positions[positions.length - 1].globalIdx;
+        const after = piece.notes.slice(lastIdx + 1).find((n) => n.slurStart || n.slurEnd);
+        if (after?.slurEnd) {
+          slurs.push({x1: startPos.x, y1: startPos.y, x2: cursorX - 8, y2: startPos.y});
         }
       }
 
@@ -326,7 +372,11 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
         width,
       };
     });
-  }, [piece.notes, piece.sharpsOrFlats, accidentalMap, measuresPerSystem, keySigWidth, bottomLineY, halfGap, compact]);
+    // Dernière ligne courte : même échelle que les autres, au lieu d'être agrandie.
+    const last = laidOut[laidOut.length - 1];
+    last.width = Math.max(...laidOut.map((s) => s.width));
+    return laidOut;
+  }, [piece.notes, piece.sharpsOrFlats, piece.timeSignature, accidentalMap, measuresPerSystem, keySigWidth, bottomLineY, halfGap, compact]);
 
   const SYSTEMS_PER_PAGE = 6;
   const totalPages = Math.max(1, Math.ceil(systems.length / SYSTEMS_PER_PAGE));
@@ -671,7 +721,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               ))}
               {sys.beams.flatMap((beam, bIdx) =>
                 beam.secondary.map((seg, sIdx) => {
-                  const y = beam.stemUp ? beam.yStart + 6 : beam.yStart - 6;
+                  const y = beam.yStart + (beam.stemUp ? 6 : -6) * (seg.rank - 1);
                   return (
                     <line
                       key={`beam2-${bIdx}-${sIdx}`}
@@ -789,6 +839,15 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                             strokeWidth={1.8}
                             strokeLinecap="round"
                             strokeLinejoin="round"
+                          />
+                        )}
+                        {note.durationBeats <= 0.25 && (
+                          <path
+                            d={`M ${x - 3} ${topStaffY + lineGap * 2.1} C ${x + 2} ${topStaffY + lineGap * 2.1}, ${x + 2} ${topStaffY + lineGap * 2.7}, ${x - 3} ${topStaffY + lineGap * 2.8}`}
+                            fill="none"
+                            stroke="#1C1917"
+                            strokeWidth={1.7}
+                            strokeLinecap="round"
                           />
                         )}
                         {isDotted && (
@@ -1022,7 +1081,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                         )}
 
                         <title>
-                          {midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0)} · Mesure{' '}
+                          {midiToFrenchLabel(note.midi, writtenWithFlat(note, piece.sharpsOrFlats))} · Mesure{' '}
                           {note.measure} · {note.dynamic} · {note.articulation}
                         </title>
                       </>

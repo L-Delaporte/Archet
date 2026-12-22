@@ -24,7 +24,7 @@ import {
   PupitreSyncClient,
 } from '../services/pupitreSync';
 import {EngravedScore} from './EngravedScore';
-import {quarterBeatsPerMeasure} from '../services/notation';
+import {metronomePulse} from '../services/notation';
 import {QrScanner} from './QrScanner';
 import {rangeLabel, rangeShortLabel, type LoopRange} from '../services/loopRange';
 
@@ -498,7 +498,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                 <div className="rounded-xl border border-[#9A3412]/40 bg-[#9A3412]/10 px-5 py-2.5 text-right">
                   <div className="text-xs font-semibold text-[#9A3412]">Décompte</div>
                   <div className="font-mono text-3xl font-bold text-[#9A3412] tabular-nums">
-                    {liveState.countdownBeat} / {quarterBeatsPerMeasure(liveState.piece.timeSignature)}
+                    {liveState.countdownBeat} / {metronomePulse(liveState.piece.timeSignature).count}
                   </div>
                 </div>
               )}

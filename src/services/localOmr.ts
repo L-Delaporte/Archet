@@ -2241,6 +2241,7 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
       notes.push({
         id: `mxml-${Date.now()}-${notes.length + 1}`,
         midi,
+        accidental: alter > 0 ? 'sharp' : alter < 0 ? 'flat' : undefined,
         durationBeats,
         dotted,
         bowing,

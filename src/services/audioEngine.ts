@@ -946,9 +946,15 @@ class ViolinSynthEngine {
 
     params.notes.forEach((note, idx) => {
       const durSec = note.durationBeats * beatSec;
+      const isTie = (a?: ScoreNote, b?: ScoreNote) =>
+        Boolean(a?.slurStart && b?.slurEnd && a.midi === b.midi && !a.isRest);
+      const next = params.notes[idx + 1];
+      // Note tenue par une liaison : un seul son, de la durée des deux notes.
+      const soundSec = isTie(note, next) ? durSec + next.durationBeats * beatSec : durSec;
+      const alreadySounding = isTie(params.notes[idx - 1], note);
       const timerId = window.setTimeout(() => {
         params.onNoteIndex?.(idx);
-        if (!note.isRest && note.midi > 0) {
+        if (!note.isRest && note.midi > 0 && !alreadySounding) {
           this.playTone({
             freq: midiToFreq(
               note.midi,
@@ -956,7 +962,7 @@ class ViolinSynthEngine {
               params.intonationMode ?? 'equal',
               params.sharpsOrFlats ?? 0,
             ),
-            durationSec: durSec,
+            durationSec: soundSec,
             dynamic: note.dynamic,
             articulation: note.articulation,
             vibrato: note.vibratoTarget,

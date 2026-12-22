@@ -55,6 +55,8 @@ export interface ScoreNote {
   beatInMeasure: number; // 1-based beat position
   dynamic: DynamicMarking;
   articulation: ArticulationType;
+  /** Orthographe écrite, quand la partition la donne (La# ou Si♭ : même son, autre note). */
+  accidental?: 'sharp' | 'flat';
   isRest?: boolean;
   dotted?: boolean;
   bowing?: 'down' | 'up'; // ⊓ tiré / ∨ poussé
@@ -302,4 +304,6 @@ export interface AppSettings {
   pathStartLevel?: number;
   /** Demander à l'élève, avant le bilan, quelle mesure lui a semblé la moins juste (oui par défaut). */
   askSelfAssessment?: boolean;
+  /** Durée choisie pour la séance du jour (20 min par défaut). */
+  sessionLength?: 'courte' | 'normale' | 'longue';
 }

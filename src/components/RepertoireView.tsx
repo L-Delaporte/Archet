@@ -21,6 +21,7 @@ import {LEVEL_LABELS} from '../data/curriculum';
 import {PATH_LEVELS} from '../data/techniquePath';
 import {nextPathExercise} from '../services/techniqueProgress';
 import {midiToFreq, midiToFrenchLabel, violinSynth} from '../services/audioEngine';
+import {writtenWithFlat} from '../services/notation';
 import {
   type CropRegionPct,
   isPdfFile,
@@ -387,10 +388,10 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
     const idx = editingPiece.notes.findIndex((n) => n.id === selectedNoteId);
     const refNote =
       idx >= 0 ? editingPiece.notes[idx] : editingPiece.notes[editingPiece.notes.length - 1];
-    const beatsPerMeasure = editingPiece.timeSignature[0];
+    const beatsPerMeasure = (editingPiece.timeSignature[0] * 4) / editingPiece.timeSignature[1];
     let nextMeasure = refNote ? refNote.measure : 1;
     let nextBeat = refNote ? refNote.beatInMeasure + refNote.durationBeats : 1;
-    if (nextBeat > beatsPerMeasure) {
+    if (nextBeat >= beatsPerMeasure + 1 - 1e-6) {
       nextMeasure++;
       nextBeat = 1;
     }
@@ -676,7 +677,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                 <div className="font-display text-xl font-semibold text-[#1C1917]">
                   {selectedNote.isRest
                     ? 'Silence (pause)'
-                    : midiToFrenchLabel(selectedNote.midi, editingPiece.sharpsOrFlats < 0)}
+                    : midiToFrenchLabel(selectedNote.midi, writtenWithFlat(selectedNote, editingPiece.sharpsOrFlats))}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -727,7 +728,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                       type="button"
                       onClick={() => {
                         const nextMidi = Math.max(55, selectedNote.midi - 1);
-                        updateSelectedNote((n) => ({...n, midi: nextMidi}));
+                        updateSelectedNote((n) => ({...n, midi: nextMidi, accidental: undefined}));
                         violinSynth.playTone({
                           freq: midiToFreq(nextMidi, referenceA4Hz),
                           durationSec: 0.5,
@@ -741,7 +742,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
                       type="button"
                       onClick={() => {
                         const nextMidi = Math.min(93, selectedNote.midi + 1);
-                        updateSelectedNote((n) => ({...n, midi: nextMidi}));
+                        updateSelectedNote((n) => ({...n, midi: nextMidi, accidental: undefined}));
                         violinSynth.playTone({
                           freq: midiToFreq(nextMidi, referenceA4Hz),
                           durationSec: 0.5,

@@ -23,11 +23,33 @@ export interface SpelledNote {
   alter: number;
 }
 
-/** Écrit la note avec des dièses dans une tonalité à dièses, avec des bémols sinon. */
-export function spellNote(midi: number, sharpsOrFlats: number): SpelledNote {
+/** Touche noire → rang de la note diésée dans le cycle des quintes (Fa# = 6 … La# = 10). */
+const SHARP_FIFTHS: Record<number, number> = {6: 6, 1: 7, 8: 8, 3: 9, 10: 10};
+
+/**
+ * Faut-il écrire cette note avec un bémol ? L'orthographe donnée par la partition passe d'abord.
+ * Sinon : dièses dans les tonalités à dièses, et dans les tonalités à bémols, des bémols sauf pour
+ * les notes proches du ton, comme la sensible (Fa# en Sol mineur, Do# en Ré mineur).
+ */
+export function writtenWithFlat(
+  note: {midi: number; accidental?: 'sharp' | 'flat'},
+  sharpsOrFlats: number,
+): boolean {
+  if (note.accidental) return note.accidental === 'flat';
+  if (sharpsOrFlats >= 0) return false;
+  const pc = ((note.midi % 12) + 12) % 12;
+  return (SHARP_FIFTHS[pc] ?? 0) > sharpsOrFlats + 9;
+}
+
+/** Position et altération d'une note sur la portée. */
+export function spellNote(
+  midi: number,
+  sharpsOrFlats: number,
+  accidental?: 'sharp' | 'flat',
+): SpelledNote {
   const pc = ((midi % 12) + 12) % 12;
   const octave = Math.floor(midi / 12) - 1;
-  const useFlats = sharpsOrFlats < 0;
+  const useFlats = writtenWithFlat({midi, accidental}, sharpsOrFlats);
   const letter = useFlats ? PC_TO_DIATONIC_FLAT[pc] : PC_TO_DIATONIC_SHARP[pc];
   const alter = PC_IS_BLACK[pc] ? (useFlats ? -1 : 1) : 0;
   return {step: (octave - 4) * 7 + (letter - 2), letter, alter};
@@ -60,7 +82,7 @@ export function accidentalsForNotes(notes: ScoreNote[], sharpsOrFlats: number): 
       inMeasure = new Map();
     }
     if (note.isRest || note.midi <= 0) continue;
-    const {step, letter, alter} = spellNote(note.midi, sharpsOrFlats);
+    const {step, letter, alter} = spellNote(note.midi, sharpsOrFlats, note.accidental);
     const expected = inMeasure.get(step) ?? key[letter];
     if (alter !== expected) {
       result.set(note.id, alter === 1 ? '#' : alter === -1 ? 'b' : 'n');
@@ -75,4 +97,28 @@ export const ACCIDENTAL_GLYPH: Record<Accidental, string> = {'#': '♯', b: '♭
 /** Temps (en noires) d'une mesure : 3/4 → 3, 6/8 → 3, 2/2 → 4. C'est l'unité du tempo de l'app. */
 export function quarterBeatsPerMeasure([count, unit]: [number, number]): number {
   return Math.max(1, Math.round((count * 4) / unit));
+}
+
+/**
+ * Battue du métronome : durée d'un battement (en noires) et nombre de battements par mesure.
+ * À 6/8, 9/8 et 12/8 on bat la noire pointée ; à 3/8, la croche ; sinon la noire.
+ */
+export function metronomePulse([count, unit]: [number, number]): {length: number; count: number} {
+  if (unit === 8 && count > 3 && count % 3 === 0) return {length: 1.5, count: count / 3};
+  if (unit === 8 && !Number.isInteger(count / 2)) return {length: 0.5, count};
+  return {length: 1, count: quarterBeatsPerMeasure([count, unit])};
+}
+
+/** Battements qui tombent pendant une note, même longue ou syncopée (décalage en noires). */
+export function clicksDuring(
+  note: {beatInMeasure: number; durationBeats: number},
+  timeSignature: [number, number],
+): Array<{offsetBeats: number; strong: boolean}> {
+  const {length} = metronomePulse(timeSignature);
+  const from = note.beatInMeasure - 1;
+  const clicks: Array<{offsetBeats: number; strong: boolean}> = [];
+  for (let k = Math.ceil(from / length - 1e-3); k * length < from + note.durationBeats - 1e-3; k++) {
+    clicks.push({offsetBeats: Math.max(0, k * length - from), strong: k === 0});
+  }
+  return clicks;
 }

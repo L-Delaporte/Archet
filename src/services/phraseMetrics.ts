@@ -17,6 +17,7 @@ import type {
   AppSettings,
 } from '../types';
 import {computeTargetCentsError, midiToFrenchLabel, type LiveAudioFrame} from './audioEngine';
+import {writtenWithFlat} from './notation';
 
 /** Au-delà de cet écart, c'est une autre note qui a été jouée, pas une note fausse. */
 export const MAUVAISE_NOTE_CENTS = 65;
@@ -65,14 +66,13 @@ export function computeNoteMetric(
   ctx: NoteMetricsContext,
 ): NotePerformanceMetric {
   const tol = ctx.toleranceCents;
-  const preferFlats = ctx.sharpsOrFlats < 0;
   const pitched = frames.filter((f) => f.frequency !== null && f.midi !== null);
 
   const base: NotePerformanceMetric = {
     noteId: note.id,
     measure: note.measure,
     expectedMidi: note.midi,
-    expectedNoteLabel: midiToFrenchLabel(note.midi, preferFlats),
+    expectedNoteLabel: midiToFrenchLabel(note.midi, writtenWithFlat(note, ctx.sharpsOrFlats)),
     measuredCentsError: 0,
     pitchStabilityCents: 0,
     vibratoRateHz: 0,
@@ -152,7 +152,10 @@ export function computeNoteMetric(
       ...metric,
       status: 'faux',
       issue: 'mauvaise_note',
-      playedNoteLabel: midiToFrenchLabel(playedMidi, preferFlats),
+      playedNoteLabel: midiToFrenchLabel(
+        playedMidi,
+        writtenWithFlat({midi: playedMidi}, ctx.sharpsOrFlats),
+      ),
     };
   }
 
