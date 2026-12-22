@@ -1054,11 +1054,11 @@ export const STARTER_REPERTOIRE: ScorePiece[] = [
   },
   {
     id: 'rep-kayser-etude',
-    pathLevel: 7,
+    pathLevel: 5,
     title: 'Étude n° 1 en Do majeur (extrait)',
     composer: 'Heinrich Ernst Kayser, Op. 20',
     pillar: 'repertoire',
-    level: 'avance',
+    level: 'intermediaire',
     keySignature: 'Do majeur',
     sharpsOrFlats: 0,
     timeSignature: [4, 4],

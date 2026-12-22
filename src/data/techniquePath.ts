@@ -6,12 +6,17 @@
  * exercices sont définis ici.
  */
 import {CORE_TECHNICAL_EXERCISES, makeNotes} from './curriculum';
+import {METHOD_EXERCISES} from './methodExercises';
+import {bars, dotted, titiTa, type NewExercise} from './pathExercise';
+import {melody} from './repertoirePath';
 import type {ExerciseCheck, ScorePiece, SkillLevel, SkillPillar} from '../types';
 
 export interface PathLevelMeta {
   level: number;
   title: string;
   summary: string;
+  /** Ce que l'élève sait faire à la fin du niveau. */
+  goals: string[];
 }
 
 export const PATH_LEVELS: PathLevelMeta[] = [
@@ -19,41 +24,89 @@ export const PATH_LEVELS: PathLevelMeta[] = [
     level: 0,
     title: 'Premiers pas',
     summary: 'Tenir le violon et l’archet, accorder, tirer ses premiers sons sur les cordes à vide.',
+    goals: [
+      'Tenir le violon et l’archet sans raideur.',
+      'Accorder les quatre cordes avec l’app.',
+      'Tirer un son régulier sur chaque corde à vide.',
+      'Garder la pulsation : rondes, blanches, noires, croches.',
+    ],
   },
   {
     level: 1,
     title: 'Première position',
     summary: 'Poser les doigts sur les cordes de La et de Ré, puis sur les quatre cordes, en rythme.',
+    goals: [
+      'Poser trois doigts justes sur chaque corde.',
+      'Jouer les gammes de Ré et de La majeur.',
+      'Changer de corde sans accroc.',
+      'Jouer un air simple en entier, et le chanter.',
+    ],
   },
   {
     level: 2,
     title: 'Autres écarts de doigts',
     summary: 'Changer l’écart entre les doigts, utiliser le 4ème doigt, lier les notes, jouer piano ou forte.',
+    goals: [
+      'Placer le 2ème doigt haut ou bas, et le 4ème doigt.',
+      'Lier deux ou quatre notes par coup d’archet.',
+      'Jouer un vrai piano et un vrai forte.',
+      'Jouer cinq gammes majeures ou mineures d’une octave.',
+    ],
   },
   {
     level: 3,
     title: 'Stabilité',
     summary: 'Gammes et arpèges sur deux octaves, coups d’archet nets, premières doubles cordes.',
+    goals: [
+      'Jouer Sol et La majeur sur deux octaves.',
+      'Choisir la forme de main avant de poser les doigts.',
+      'Jouer martelé, piqué et en doubles croches égales.',
+      'Tenir deux cordes à la fois, et jouer un air par cœur.',
+    ],
   },
   {
     level: 4,
     title: 'Troisième position',
     summary: 'Monter en 3ème position, préparer le rebond de l’archet et découvrir le geste du vibrato.',
+    goals: [
+      'Monter en 3ème position et redescendre sans que cela s’entende.',
+      'Jouer en majeur et en mineur, avec dièses et bémols.',
+      'Filer un son long, du piano au forte, sans tremblement.',
+      'Balancer un vibrato lent et détendu.',
+    ],
   },
   {
     level: 5,
     title: 'Positions et vibrato',
     summary: '2ème et 4ème positions, démanchés avec changement de doigt, vibrato continu, trilles et harmoniques.',
+    goals: [
+      'Jouer dans les 2ème, 3ème et 4ème positions.',
+      'Vibrer sur les quatre doigts, sans interruption.',
+      'Faire rebondir l’archet, et mélanger lié et détaché.',
+      'Conduire une phrase : savoir où elle va.',
+    ],
   },
   {
     level: 6,
     title: 'Aigu',
     summary: 'Positions hautes, gamme sur trois octaves, chromatismes, rebond sur deux cordes, octaves.',
+    goals: [
+      'Jouer trois octaves en majeur.',
+      'Enchaîner arpèges, chromatismes et octaves.',
+      'Jouer vite et léger, l’archet au milieu.',
+      'Varier la largeur du vibrato selon la musique.',
+    ],
   },
   {
     level: 7,
     title: 'Perfectionnement',
     summary: 'Vibrato expressif dans l’aigu, grands démanchés, staccato volant et couleurs de son.',
+    goals: [
+      'Démancher dans l’aigu sans hésiter.',
+      'Choisir la couleur de chaque note.',
+      'Travailler seul un passage difficile, avec méthode.',
+      'Jouer un programme en public, par cœur.',
+    ],
   },
 ];
 
@@ -320,64 +373,8 @@ const CORE_PLACEMENT: Record<string, Placement> = {
   },
 };
 
-interface NewExercise {
-  id: string;
-  title: string;
-  pillar: SkillPillar;
-  level: number;
-  order: number;
-  techniqueFocus: string;
-  pedagogicalGoal: string;
-  steps: string[];
-  keyCheckpoints?: string[];
-  checks?: ExerciseCheck[];
-  selfCheck?: string[];
-  keySignature?: string;
-  sharpsOrFlats?: number;
-  timeSignature?: [number, number];
-  targetBpm?: number;
-  droneMidi?: number;
-  notes?: Parameters<typeof makeNotes>[1];
-}
-
-type NoteDef = Parameters<typeof makeNotes>[1][number];
-
-/** Suite de notes [midi, durée, doigt] : mesures et temps sont calculés (et vérifiés). */
-function bars(
-  seq: Array<[number, number, string]>,
-  beatsPerMeasure: number,
-  extra: Partial<NoteDef> = {},
-): NoteDef[] {
-  let pos = 0;
-  const out = seq.map(([midi, dur, f]) => {
-    const m = Math.floor(pos / beatsPerMeasure + 1e-9) + 1;
-    const b = Number((pos - (m - 1) * beatsPerMeasure + 1).toFixed(3));
-    pos += dur;
-    return {midi, dur, m, b, f, ...extra};
-  });
-  if (Math.abs(pos % beatsPerMeasure) > 1e-6) throw new Error('Dernière mesure incomplète');
-  return out;
-}
-
-/** Chaque note jouée en « ti-ti ta » : deux croches puis une noire (2 temps). */
-function titiTa(notes: Array<[number, string]>): Array<[number, number, string]> {
-  return notes.flatMap(([midi, f]): Array<[number, number, string]> => [
-    [midi, 0.5, f],
-    [midi, 0.5, f],
-    [midi, 1, f],
-  ]);
-}
-
-/** Notes par paires inégales : « long » = croche pointée + double, « court » = l'inverse. */
-function dotted(notes: Array<[number, string]>, first: 'long' | 'court'): Array<[number, number, string]> {
-  return notes.map(([midi, f], i) => {
-    const isFirst = i % 2 === 0;
-    const long = first === 'long' ? isFirst : !isFirst;
-    return [midi, long ? 0.75 : 0.25, f];
-  });
-}
-
 const NEW_EXERCISES: NewExercise[] = [
+  ...METHOD_EXERCISES,
   // ===================== NIVEAU 0 · PREMIERS PAS =====================
   {
     id: 'path-0-tenue-violon',
@@ -1995,7 +1992,11 @@ function buildNewExercise(def: NewExercise): ScorePiece {
     droneMidi: def.droneMidi,
     pedagogicalGoal: def.pedagogicalGoal,
     source: 'technique',
-    notes: def.notes ? makeNotes(def.id, def.notes) : [],
+    notes: def.score
+      ? melody(def.id, def.score, {...def.scoreOptions, timeSignature: def.timeSignature ?? [4, 4]})
+      : def.notes
+        ? makeNotes(def.id, def.notes)
+        : [],
     pathLevel: def.level,
     pathOrder: def.order,
     steps: def.steps,
@@ -2049,6 +2050,7 @@ export const LATER_ADDITIONS = new Set([
   'path-5-sol-mineur-2oct',
   'path-0-variations-vide',
   'path-1-variations-melodie',
+  ...METHOD_EXERCISES.map((e) => e.id),
 ]);
 
 /** Tous les exercices du parcours, dans l'ordre : niveau, puis ordre dans le niveau. */
@@ -2109,6 +2111,15 @@ export const GLOSSARY: Record<string, string> = {
   'sul tasto': 'Archet joué au-dessus de la touche : son doux et voilé.',
   'sul ponticello': 'Archet joué tout près du chevalet : son métallique.',
   trille: 'Alternance très rapide entre une note et sa voisine.',
+  'son filé': 'Note très longue tenue sur tout l’archet, qui peut grandir ou diminuer.',
+  'sons filés': 'Notes très longues tenues sur tout l’archet, qui peuvent grandir ou diminuer.',
+  syncope: 'Note qui commence entre deux battements et se prolonge sur le suivant.',
+  syncopes: 'Notes qui commencent entre deux battements et se prolongent sur le suivant.',
+  sautillé: 'Détaché rapide où la baguette rebondit toute seule, au milieu de l’archet.',
+  ricochet: 'Archet jeté sur la corde, qui rebondit plusieurs fois dans le même sens.',
+  dixième: 'Écart de dix notes : une octave et une tierce.',
+  armure: 'Dièses ou bémols écrits au début de la portée, valables pour tout le morceau.',
+  filage: 'Jouer un morceau du début à la fin sans s’arrêter, comme en concert.',
 };
 
 /** Termes triés du plus long au plus court, pour trouver « cordes à vide » avant « corde ». */
