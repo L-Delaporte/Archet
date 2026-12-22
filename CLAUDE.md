@@ -37,7 +37,7 @@ Tests run in the `node` environment (`vitest.config.ts`, separate from `vite.con
 
 **App updates**: the PWA uses `registerType: 'prompt'`; `appUpdate.ts` defers applying a new service worker until nothing is "busy" (`setAppBusy` — lesson recording, phrase being played/analysed). `staleChunk.ts` / `lazyWithReload.ts` reload once when a lazily-imported chunk from an old deploy is missing.
 
-**UI**: `src/App.tsx` is the shell (tabs, global state); large views live in `src/components/` (`PracticeStudio`, `RepertoireView`, `LessonsView`, `TechniqueView`, …), some lazy-loaded. Static pedagogical content is in `src/data/` (`curriculum.ts`, `techniquePath.ts`, `repertoirePath.ts`); shared types in `src/types.ts`. Real-time audio analysis is `audioEngine.ts`. Path alias `@/` maps to the repo root.
+**UI**: `src/App.tsx` is the shell (tabs, global state); large views live in `src/components/` (`PracticeStudio`, `RepertoireView`, `LessonsView`, `TechniqueView`, …), some lazy-loaded. Static pedagogical content is in `src/data/` (`curriculum.ts`, `techniquePath.ts`, `repertoirePath.ts`); shared types in `src/types.ts`. Melodies are written in the compact notation parsed (and bar-checked) by `melody()` in `repertoirePath.ts`; `methodExercises.ts` uses it too. Any exercise id added to the path after launch must be in `LATER_ADDITIONS` (`techniquePath.ts`) so it doesn't block students who are already further along. The home "Séance du jour" (`services/dailySession.ts`) is a pure function of the validated entries *before today*; scale variants use temporary ids `<scale>~<variant>` and are always recorded under the base id. Real-time audio analysis is `audioEngine.ts`. Path alias `@/` maps to the repo root.
 
 ## Environment
 
