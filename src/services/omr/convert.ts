@@ -4,8 +4,8 @@
  */
 import type {ScorePiece} from '../../types';
 import {keyName} from '../notation';
-import {assembleScore, violinStaves, type MeasureCheck, type NotePlace, type ReadSection, type ReadStaffLine} from './assemble';
-import {loadReader, readPage} from './engine';
+import {assembleScore, hasClef, looksLikeStaff, violinStaves, type MeasureCheck, type NotePlace, type ReadSection, type ReadStaffLine} from './assemble';
+import {loadReader, readPage, type ReadPageResult} from './engine';
 import {CROP, cropToPage} from './staves';
 
 export interface PageSource {
@@ -108,6 +108,22 @@ function shrink(canvas: HTMLCanvasElement, maxWidth: number): HTMLCanvasElement 
   return out;
 }
 
+/** La page tournée de `quarters` quarts de tour ; l'original est libéré. */
+function turned(canvas: HTMLCanvasElement, quarters: number): HTMLCanvasElement {
+  if (quarters === 0) return canvas;
+  const out = document.createElement('canvas');
+  const sideways = quarters % 2 === 1;
+  out.width = sideways ? canvas.height : canvas.width;
+  out.height = sideways ? canvas.width : canvas.height;
+  const ctx = out.getContext('2d');
+  if (!ctx) return canvas;
+  ctx.translate(out.width / 2, out.height / 2);
+  ctx.rotate((quarters * Math.PI) / 2);
+  ctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  release(canvas);
+  return out;
+}
+
 const blobUrl = (canvas: HTMLCanvasElement) =>
   new Promise<string>((resolve) => canvas.toBlob((b) => resolve(b ? URL.createObjectURL(b) : ''), 'image/jpeg', 0.75));
 
@@ -136,20 +152,39 @@ export async function convertScore(source: PageSource, options: ConvertOptions):
       const tell = (part: number) =>
         onProgress?.({phase: 'read', fraction: (i + part) / source.pages.length, page, done: i, pages: source.pages.length, staves});
       tell(0);
+      const readCanvas = async (c: HTMLCanvasElement): Promise<ReadPageResult> => {
+        const result = await readPage(grayOf(c, options.crop), c.width, c.height, {signal, onStaff: (d, n) => tell(0.1 + 0.8 * (d / n))});
+        const {staves: found} = result.page;
+        return {...result, symbols: result.symbols.map((s, k) => (looksLikeStaff(s, found[k].track.score) ? s : []))};
+      };
+      let turn = 0;
       let canvas = await source.render(page, PAGE_SIDE);
-      let size = {w: canvas.width, h: canvas.height};
-      let read = await readPage(grayOf(canvas, options.crop), size.w, size.h, {signal, onStaff: (d, n) => tell(0.1 + 0.8 * (d / n))});
+      let read = await readCanvas(canvas);
+      if (!options.crop && !signal?.aborted && !read.symbols.some(hasClef)) {
+        // Aucune clé : la page est peut-être couchée, ou à l'envers si l'on y voit des portées.
+        for (const quarters of read.symbols.some((s) => s.length > 0) ? [2] : [1, 3]) {
+          const other = turned(await source.render(page, PAGE_SIDE), quarters);
+          const attempt = await readCanvas(other);
+          if (attempt.symbols.some(hasClef)) {
+            release(canvas);
+            canvas = other;
+            read = attempt;
+            turn = quarters;
+            break;
+          }
+          release(other);
+        }
+      }
       // Toutes petites portées (conducteur, format de poche) : on redessine la page plus grande.
-      if (read.page.space > 0 && read.page.space < 11 && Math.max(size.w, size.h) >= PAGE_SIDE * 0.95) {
-        const finer = await source.render(page, Math.min(MAX_SIDE, (PAGE_SIDE * CROP.space) / read.page.space));
+      if (read.page.space > 0 && read.page.space < 11 && Math.max(canvas.width, canvas.height) >= PAGE_SIDE * 0.95) {
+        const finer = turned(await source.render(page, Math.min(MAX_SIDE, (PAGE_SIDE * CROP.space) / read.page.space)), turn);
         if (finer.width > canvas.width * 1.1) {
           release(canvas);
           canvas = finer;
-          size = {w: canvas.width, h: canvas.height};
-          read = await readPage(grayOf(canvas, options.crop), size.w, size.h, {signal, onStaff: (d, n) => tell(0.1 + 0.8 * (d / n))});
+          read = await readCanvas(canvas);
         } else if (finer !== canvas) release(finer);
       }
-      const {w, h} = size;
+      const {width: w, height: h} = canvas;
       const before = lines.length;
       const forViolin = violinStaves(read.symbols);
       read.page.staves.forEach(({track}, k) => {
@@ -182,7 +217,7 @@ export async function convertScore(source: PageSource, options: ConvertOptions):
       throw new Error(
         source.pages.length > 1
           ? 'Aucune portée avec des notes sur ces pages. Vérifiez les numéros de pages choisis.'
-          : 'Aucune portée avec des notes sur cette page. Si elle est couchée ou très floue, reprenez l’image droite, bien éclairée et de plus près.',
+          : 'Aucune portée avec des notes sur cette page. Si l’image est floue ou très penchée, reprenez-la bien éclairée et de plus près.',
       );
     }
   } catch (err) {

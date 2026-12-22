@@ -96,6 +96,14 @@ interface RawSection {
 /** Une armure ou un chiffrage lu dans les premiers interlignes appartient au début de la portée. */
 const HEADER_PX = 16 * 16;
 
+export const hasClef = (symbols: StaffSymbol[]): boolean => symbols.some((s) => s.kind === 'clef' && s.p > 0.5);
+
+/**
+ * Des lignes de texte serrées passent parfois pour une portée peu nette ; elles n'ont jamais de
+ * clé. Une portée bien nette sans clé reste possible : le milieu d'une ligne photographié de près.
+ */
+export const looksLikeStaff = (symbols: StaffSymbol[], score: number): boolean => hasClef(symbols) || score >= 0.6;
+
 /**
  * Parmi les portées lues d'une page, lesquelles sont pour le violon ? Celles en clé de fa sont la
  * main gauche du piano ; juste au-dessus, sa main droite, si une autre portée reste pour le violon.

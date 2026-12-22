@@ -1,6 +1,6 @@
 /**
- * Lecteur de partitions : télécharge une fois le moteur et le modèle (environ 20 Mo, gardés par le
- * service worker), puis lit les portées dans plusieurs fils en parallèle. Rien n'est envoyé.
+ * Lecteur de partitions : télécharge une fois le moteur et le modèle (environ 20 Mo, gardés sur
+ * l'appareil), puis lit les portées dans plusieurs fils en parallèle. Rien n'est envoyé.
  */
 import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import {reloadForNewVersion} from '../staleChunk';
@@ -23,12 +23,40 @@ interface Seat {
   busy: boolean;
 }
 
-async function download(url: string, onBytes: (n: number) => void, signal?: AbortSignal): Promise<ArrayBuffer> {
+const CACHE = 'lecteur-partitions';
+
+/**
+ * Fichier gardé sur l'appareil, sinon téléchargé puis gardé. On le range ici plutôt que dans le
+ * service worker : il ne voit pas encore passer les requêtes à la toute première visite.
+ */
+async function keptOrDownloaded(url: string, onBytes: (n: number) => void): Promise<ArrayBuffer> {
+  // En développement, l'adresse des fichiers ne change pas avec leur contenu : rien n'est gardé.
+  const cache = import.meta.env.PROD && 'caches' in globalThis ? await caches.open(CACHE).catch(() => null) : null;
+  const kept = await cache?.match(url).catch(() => undefined);
+  if (kept) {
+    const all = await kept.arrayBuffer();
+    onBytes(all.byteLength);
+    return all;
+  }
+  const all = await download(url, onBytes);
+  // Mémoire pleine ou navigation privée : on lira quand même, sans garder.
+  await cache?.put(url, new Response(all)).catch(() => {});
+  return all;
+}
+
+/** Les fichiers des versions précédentes ne servent plus. */
+async function forgetOldFiles(): Promise<void> {
+  if (!import.meta.env.PROD || !('caches' in globalThis)) return;
+  const current = [wasmUrl, modelUrl].map((u) => new URL(u, location.href).href);
+  const cache = await caches.open(CACHE);
+  for (const request of await cache.keys()) if (!current.includes(request.url)) await cache.delete(request);
+}
+
+async function download(url: string, onBytes: (n: number) => void): Promise<ArrayBuffer> {
   let res: Response;
   try {
-    res = await fetch(url, {signal});
-  } catch (err) {
-    if (signal?.aborted) throw err;
+    res = await fetch(url);
+  } catch {
     throw new Error(
       'Le lecteur de partitions n’a pas pu être téléchargé. La toute première conversion a besoin d’Internet ; les suivantes marchent hors ligne.',
     );
@@ -155,7 +183,7 @@ async function engine(onDownload?: (fraction: number) => void): Promise<ReaderEn
         got += n;
         onDownload?.(Math.min(0.99, got / EXPECTED_BYTES));
       };
-      const [wasm, model] = await Promise.all([download(wasmUrl, onBytes), download(modelUrl, onBytes)]);
+      const [wasm, model] = await Promise.all([keptOrDownloaded(wasmUrl, onBytes), keptOrDownloaded(modelUrl, onBytes)]);
       const e = new ReaderEngine();
       try {
         await e.start(wasm, model);
@@ -164,6 +192,7 @@ async function engine(onDownload?: (fraction: number) => void): Promise<ReaderEn
         throw err;
       }
       onDownload?.(1);
+      void forgetOldFiles().catch(() => {});
       return e;
     })();
     current.catch(() => {

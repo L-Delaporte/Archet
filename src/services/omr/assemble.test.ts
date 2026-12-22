@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {assembleScore, type ReadStaffLine, settleTime, violinStaves} from './assemble';
+import {assembleScore, looksLikeStaff, type ReadStaffLine, settleTime, violinStaves} from './assemble';
 import {type BarKind, type StaffSymbol, unitsOf} from './decode';
 
 /**
@@ -145,6 +145,15 @@ describe('violinStaves', () => {
   });
   it('écarte une portée sans note', () => {
     expect(violinStaves([G, []])).toEqual([true, false]);
+  });
+});
+
+describe('looksLikeStaff', () => {
+  const clef: StaffSymbol = {kind: 'clef', x: 10, p: 0.9, clef: 'treble'};
+  it('refuse des lignes de texte et garde une ligne nette sans clé', () => {
+    expect(looksLikeStaff(line('c5/4').symbols, 0.45)).toBe(false);
+    expect(looksLikeStaff(line('c5/4').symbols, 0.8)).toBe(true);
+    expect(looksLikeStaff([clef], 0.41)).toBe(true);
   });
 });
 
