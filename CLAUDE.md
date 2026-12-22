@@ -1,44 +1,44 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
-## Project
-
-L'Archet is an installable PWA that acts as a virtual violin teacher: real-time pitch/vibrato/dynamics analysis in the browser, technique paths, local conversion of PDF/photo scores to notes (OMR), and Gemini-written lesson reports. UI text, comments, commit messages and docs are in **French** — keep it that way.
-
-**`README.md` is partly outdated**: Firebase/Firestore and the server-side Gemini routes (`/api/evaluate-phrase`, `/api/analyze-lesson`) and the WebSocket pupitre sync no longer exist. The app is now fully client-side and deployed statically to GitHub Pages. Trust the code and `docs/synchro-google-drive.md` over the README.
+L'Archet is an installable PWA that acts as a virtual violin teacher: live intonation analysis, technique path, on-device conversion of PDF/photo scores (OMR), lesson reports written by Gemini. UI text, comments, commit messages and docs are in **French**.
 
 ## Commands
 
-- Install: `npx --yes bun install` (CI uses bun + `bun.lock`; `npm install` fails on an esbuild peer conflict)
-- Dev server: `npm run dev` → `tsx server.ts`, Express + Vite middleware on http://localhost:3000
-- Type check (the only "lint"): `npm run lint` (`tsc --noEmit`)
-- Tests: `npm test` (vitest run) · single file: `npx vitest run src/services/syncMerge.test.ts` · by name: `npx vitest run -t "fragment of test name"`
-- Build: `npm run build` (output `dist/`). `BASE_PATH=/Archet/` sets the public base path as on GitHub Pages.
+- Install with `npx --yes bun install`. The lockfile is `bun.lock`, and `npm install` fails on an esbuild peer conflict.
+- `npm run dev` serves on http://localhost:3000 (`tsx server.ts`, Express + Vite middleware).
+- `npm run lint` is `tsc --noEmit`; there is no other linter.
+- `npm test` runs everything in about 6 s. One file: `npx vitest run src/services/syncMerge.test.ts`; by name: `npx vitest run -t "fragment"`.
+- `npm run build` writes `dist/`. `BASE_PATH=/Archet/` reproduces the public path of GitHub Pages.
 
-Tests run in the `node` environment (`vitest.config.ts`, separate from `vite.config.ts` so PWA/Tailwind plugins aren't loaded). They cover `src/**/*.test.ts` and `tests/**/*.test.ts`; there are no component tests. IndexedDB is simulated with `import 'fake-indexeddb/auto'`, and `src/test-utils/memoryStorage.ts` installs an in-memory `localStorage`.
+Tests run in `node`, without a DOM, so components are only checked in the browser. IndexedDB is simulated with `import 'fake-indexeddb/auto'`, `localStorage` with `src/test-utils/memoryStorage.ts`.
 
-## Architecture
+## Publishing
 
-**No backend for data or AI.** `server.ts` only serves the app (Vite in dev, `dist/` in prod) plus `/api/health`; it exports `startServer()` so `tests/server.test.ts` can start it without the frontend. Production is a static build on GitHub Pages (`.github/workflows/pages.yml`), which also builds every open same-repo PR to `/Archet/pr-<N>/` (triggered via the `pr-apercu.yml` signal workflow). The workbox `navigateFallbackAllowlist` in `vite.config.ts` keeps the main service worker from hijacking those preview paths.
+A push to `main` deploys the public site, once `verifications.yml` (types + tests) passes. An open PR publishes a public preview at `/Archet/pr-<N>/`; `navigateFallbackAllowlist` in `vite.config.ts` keeps the main service worker from answering for those paths.
 
-**Storage layering** (`src/services/`):
-- `localDb.ts` — IndexedDB key/value store loaded fully into memory by `initLocalDb()` *before* the first React render (`src/main.tsx`), so reads (`kvGet`) are synchronous and usable in state initializers; writes update the cache then persist in order in the background. Falls back to localStorage, then memory. Migrates legacy `larchet_v1_*` localStorage keys on first run.
-- `storage.ts` — domain load/save (settings, repertoire, lesson reports, sessions). Every mutation also stamps a per-item modification/deletion time in a sync "clock" (`KEYS.clock`); keep that when adding new save paths.
-- `syncMerge.ts` — pure merge of two snapshots: last-write-wins per item by clock (deletions included); session history and validated exercises are unioned.
-- `driveSync.ts` — optional Google Drive sync, browser-only via Google Identity Services, scope `drive.appdata`, single `larchet-sync.json` file. Needs `VITE_GOOGLE_CLIENT_ID` at build time (empty = feature disabled).
-- `mediaStore.ts` — large blobs (score preview images, lesson audio, drafts) in a separate IndexedDB store; not synced. `trash.ts` keeps deleted items + their media locally until restored/purged.
+## Things the code does not make obvious
 
-**Gemini** is called directly from the browser with the user's own API key (`geminiKey.ts`, stored only in localStorage, never in settings/backup/sync). `geminiTeacher.ts` holds the calls; it is loaded lazily via `geminiLazy.ts` to keep `@google/genai` out of the startup bundle. The model names in its header comment were verified — don't "correct" them. `offlineEvaluator.ts` produces the same `TeacherEvaluation` contract deterministically when AI is unavailable.
+**No backend.** Everything runs in the browser; `server.ts` only serves files. The user's Gemini key stays in localStorage and must not enter settings, backups or sync, because those leave the device.
 
-**Score OMR** runs fully on-device. `scoreFiles.ts` opens PDFs/photos (pdf.js) and parses MusicXML; `src/services/omr/` does the reading: `staves.ts` (finds and straightens staves) → `page.ts` (picks the violin staff of each system) → `portees.onnx` run by onnxruntime-web in workers (`engine.ts`, `worker.ts`) → `decode.ts` (symbols, durations that fill the bar) → `assemble.ts` (keys, time signatures, pieces) → `convert.ts`. The model and the ort wasm are excluded from the precache; `engine.ts` stores them in Cache Storage on first use. Small notes (ornaments, orchestra cues, cadenzas) come out as `small` symbols; `assemble.ts` decides per bar whether they are played. `tests/lecture-partition.test.ts` reads a real scan with the shipped model; `tools/omr/` holds the training scripts. The `pdfjsAssets.ts` Vite plugin serves/emits pdf.js `wasm/` decoders (JBIG2 — required for IMSLP scans, otherwise pages render blank) and `standard_fonts/` under `<base>/pdfjs/`.
+**Storage**
+- `initLocalDb()` loads IndexedDB into memory before the first render (`src/main.tsx`), which is why `kvGet` is synchronous and usable in state initializers.
+- Every save or deletion in `storage.ts` also stamps the item in the sync clock (`KEYS.clock`). A new save path without a stamp loses its data at the next Drive merge (`syncMerge.ts`, last write wins per item).
+- Large blobs go to `mediaStore.ts`, which is not synced.
 
-**Pupitre mode** (phone → tablet): direct WebRTC on the local network with no server. `pupitreSignal.ts` (pure, tested) compresses SDP into ~100–150 char payloads exchanged through two QR codes; `pupitreSync.ts` runs the connection; `TabletPupitreView.tsx` is the tablet UI.
+**Gemini.** Import it through `geminiLazy.ts`, to keep `@google/genai` out of the startup bundle. The model names in the header of `geminiTeacher.ts` were checked against the API: leave them, even if they look unfamiliar. `offlineEvaluator.ts` must return the same `TeacherEvaluation` contract, since it replaces Gemini when there is no key or network.
 
-**App updates**: the PWA uses `registerType: 'prompt'`; `appUpdate.ts` defers applying a new service worker until nothing is "busy" (`setAppBusy` — lesson recording, phrase being played/analysed). `staleChunk.ts` / `lazyWithReload.ts` reload once when a lazily-imported chunk from an old deploy is missing.
+**Score reading** (`src/services/omr/`): `staves.ts` → `page.ts` → `portees.onnx` in workers (`engine.ts`) → `decode.ts` → `assemble.ts` → `convert.ts`. The model and the ort wasm (20 MB) are kept out of the precache; `engine.ts` stores them on first use. The model is trained outside the repo with `tools/omr/`, whose README has the measurements to beat before replacing it. `tests/lecture-partition.test.ts` reads a real scan. `pdfjsAssets.ts` ships the pdf.js JBIG2 decoder: without it, IMSLP scans render blank.
 
-**UI**: `src/App.tsx` is the shell (tabs, global state); large views live in `src/components/` (`PracticeStudio`, `RepertoireView`, `LessonsView`, `TechniqueView`, …), some lazy-loaded. Static pedagogical content is in `src/data/` (`curriculum.ts`, `techniquePath.ts`, `repertoirePath.ts`); shared types in `src/types.ts`. Melodies are written in the compact notation parsed (and bar-checked) by `melody()` in `repertoirePath.ts`; `methodExercises.ts` uses it too. Any exercise id added to the path after launch must be in `LATER_ADDITIONS` (`techniquePath.ts`) so it doesn't block students who are already further along. The home "Séance du jour" (`services/dailySession.ts`) is a pure function of the validated entries *before today*; scale variants use temporary ids `<scale>~<variant>` and are always recorded under the base id. Real-time audio analysis is `audioEngine.ts`. Path alias `@/` maps to the repo root.
+**Pupitre mode** (phone → tablet) is direct WebRTC paired by two QR codes, so the SDP is compressed to 100–150 characters (`pupitreSignal.ts`); anything added there makes the codes harder to scan.
 
-## Environment
+**App updates** wait until nothing is busy. Call `setAppBusy` around anything a page reload would ruin (recording, phrase being played).
 
-`.env.local` (gitignored): `VITE_GOOGLE_CLIENT_ID` (public OAuth client ID for Drive sync), optional `PORT`, `DISABLE_HMR=true` (disables HMR and file watching — inherited from AI Studio, leave the `vite.config.ts` logic as is). No Gemini key on the server.
+**Technique path**
+- An exercise id added after launch must be listed in `LATER_ADDITIONS` (`techniquePath.ts`), otherwise it blocks students who are already further along.
+- `dailySession.ts` only looks at entries validated *before today*, so the session does not change while the student works through it.
+- Scale variants use temporary ids `<scale>~<variant>` and are recorded under the base id.
+- Melodies are written in the notation of `melody()` (`repertoirePath.ts`), which checks that every bar is full.
+
+**`vite.config.ts`**: leave the `DISABLE_HMR` logic as it is, AI Studio relies on it.
+
+`.env.local` (gitignored) may hold `VITE_GOOGLE_CLIENT_ID` (public; empty disables Drive sync), `PORT` and `DISABLE_HMR`.

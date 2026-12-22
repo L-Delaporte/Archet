@@ -1,0 +1,35 @@
+# Contrôle des types et tests. Lancé sur chaque PR, et par pages.yml avant toute mise en ligne :
+# le site public garde sa version précédente tant qu'un test échoue.
+name: Vérifications
+
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        description: Branche ou commit à vérifier (par défaut, celui de l'événement).
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - name: Types
+        run: npm run lint
+      - name: Tests
+        # Un type faux n'empêche pas de voir aussi les tests qui échouent.
+        if: ${{ !cancelled() }}
+        run: npm test

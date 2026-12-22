@@ -27,7 +27,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verifier:
+    uses: ./.github/workflows/verifications.yml
+    with:
+      ref: main
+
   build:
+    needs: verifier
     runs-on: ubuntu-latest
     env:
       REPO_NAME: ${{ github.event.repository.name }}
