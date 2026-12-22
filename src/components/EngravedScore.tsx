@@ -3,7 +3,7 @@ import {ChevronLeft, ChevronRight} from 'lucide-react';
 import type {NotePerformanceMetric, ScoreNote, ScorePiece} from '../types';
 import {midiToFrenchLabel} from '../services/audioEngine';
 import {ACCIDENTAL_GLYPH, accidentalsForNotes, headKey, spellNote, writtenWithFlat, type Accidental} from '../services/notation';
-import {isChord, placeHeads, voicesOf} from '../services/chords';
+import {placeHeads, voicesOf} from '../services/chords';
 
 interface EngravedScoreProps {
   piece: ScorePiece;
@@ -468,6 +468,27 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
   // la portée en cours remonte en haut de l’écran pour qu’on lise la suite.
   // Horizontal : sur petit écran, une portée déborde ; elle glisse pour garder la note visible.
   const lastFollowedSysRef = useRef(-1);
+  const slideToNote = (sysIdx: number, isNote: (p: PositionedNote) => boolean) => {
+    const sysEl = systemRefs.current[sysIdx];
+    const sys = systems[sysIdx];
+    const pos = sys?.positions.find(isNote);
+    if (!sysEl?.isConnected || !pos) return;
+    const overflow = sysEl.scrollWidth - sysEl.clientWidth;
+    if (overflow <= 4) return;
+    const noteX = (pos.x / sys.width) * sysEl.scrollWidth;
+    const left = sysEl.scrollLeft;
+    const w = sysEl.clientWidth;
+    if (noteX < left + w * 0.15 || noteX > left + w * 0.8) {
+      const target = Math.max(0, Math.min(overflow, noteX - w * 0.3));
+      sysEl.scrollTo({left: target, behavior: prefersReducedMotion() ? 'auto' : 'smooth'});
+    }
+  };
+  // Note choisie (éditeur, doubles cordes) : la portée glisse jusqu'à elle, la page ne bouge pas.
+  useEffect(() => {
+    if (activeNoteIndex >= 0 || !selectedNoteId) return;
+    const isNote = (p: PositionedNote) => p.note.id === selectedNoteId;
+    slideToNote(systems.findIndex((sys) => sys.positions.some(isNote)), isNote);
+  }, [selectedNoteId, activeNoteIndex, systems, scorePage]);
   useEffect(() => {
     if (activeNoteIndex < 0) {
       lastFollowedSysRef.current = -1;
@@ -486,18 +507,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
       scrollSystemIntoReadingView(sysEl, nextEl?.isConnected ? nextEl : null, behavior);
     }
 
-    const sys = systems[sysIdx];
-    const pos = sys.positions.find((p) => p.globalIdx === activeNoteIndex);
-    const overflow = sysEl.scrollWidth - sysEl.clientWidth;
-    if (pos && overflow > 4) {
-      const noteX = (pos.x / sys.width) * sysEl.scrollWidth;
-      const left = sysEl.scrollLeft;
-      const w = sysEl.clientWidth;
-      if (noteX < left + w * 0.15 || noteX > left + w * 0.8) {
-        const target = Math.max(0, Math.min(overflow, noteX - w * 0.3));
-        sysEl.scrollTo({left: target, behavior});
-      }
-    }
+    slideToNote(sysIdx, (p) => p.globalIdx === activeNoteIndex);
   }, [activeNoteIndex, systems, scorePage]);
 
   const safePage = Math.min(scorePage, totalPages - 1);
@@ -824,7 +834,6 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               {/* Notes & Rests */}
               {sys.positions.map((pos, i) => {
                 const {note, globalIdx, x, y, lowY, step, lowStep, heads, stemUp, stemTipY, beamed} = pos;
-                const chord = isChord(note);
                 const fingers = voicesOf(note).flatMap((v) => (v.finger ? [v.finger] : []));
                 /** Doigtés empilés : les autres signes au-dessus de la portée montent d'autant. */
                 const raised = 11 * Math.max(0, fingers.length - 1);
@@ -1179,7 +1188,6 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                             .reverse()
                             .join(' + ')}{' '}
                           · Mesure {note.measure} · {note.dynamic} · {note.articulation}
-                          {chord ? ' · le micro ne note pas les doubles cordes' : ''}
                         </title>
                       </>
                     )}

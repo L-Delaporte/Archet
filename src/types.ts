@@ -123,6 +123,8 @@ export interface DoubleStopTarget {
   adjust: 'low' | 'high';
   /** Doigt posé sur la note à ajuster ; absent = corde à vide (on l'accorde). */
   finger?: string;
+  /** Doigt posé sur l'autre note, celle qui sert de repère ; absent = corde à vide. */
+  otherFinger?: string;
 }
 
 /** Critère propre à un exercice technique, en plus de la justesse. */

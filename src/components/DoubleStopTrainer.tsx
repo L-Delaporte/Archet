@@ -1,6 +1,6 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Check, Mic, Square, Volume2} from 'lucide-react';
-import type {DoubleStopTarget} from '../types';
+import type {DoubleStopTarget, ScoreNote, ScorePiece} from '../types';
 import {midiToFrenchLabel, violinSynth, ViolinAudioMonitor} from '../services/audioEngine';
 import {setAppBusy} from '../services/appUpdate';
 import {
@@ -13,6 +13,8 @@ import {
   type DoubleStopResult,
 } from '../services/doubleStops';
 import {describeMicError} from '../services/micErrors';
+import {withVoices} from '../services/chords';
+import {EngravedScore} from './EngravedScore';
 
 const TONE_SEC = 2;
 /** Analyses par seconde (une fenêtre de 8192 échantillons dure ~170 ms ; elles se recouvrent). */
@@ -22,7 +24,41 @@ const QUIET_AFTER_TONE_MS = TONE_SEC * 1000 + 300;
 /** Après un résultat, on laisse le temps de le lire avant d'écouter la tentative suivante. */
 const PAUSE_AFTER_RESULT_MS = 1500;
 
-const noteName = (midi: number) => midiToFrenchLabel(midi).split(' ')[0];
+const noteName = (midi: number, flat?: boolean) => midiToFrenchLabel(midi, flat).split(' ')[0];
+
+/** Les doubles cordes à travailler, écrites avec leurs doigtés : une ronde par mesure. */
+function writtenPairs(pairs: DoubleStopTarget[]): ScorePiece {
+  const notes = pairs.map((p, i): ScoreNote => {
+    const [low, high] = p.adjust === 'low' ? [p.finger, p.otherFinger] : [p.otherFinger, p.finger];
+    const base: ScoreNote = {
+      id: `double-${i}`,
+      measure: i + 1,
+      beatInMeasure: 1,
+      midi: p.high,
+      durationBeats: 4,
+      dynamic: 'mf',
+      articulation: 'legato',
+    };
+    return withVoices(base, [
+      {midi: p.high, finger: high ?? '0'},
+      {midi: p.low, finger: low ?? '0'},
+    ]);
+  });
+  return {
+    id: 'doubles-cordes',
+    title: 'Doubles cordes',
+    composer: '',
+    pillar: 'justesse',
+    level: 'debutant',
+    keySignature: 'Do majeur',
+    sharpsOrFlats: 0,
+    timeSignature: [4, 4],
+    targetBpm: 60,
+    pedagogicalGoal: '',
+    source: 'technique',
+    notes,
+  };
+}
 
 /**
  * « Écouter mes doubles cordes » : L'Archet connaît les deux notes attendues, écoute la
@@ -44,10 +80,13 @@ export const DoubleStopTrainer: React.FC<{
   const listenerRef = useRef<DoubleStopListener | null>(null);
   const intervalRef = useRef<number | null>(null);
   const mutedUntil = useRef(0);
+  /** Fin du son de référence : lui seul empêche encore d'écouter après un changement de paire. */
+  const toneUntil = useRef(0);
   const indexRef = useRef(index);
   indexRef.current = index;
 
   const pair = pairs[index];
+  const written = useMemo(() => writtenPairs(pairs), [pairs]);
 
   const stop = () => {
     if (intervalRef.current !== null) window.clearInterval(intervalRef.current);
@@ -67,6 +106,7 @@ export const DoubleStopTrainer: React.FC<{
   // Changer de double corde : on repart d'une écoute neuve.
   useEffect(() => {
     setFeedback(null);
+    mutedUntil.current = toneUntil.current;
     listenerRef.current = monitorRef.current ? new DoubleStopListener(pairs[index], referenceA4Hz) : null;
   }, [index, pairs, referenceA4Hz]);
 
@@ -112,12 +152,16 @@ export const DoubleStopTrainer: React.FC<{
     }, ANALYSIS_MS);
   };
 
-  const playReference = () => {
+  const playReference = (which: 'low' | 'high' | 'both') => {
     const [a, b] = referenceFrequencies(pair, referenceA4Hz);
-    mutedUntil.current = performance.now() + QUIET_AFTER_TONE_MS;
+    toneUntil.current = performance.now() + QUIET_AFTER_TONE_MS;
+    mutedUntil.current = toneUntil.current;
     listenerRef.current = monitorRef.current ? new DoubleStopListener(pair, referenceA4Hz) : null;
-    violinSynth.playTone({freq: a, durationSec: TONE_SEC, articulation: 'legato', dynamic: 'mf'});
-    violinSynth.playTone({freq: b, durationSec: TONE_SEC, articulation: 'legato', dynamic: 'mf'});
+    const gain = which === 'both' ? Math.SQRT1_2 : 1;
+    const freqs = which === 'both' ? [a, b] : [which === 'low' ? a : b];
+    for (const freq of freqs) {
+      violinSynth.playTone({freq, durationSec: TONE_SEC, articulation: 'legato', dynamic: 'mf', gain});
+    }
   };
 
   const label = (p: DoubleStopTarget) => `${noteName(p.low)} + ${noteName(p.high)}`;
@@ -125,6 +169,13 @@ export const DoubleStopTrainer: React.FC<{
   return (
     <div className="space-y-3 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-3 text-sm text-[#1C1917]">
       <div className="text-xs font-semibold">Écouter mes doubles cordes</div>
+      <EngravedScore
+        piece={written}
+        compact
+        measuresPerSystem={8}
+        selectedNoteId={`double-${index}`}
+        onSelectNote={(_, i) => setIndex(i)}
+      />
       <div className="flex flex-wrap gap-2" role="group" aria-label="Double corde à jouer">
         {pairs.map((p, i) => (
           <button
@@ -144,9 +195,9 @@ export const DoubleStopTrainer: React.FC<{
       <p className="text-xs leading-relaxed text-[#57534E]">
         {intervalName(pair.high - pair.low).replace(/^./, (c) => c.toUpperCase())} {label(pair)}
         {pair.finger
-          ? `, le ${noteName(pair.adjust === 'high' ? pair.high : pair.low)} avec le doigt ${pair.finger}.`
+          ? `, réglez le ${noteName(pair.adjust === 'high' ? pair.high : pair.low)} (doigt ${pair.finger}) sur le ${noteName(pair.adjust === 'high' ? pair.low : pair.high)}.`
           : ', deux cordes à vide.'}{' '}
-        Tenez la double corde une seconde : L’Archet dit si l’intervalle est pur.
+        Tenez-la une seconde, sans vibrato : L’Archet dit si l’intervalle est pur.
       </p>
       <p aria-live="polite" className={`min-h-[24px] text-sm font-semibold ${feedback ? (feedback.ok ? 'text-[#15803D]' : 'text-[#B45309]') : 'text-[#57534E]'}`}>
         {feedback?.text ?? (running ? 'J’écoute…' : '')}
@@ -157,14 +208,24 @@ export const DoubleStopTrainer: React.FC<{
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={playReference}
-          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-semibold hover:bg-[#F2ECE1]"
-        >
-          <Volume2 className="h-4 w-4 text-[#9A3412]" />
-          Entendre la double corde juste
-        </button>
+        {(
+          [
+            ['low', noteName(pair.low)],
+            ['high', noteName(pair.high)],
+            ['both', 'Les deux'],
+          ] as const
+        ).map(([which, text]) => (
+          <button
+            key={which}
+            type="button"
+            onClick={() => playReference(which)}
+            aria-label={which === 'both' ? 'Entendre la double corde juste' : `Entendre le ${text} seul`}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-semibold hover:bg-[#F2ECE1]"
+          >
+            <Volume2 className="h-4 w-4 text-[#9A3412]" />
+            {text}
+          </button>
+        ))}
         {running ? (
           <button
             type="button"

@@ -29,6 +29,8 @@ A push to `main` deploys the public site, once `verifications.yml` (types + test
 
 **Score reading** (`src/services/omr/`): `staves.ts` → `page.ts` → `portees.onnx` in workers (`engine.ts`) → `decode.ts` → `assemble.ts` → `convert.ts`. The model and the ort wasm (20 MB) are kept out of the precache; `engine.ts` stores them on first use. The model is trained outside the repo with `tools/omr/`, whose README has the measurements to beat before replacing it. `tests/lecture-partition.test.ts` reads a real scan. `pdfjsAssets.ts` ships the pdf.js JBIG2 decoder: without it, IMSLP scans render blank.
 
+**Double stops.** The Studio's pitch detector (YIN) hears one note at a time, so notes with a `chord` are drawn and played but never judged: filter with `isJudged` (`chords.ts`) wherever a take is scored. `ScoreNote.midi` stays the top note, for devices still on an older version. `doubleStops.ts` is a separate analysis for a known pair; it was only checked on simulated strings, so it advises and must not validate an exercise.
+
 **Pupitre mode** (phone → tablet) is direct WebRTC paired by two QR codes, so the SDP is compressed to 100–150 characters (`pupitreSignal.ts`); anything added there makes the codes harder to scan.
 
 **App updates** wait until nothing is busy. Call `setAppBusy` around anything a page reload would ruin (recording, phrase being played).

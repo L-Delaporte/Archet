@@ -979,8 +979,8 @@ const NEW_EXERCISES: NewExercise[] = [
     steps: [
       'Posez l’archet sur les cordes de Ré et de La en même temps, et tirez : les deux doivent sonner pareil.',
       'Gardez cette double corde et posez le 1er doigt sur la corde de Ré (Mi + La), puis le 2ème (Fa# + La), puis le 3ème (Sol + La).',
-      'Le 3ème doigt (Sol) avec La forme un intervalle dur à l’oreille : ajustez jusqu’à ce que le son soit stable, sans battement.',
-      'Recommencez sur les cordes de La et de Mi (Si + Mi, Do# + Mi, Ré + Mi).',
+      'Mi + La et Fa# + La deviennent calmes quand le doigt est juste. Sol + La est une seconde : elle frotte toujours, même juste. Réglez ce Sol avec la corde de Sol à vide (une octave), puis ajoutez le La.',
+      'Recommencez sur les cordes de La et de Mi (Si + Mi, Do# + Mi, Ré + Mi). Le Ré se règle avec la corde de Ré à vide.',
       'Dans « Écouter mes doubles cordes », plus bas, touchez « Écouter » : le micro dit si l’intervalle est pur et quel doigt bouger. Vous validez ensuite vous-même.',
     ],
     doubleStops: [
@@ -996,7 +996,7 @@ const NEW_EXERCISES: NewExercise[] = [
     selfCheck: [
       'Les deux cordes sonnent ensemble, avec le même volume.',
       'Mon doigt ne touche pas la corde à vide voisine.',
-      'J’entends quand l’intervalle est juste : le son devient calme.',
+      'J’entends quand l’intervalle est juste : le son devient calme (sauf Sol + La et Ré + Mi, qui frottent toujours).',
     ],
   },
   // ===================== NIVEAU 4 · TROISIÈME POSITION =====================
@@ -1089,8 +1089,8 @@ const NEW_EXERCISES: NewExercise[] = [
       'Dans « Écouter mes doubles cordes », plus bas, touchez « Écouter » : le micro dit si l’intervalle est pur et quel doigt bouger. Vous validez ensuite vous-même.',
     ],
     doubleStops: [
-      {low: 67, high: 71, adjust: 'high', finger: '1'},
-      {low: 64, high: 73, adjust: 'high', finger: '2'},
+      {low: 67, high: 71, adjust: 'high', finger: '1', otherFinger: '3'},
+      {low: 64, high: 73, adjust: 'high', finger: '2', otherFinger: '1'},
     ],
     selfCheck: [
       'Mes deux doigts sont arrondis et ne touchent pas les cordes voisines.',

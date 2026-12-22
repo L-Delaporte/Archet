@@ -210,7 +210,8 @@ export function reviewCandidates(
   const validated = validatedIds(entries);
   const days = passDaysById(entries);
   const due = TECHNICAL_EXERCISES.flatMap((e) => {
-    if (e.notes.length === 0 || !validated.has(e.id)) return [];
+    // Un exercice à cocher ne revient que si le micro peut aider à le vérifier (doubles cordes).
+    if ((e.notes.length === 0 && !e.doubleStops?.length) || !validated.has(e.id)) return [];
     const urgency = reviewUrgency(e.id, days, today);
     if (urgency === null) return [];
     const mastered = exerciseState(e.id, validated, days) === 'maitrise';

@@ -152,6 +152,80 @@ describe('doubles cordes', () => {
     ).toContain('La corde de La semble désaccordée');
   });
 
+  /** Écoute la même suite de sons, une analyse par son, jusqu'au premier résultat. */
+  function listen(t: DoubleStopTarget, sounds: Array<Array<{hz: number}>>, repeat = 30) {
+    const sr = 48000;
+    const cache = new Map<string, ReturnType<typeof analyzeDoubleStop>>();
+    const l = new DoubleStopListener(t);
+    for (let i = 0; i < repeat; i++) {
+      const freqs = sounds[i % sounds.length];
+      const key = freqs.map((f) => f.hz.toFixed(3)).join(' ');
+      if (!cache.has(key)) cache.set(key, analyzeDoubleStop(violin(freqs, sr), sr, t));
+      const r = l.feed(cache.get(key)!);
+      if (r) return r;
+    }
+    return null;
+  }
+  const names = (m: number, flat?: boolean) =>
+    ({62: 'Ré', 64: 'Mi', 65: 'Fa', 66: 'Fa#', 67: 'Sol', 69: 'La', 70: flat ? 'Sib' : 'La#', 71: 'Si', 74: 'Ré'})[m] ?? '?';
+
+  it('nomme la note jouée quand le doigt est un demi-ton à côté', () => {
+    const t: DoubleStopTarget = {low: 66, high: 69, adjust: 'low', finger: '2'};
+    const low = listen(t, [[{hz: hz(65)}, {hz: hz(69)}]]);
+    expect(low?.kind).toBe('autre');
+    expect(describeDoubleStop(low!, t, names).text).toBe(
+      'J’entends un Fa au lieu du Fa# : avancez le 2ème doigt d’un demi-ton, vers le chevalet.',
+    );
+    const high = listen(t, [[{hz: hz(67)}, {hz: hz(69)}]]);
+    expect(describeDoubleStop(high!, t, names).text).toContain('J’entends un Sol au lieu du Fa# : reculez');
+  });
+
+  it('ne prend pas l’harmonique isolée d’une fausse note pour la bonne (Do + La au lieu de Ré + La)', () => {
+    const t: DoubleStopTarget = {low: 62, high: 69, adjust: 'low'};
+    const r = listen(t, [[{hz: hz(60)}, {hz: hz(69)}]]);
+    expect(r?.kind).toBe('autre');
+    expect(describeDoubleStop(r!, t, names).text).toBe(
+      'La corde de Ré est beaucoup trop basse : accordez-la d’abord avec l’accordeur.',
+    );
+  });
+
+  it('pardonne un trou d’un instant dans le son', () => {
+    const t: DoubleStopTarget = {low: 64, high: 69, adjust: 'low', finger: '1'};
+    const good = [{hz: hz(69) * 0.75}, {hz: hz(69)}];
+    expect(listen(t, [good, good, good, good, [{hz: hz(69)}]])).toMatchObject({kind: 'mesure', intervalError: 0});
+  });
+
+  it('demande un doigt immobile quand l’intervalle bouge trop', () => {
+    const t: DoubleStopTarget = {low: 64, high: 69, adjust: 'low', finger: '1'};
+    const at = (c: number) => [{hz: detune(hz(69) * 0.75, c)}, {hz: hz(69)}];
+    const r = listen(t, [at(-20), at(0), at(20), at(0)]);
+    expect(r).toEqual({kind: 'instable'});
+    expect(describeDoubleStop(r!, t, names).text).toContain('sans vibrato');
+  });
+
+  it('attend que le doigt se pose, puis juge là où il s’arrête', () => {
+    const t: DoubleStopTarget = {low: 64, high: 69, adjust: 'low', finger: '1'};
+    const at = (c: number) => [{hz: detune(hz(69) * 0.75, c)}, {hz: hz(69)}];
+    const slide = [-40, -36, -32, -28, -24, -20, -16, -12, -8, -4].map(at);
+    const r = listen(t, [...slide, ...Array.from({length: 10}, () => at(0))]);
+    expect(r?.kind).toBe('mesure');
+    if (r?.kind === 'mesure') expect(Math.abs(r.intervalError)).toBeLessThanOrEqual(8);
+  });
+
+  it('ne fait pas chercher un son calme à une seconde, qui frotte toujours', () => {
+    const t: DoubleStopTarget = {low: 67, high: 69, adjust: 'low', finger: '3'};
+    const r = {kind: 'mesure', intervalError: 1, lowCents: 0, highCents: 0, quieter: null} as const;
+    expect(describeDoubleStop(r, t, names).text).toBe('Seconde juste : elle frotte, c’est normal.');
+  });
+
+  it('un La joué avec un doigt n’est pas une corde désaccordée', () => {
+    const t: DoubleStopTarget = {low: 66, high: 69, adjust: 'low', finger: '3', otherFinger: '1'};
+    const r = {kind: 'mesure', intervalError: 0, lowCents: 40, highCents: 40, quieter: null} as const;
+    expect(describeDoubleStop(r, t, names).text).toBe(
+      'Le La est trop haut : reculez d’abord le 1er doigt, puis réglez l’autre note sur lui.',
+    );
+  });
+
   it('classe l’écart', () => {
     expect(doubleStopVerdict(6)).toBe('juste');
     expect(doubleStopVerdict(-15)).toBe('proche');
@@ -169,7 +243,7 @@ describe('doubles cordes', () => {
 
   it('les doubles cordes du parcours sont toutes mesurables, à part les octaves', () => {
     const withPairs = TECHNICAL_EXERCISES.filter((e) => e.doubleStops?.length);
-    expect(withPairs.length).toBeGreaterThanOrEqual(2);
+    expect(withPairs.map((e) => e.id)).toEqual(['path-3-doubles-vide', 'path-4-tierces-sixtes', 'path-7-dixiemes']);
     for (const ex of withPairs) for (const t of ex.doubleStops!) expect(isMeasurable(t)).toBe(true);
   });
 });

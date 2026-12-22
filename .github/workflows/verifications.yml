@@ -1,5 +1,6 @@
-# Contrôle des types et tests. Lancé sur chaque PR, et par pages.yml avant toute mise en ligne :
-# le site public garde sa version précédente tant qu'un test échoue.
+# Contrôle des types et tests. Lancé sur chaque PR, et par pages.yml avant de publier `main` : le
+# site public garde sa version précédente tant qu'un test échoue. L'aperçu d'une PR, lui, est publié
+# même si un test échoue.
 name: Vérifications
 
 on:

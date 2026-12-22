@@ -440,6 +440,11 @@ export const DiapasonControl: React.FC<DiapasonControlProps> = ({
             Le bourdon sonne : l’accordeur l’entend aussi. Coupez-le pour accorder une corde.
           </p>
         )}
+        {tunerOn && tunedStrings.length < 4 && (
+          <p className="mt-3 text-xs text-[#57534E]">
+            Une corde à la fois : si deux cordes sonnent ensemble, l’accordeur entend une note qui n’existe pas.
+          </p>
+        )}
         {micError && (
           <p className="mt-3 rounded-lg border border-[#B91C1C]/30 bg-[#B91C1C]/5 px-3 py-2 text-xs text-[#B91C1C]">
             {micError}

@@ -665,9 +665,21 @@ export const METHOD_EXERCISES: NewExercise[] = [
     pedagogicalGoal: 'Ouvrir la main avec prudence, et entendre deux voix à la fois.',
     steps: [
       'Gamme de Sol en tierces, lentement : jouez la voix du bas, puis celle du haut, puis les deux.',
-      'Un doigté classique alterne les paires 1-3 et 2-4 : préparez la paire suivante avant de changer d’archet.',
+      'Doigté classique, sur les cordes de Ré et de La : 3-1 puis 4-2 dans chaque position. Sol + Si et La + Do en 1ère position, Si + Ré et Do + Mi en 3ème, Ré + Fa# et Mi + Sol en 5ème, Fa# + La et Sol + Si en 7ème.',
+      'Le doigt du haut (1 ou 2) guide le déplacement ; réglez ensuite le 3ème ou le 4ème sur lui. Préparez la paire suivante avant de changer d’archet.',
+      'Dans « Écouter mes doubles cordes », plus bas, le micro dit si chaque tierce est pure et quel doigt bouger. Il ne juge pas les dixièmes. Vous validez ensuite vous-même.',
       'Dixièmes : partez du 4ème doigt et reculez le 1er, plutôt que de tirer sur le petit doigt.',
       'Cinq minutes au plus, main chaude, et arrêt à la première gêne : une petite main peut s’en passer.',
+    ],
+    doubleStops: [
+      {low: 67, high: 71, adjust: 'low', finger: '3', otherFinger: '1'},
+      {low: 69, high: 72, adjust: 'low', finger: '4', otherFinger: '2'},
+      {low: 71, high: 74, adjust: 'low', finger: '3', otherFinger: '1'},
+      {low: 72, high: 76, adjust: 'low', finger: '4', otherFinger: '2'},
+      {low: 74, high: 78, adjust: 'low', finger: '3', otherFinger: '1'},
+      {low: 76, high: 79, adjust: 'low', finger: '4', otherFinger: '2'},
+      {low: 78, high: 81, adjust: 'low', finger: '3', otherFinger: '1'},
+      {low: 79, high: 83, adjust: 'low', finger: '4', otherFinger: '2'},
     ],
     selfCheck: [
       'J’ai joué une octave en tierces, lentement, sans battement.',
