@@ -53,6 +53,8 @@ export interface ConvertedPiece {
   /** Rang du morceau dans la lecture, pour le relire avec un autre chiffrage. */
   section: number;
   timeFound: boolean;
+  /** Manuscrit ou image illisible : la lecture est surtout devinée. */
+  unreliable: boolean;
 }
 
 export interface Conversion {
@@ -288,6 +290,7 @@ function makePiece(s: ReadSection, section: number, title: string, source: PageS
     checks: s.measures,
     section,
     timeFound: s.timeFound,
+    unreliable: s.unreliable,
   };
 }
 

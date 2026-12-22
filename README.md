@@ -12,7 +12,7 @@ Tout se passe dans le navigateur : il n'y a ni compte, ni serveur de données.
 
 - **Données** : enregistrées sur l'appareil (IndexedDB), utilisables hors ligne. Sauvegarde possible dans un fichier `.json` (Réglages) et synchronisation facultative avec Google Drive, voir [docs/synchro-google-drive.md](docs/synchro-google-drive.md).
 - **IA (Gemini)** : chaque utilisateur colle sa propre clé API dans Réglages → Intelligence artificielle. La clé reste sur l'appareil et les appels partent directement du navigateur. Sans clé (ou hors ligne), les phrases jouées sont évaluées localement ; seuls les comptes rendus de cours rédigés par l'IA demandent une clé.
-- **Partitions** : la conversion des PDF et photos se fait entièrement sur l'appareil (pdf.js, y compris les scans JBIG2 d'IMSLP).
+- **Partitions** : un PDF, un scan ou une photo de partition imprimée devient un morceau à travailler, sans rien envoyer. pdf.js ouvre la page (y compris les scans JBIG2 d'IMSLP), un petit modèle entraîné pour les portées de violon la lit (`src/services/omr/`, `onnxruntime-web`), puis l'éditeur montre l'original à côté de la lecture et signale les mesures à vérifier. Le lecteur, environ 20 Mo, se télécharge à la première conversion et reste sur l'appareil. Fabrication du modèle : [tools/omr](tools/omr/README.md). Il lit la portée du violon d'une partition avec piano ; il ne lit pas les manuscrits, ne garde qu'une note des doubles cordes et un seul chiffrage par morceau.
 - **Mode pupitre** : le téléphone pilote une tablette en WebRTC direct sur le Wi-Fi local, jumelés par deux QR codes, sans serveur.
 
 ## Stack

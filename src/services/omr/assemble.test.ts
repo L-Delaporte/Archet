@@ -76,6 +76,31 @@ describe('assembleScore', () => {
     expect(s.notes.map((n) => n.measure)).toEqual([1, 1, 2, 2, 3, 3, 4]);
   });
 
+  it('retire une barre de trop, sans toucher à une levée', () => {
+    const [s] = assembleScore([line('K0 4/4 c5/4 | c5/1 | d5/4 e5/4 f5/4 | g5/4 | c5/1 | c5/1 |.')]);
+    expect(s.notes.map((n) => n.measure)).toEqual([1, 2, 3, 3, 3, 3, 4, 5]);
+    expect(s.measures.every((m) => m.ok)).toBe(true);
+  });
+
+  it('distingue 6/8 de 3/4 quand aucun chiffrage n’est écrit', () => {
+    const six = 'd5/4 c5/8 b4/4 a4/8 |';
+    const three = 'd5/4 c5/8 b4/8 a4/4 |';
+    expect(assembleScore([line(`K0 ${six} ${six} ${six} ${six}`)])[0].time).toEqual([6, 8]);
+    expect(assembleScore([line(`K0 ${three} ${three} ${three} ${three}`)])[0].time).toEqual([3, 4]);
+  });
+
+  it('prévient quand la plupart des notes sont devinées', () => {
+    const page = line('K0 4/4 c5/4 d5/4 e5/4 f5/4 | c5/1 |.');
+    expect(assembleScore([page])[0].unreliable).toBe(false);
+    const guessed = {...page, symbols: page.symbols.map((s) => (s.kind === 'note' ? {...s, p: 0.6} : s))};
+    expect(assembleScore([guessed])[0].unreliable).toBe(true);
+  });
+
+  it('se tait pendant les répliques de l’orchestre', () => {
+    const [s] = assembleScore([line('K0 4/4 c5/1 | d5/4 e5/8 M1 f5/4 g5/4 | c5/1 |.')]);
+    expect(s.notes.map((n) => [n.measure, n.isRest ? 'silence' : n.midi, n.durationBeats])).toEqual([[1, 72, 4], [2, 'silence', 4], [3, 72, 4]]);
+  });
+
   it('accepte une levée et signale une mesure fausse', () => {
     const [s] = assembleScore([line('K0 4/4 g4/4 | c5/1 | c5/2 d5/4 | e5/1 | f5/1 |.')]);
     expect(s.measures.map((m) => m.ok)).toEqual([true, true, false, true, true]);

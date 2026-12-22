@@ -245,8 +245,14 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
 
       {source && (
         <div className="rounded-2xl border border-[#E4DBCD] bg-[#F2ECE1]/70 p-4 text-sm text-[#1C1917]">
+          {source.unreliable && (
+            <p role="alert" className="mb-3 rounded-xl border border-[#B91C1C]/30 bg-white p-3 text-[#B91C1C]">
+              Cette lecture n’est pas fiable : le lecteur a deviné beaucoup de notes. Il lit les partitions imprimées, pas les
+              manuscrits ni les images trop floues. Cherchez une édition gravée ou reprenez la photo de plus près.
+            </p>
+          )}
           <p className="flex items-start gap-2">
-            {toCheck.length === 0 ? (
+            {toCheck.length === 0 && !source.unreliable ? (
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#15803D]" />
             ) : (
               <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#9A3412]" />

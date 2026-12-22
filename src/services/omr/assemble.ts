@@ -30,6 +30,14 @@ export interface NotePlace {
   y: number;
 }
 
+/**
+ * En dessous, le modèle hésite. Mesuré sur de vraies pages : moins d'une note sur dix pour une
+ * partition imprimée, même en photo ; une sur deux pour un manuscrit, qu'il ne sait pas lire. Les
+ * durées n'alertent pas : ajustées à la mesure, elles tombent juste même quand tout est faux.
+ */
+const SURE = 0.8;
+const TOO_MANY_DOUBTS = 0.25;
+
 export interface MeasureCheck {
   number: number;
   /** Durée lue et durée attendue, en noires. */
@@ -48,6 +56,8 @@ export interface ReadSection {
   /** Le chiffrage est écrit sur la page (sinon il est déduit des mesures). */
   timeFound: boolean;
   firstPage: number;
+  /** Trop de notes devinées : manuscrit ou image illisible. */
+  unreliable: boolean;
   /** Long silence d'orchestre ou de piano, réduit à une mesure. */
   shortenedRests: number;
 }
@@ -80,6 +90,8 @@ interface RawMeasure {
   rest: number;
   key: number;
   time: [number, number] | null;
+  /** Mesure d'orchestre : les notes imprimées ne sont que des repères, le violon se tait. */
+  tutti?: boolean;
   /** Fermée par une barre (et non par la fin d'une ligne). */
   closed: boolean;
   bar: BarKind | null;
@@ -174,11 +186,17 @@ export function assembleScore(input: ReadStaffLine[], options: AssembleOptions =
       switch (s.kind) {
         case 'note':
         case 'rest': {
+          if (measure?.tutti && !measure.closed) break;
           const m: RawMeasure = measure && !measure.closed && measure.rest === 0 ? measure : open();
           m.symbols.push({s, line: i});
           break;
         }
         case 'wholeRest': {
+          if (measure && !measure.closed && measure.symbols.length > 0 && s.measures === 1 && s.p > 0.8) {
+            // Pause au milieu de notes : ce sont les répliques de l'orchestre.
+            Object.assign(measure, {tutti: true, rest: 1, symbols: [], faintBars: []});
+            break;
+          }
           if (measure && !measure.closed && measure.symbols.length === 0) measure.rest = s.measures;
           else open().rest = s.measures;
           measure!.closed = true;
@@ -243,13 +261,36 @@ function explained(measures: Array<Array<ReadNote | ReadRest>>, time: [number, n
   return measures.length ? (exact + triplets * (marked ? 1 : 0.8)) / measures.length : 0;
 }
 
+/** Instants où commence un symbole, en unités depuis le début de la mesure. */
+function onsets(m: Array<ReadNote | ReadRest>): Set<number> {
+  const starts = new Set<number>();
+  let at = 0;
+  for (const s of m) {
+    starts.add(at);
+    at += s.options[0].units;
+  }
+  return starts;
+}
+
 /** Chiffrage le plus plausible quand la page n'en montre pas (suite d'un morceau). */
 export function guessTime(all: Array<Array<ReadNote | ReadRest>>): [number, number] {
   const measures = all.filter((m) => m.length > 0);
   let best: [number, number] = [4, 4];
   for (const t of CANDIDATE_TIMES) if (explained(measures, t) > explained(measures, best)) best = t;
   if (best[0] === 3 && best[1] === 4) {
-    // Même durée à 3/4 et 6/8 : les noires pointées et les croches par trois disent 6/8.
+    // Même durée à 3/4 et 6/8 : à 6/8 une note part du milieu de la mesure et aucune du troisième
+    // temps, à 3/4 c'est l'inverse. À défaut, les noires pointées disent 6/8.
+    let halves = 0;
+    let thirds = 0;
+    for (const m of measures) {
+      if (naturalUnits(m) !== barUnits(best)) continue;
+      const starts = onsets(m);
+      const half = starts.has(1.5 * QUARTER);
+      const third = starts.has(2 * QUARTER);
+      if (half && !third) halves++;
+      if (third && !half) thirds++;
+    }
+    if (halves !== thirds) return halves > thirds ? [6, 8] : best;
     let compound = 0;
     let simple = 0;
     for (const m of measures) {
@@ -302,6 +343,31 @@ function restoreBars(m: RawMeasure, target: number): RawMeasure[] {
   return [m];
 }
 
+/**
+ * Retire les fausses barres (trait de crayon, tache) : deux mesures trop courtes à la suite qui, à
+ * elles deux, en font exactement une.
+ */
+function dropFalseBars(part: RawMeasure[], target: number, startsPiece: boolean): RawMeasure[] {
+  const out: RawMeasure[] = [];
+  part.forEach((m, i) => {
+    const before = out[out.length - 1];
+    if (
+      before &&
+      i > (startsPiece ? 1 : 0) &&
+      before.bar === 'single' &&
+      before.rest === 0 &&
+      m.rest === 0 &&
+      before.symbols.length > 0 &&
+      m.symbols.length > 0 &&
+      before.symbols[before.symbols.length - 1].line === m.symbols[0].line &&
+      naturalUnits(musicOf(before)) + naturalUnits(musicOf(m)) === target
+    ) {
+      out[out.length - 1] = {...before, symbols: [...before.symbols, ...m.symbols], bar: m.bar, closed: m.closed, faintBars: []};
+    } else out.push(m);
+  });
+  return out;
+}
+
 function buildSection(raw: RawSection, lines: ReadStaffLine[], options: AssembleOptions, nextId: () => string): ReadSection {
   const found = raw.time !== null || raw.measures.some((m) => m.time);
   // Chaque changement de chiffrage ouvre un passage ; on vérifie que les mesures lui donnent raison.
@@ -313,7 +379,7 @@ function buildSection(raw: RawSection, lines: ReadStaffLine[], options: Assemble
     const part = raw.measures.slice(from, to);
     const time = options.time ?? settleTime(part.map(musicOf), part[0].time ?? (from === 0 ? raw.time : null));
     timeVotes.set(time.join('/'), (timeVotes.get(time.join('/')) ?? 0) + part.length);
-    for (const m of part) for (const one of restoreBars(m, barUnits(time))) measures.push({m: one, time});
+    for (const m of dropFalseBars(part, barUnits(time), from === 0)) for (const one of restoreBars(m, barUnits(time))) measures.push({m: one, time});
     from = to;
   }
   // L'app n'a qu'un chiffrage par morceau : celui de la plupart des mesures.
@@ -430,7 +496,9 @@ function buildSection(raw: RawSection, lines: ReadStaffLine[], options: Assemble
   const lastBar = raw.measures[raw.measures.length - 1]?.bar;
   const ended = lastBar === 'final' || lastBar === 'double' || lastBar === 'repeatEnd';
   const firstLine = raw.measures.length ? lines[raw.measures[0].line] : lines[0];
-  return {notes, places, measures: checks, sharpsOrFlats: key, minor: ended && endsInMinor(notes, key), time: mainTime, timeFound: found || Boolean(options.time), firstPage: firstLine?.page ?? 1, shortenedRests: shortened};
+  const read = raw.measures.flatMap(musicOf);
+  const unreliable = read.filter((q) => q.p < SURE).length > read.length * TOO_MANY_DOUBTS;
+  return {notes, places, unreliable, measures: checks, sharpsOrFlats: key, minor: ended && endsInMinor(notes, key), time: mainTime, timeFound: found || Boolean(options.time), firstPage: firstLine?.page ?? 1, shortenedRests: shortened};
 }
 
 /** Un morceau finit presque toujours sur sa tonique : La à la fin sans rien à la clé, c'est La mineur. */
