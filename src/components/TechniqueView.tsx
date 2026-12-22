@@ -246,7 +246,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                 <button
                   key={ex.id}
                   type="button"
-                  onClick={() => onStartPiece(ex)}
+                  onClick={() => openExercise(ex)}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
                 >
                   <RotateCcw className="h-3.5 w-3.5 text-[#9A3412]" />

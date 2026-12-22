@@ -23,7 +23,8 @@ preuve : une hauteur fausse ne s'y voit pas, et un manuscrit illisible paraît p
 | Les accords de ces mêmes études (10) | 9 lus note pour note, 1 manqué, aucun de trop sur 9611 notes |
 
 Les 40 pages n'ont pas servi à l'entraînement, mais des règles de `assemble.ts` ont été réglées
-après les avoir lues. Aucune vraie photo n'a encore été mesurée.
+après les avoir lues. Le seuil des accords (`CHORD_HEAD` dans `decode.ts`) a aussi été choisi en
+regardant ces pages et celles de Sitt. Aucune vraie photo n'a encore été mesurée.
 
 Points faibles connus : cadences sans mesure (les notes sont lues, pas leur durée), passages à deux
 voix, manuscrits (l'app prévient), un seul chiffrage par morceau.

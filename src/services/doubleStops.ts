@@ -366,9 +366,13 @@ export function describeDoubleStop(
     const semitones = Math.round(r.cents / 100);
     if (!target.finger) {
       const s = OPEN_STRINGS[moved] ?? label(moved);
+      // Plus haut que la corde à vide : presque toujours un doigt posé. Ne pas faire désaccorder
+      // une corde juste.
       return {
         ok: false,
-        text: `La corde de ${s} est beaucoup trop ${tooHigh ? 'haute' : 'basse'} : accordez-la d’abord avec l’accordeur.`,
+        text: tooHigh
+          ? `J’entends un ${label(moved + Math.max(1, semitones))} au lieu du ${s} à vide : levez le doigt, ou choisissez la double corde que vous jouez.`
+          : `La corde de ${s} est beaucoup trop basse : accordez-la d’abord avec l’accordeur.`,
       };
     }
     const way = tooHigh ? 'vers la volute' : 'vers le chevalet';

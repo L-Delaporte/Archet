@@ -189,6 +189,16 @@ describe('doubles cordes', () => {
     );
   });
 
+  it('ne fait pas désaccorder une corde quand un doigt est posé dessus', () => {
+    const t: DoubleStopTarget = {low: 62, high: 69, adjust: 'low'};
+    for (const [played, name] of [[64, 'Mi'], [63, '?']] as const) {
+      const r = listen(t, [[{hz: hz(played)}, {hz: hz(69)}]]);
+      expect(describeDoubleStop(r!, t, names).text).toBe(
+        `J’entends un ${name} au lieu du Ré à vide : levez le doigt, ou choisissez la double corde que vous jouez.`,
+      );
+    }
+  });
+
   it('pardonne un trou d’un instant dans le son', () => {
     const t: DoubleStopTarget = {low: 64, high: 69, adjust: 'low', finger: '1'};
     const good = [{hz: hz(69) * 0.75}, {hz: hz(69)}];
