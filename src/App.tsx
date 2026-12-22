@@ -16,6 +16,7 @@ import {PEDAGOGICAL_PROFILES, PILLAR_META, withBuiltInRepertoire} from './data/c
 import {TECHNICAL_EXERCISES} from './data/techniquePath';
 import {
   clampStartLevel,
+  localDayKey,
   nextPathExercise,
   nextPlayableExercise,
   validatedIds,
@@ -83,6 +84,9 @@ import {lazyWithReload} from './services/lazyWithReload';
 import {clearStorageError, useStorageError} from './services/storageHealth';
 import {useOtherTabsOpen} from './services/tabPresence';
 import {loopStartIn} from './services/loopRange';
+import {buildDailySession, entriesBefore, nextSessionStep, type SessionStep} from './services/dailySession';
+import {baseExerciseId} from './services/scaleVariations';
+import {DailySessionCard} from './components/DailySessionCard';
 
 // Écrans rarement ouverts : chargés seulement quand on en a besoin.
 const RepertoireView = lazyWithReload(() =>
@@ -428,7 +432,9 @@ export default function App() {
     }
   };
 
-  const handleRecordSession = (record: PracticeSessionRecord) => {
+  const handleRecordSession = (played: PracticeSessionRecord) => {
+    // Une variante de gamme (autre coup d'archet, autre rythme) compte pour la gamme elle-même.
+    const record = {...played, pieceId: baseExerciseId(played.pieceId)};
     setHistory((prev) => {
       const next = [record, ...prev].slice(0, HISTORY_LIMIT);
       savePracticeHistory(next);
@@ -487,6 +493,7 @@ export default function App() {
 
   const resolveWorkPointTarget = (
     wp: WorkPoint,
+    completed: string[] = completedExercises,
   ): {piece: ScorePiece | undefined; loopMeasure: number | null} => {
     if (wp.targetPieceId) {
       const repPiece = fullRepertoire.find((p) => p.id === wp.targetPieceId);
@@ -498,7 +505,7 @@ export default function App() {
       (e) => e.pillar === wp.pillar && e.notes.length > 0,
     );
     const nextUncompletedInPillar = nextPlayableExercise(
-      completedExercises,
+      completed,
       pathStartLevel,
       (e) => e.pillar === wp.pillar,
     );
@@ -506,7 +513,7 @@ export default function App() {
       ? TECHNICAL_EXERCISES.find((e) => e.id === wp.recommendedExerciseId && e.notes.length > 0)
       : undefined;
     const chosen =
-      (directRecommended && !completedExercises.includes(directRecommended.id)
+      (directRecommended && !completed.includes(directRecommended.id)
         ? directRecommended
         : nextUncompletedInPillar ?? directRecommended ?? pillarExercises[0]) ??
       fullRepertoire[0];
@@ -525,7 +532,33 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openDeskPoints, completedExercises, fullRepertoire, pathStartLevel]);
 
-  const nextRecommendedPiece = nextRecommendedTarget.piece;
+  // --- Séance du jour : calculée sur l'état du matin, cochée au fil des prises ---
+  const today = localDayKey();
+  const sessionLength = settings.sessionLength ?? 'normale';
+  const dailySession = useMemo(() => {
+    const point = openDeskPoints[0];
+    const target = point ? resolveWorkPointTarget(point, entriesBefore(completedExercises, today)) : null;
+    return buildDailySession({
+      completedExercises,
+      startLevel: pathStartLevel,
+      repertoire: fullRepertoire,
+      history,
+      length: sessionLength,
+      lesson:
+        point && target?.piece
+          ? {piece: target.piece, loopMeasure: target.loopMeasure, title: point.title}
+          : null,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openDeskPoints, completedExercises, pathStartLevel, fullRepertoire, history, sessionLength, today]);
+  const openSessionStep = (step: SessionStep) => openStudio(step.piece, step.loopMeasure);
+  const activeInSession =
+    activePiece !== null && dailySession.some((s) => baseExerciseId(s.piece.id) === baseExerciseId(activePiece.id));
+
+  // Le grand bouton suit la séance ; une fois qu'elle est finie, il continue le parcours.
+  const sessionNext = nextSessionStep(dailySession);
+  const nextTarget = sessionNext ?? nextRecommendedTarget;
+  const nextRecommendedPiece = nextTarget.piece;
 
   // --- Bouton Retour du téléphone : chaque écran (onglet, studio) est une étape de l'historique ---
   const lastStudioPieceRef = useRef<{piece: ScorePiece; loop: number | null} | null>(null);
@@ -610,6 +643,16 @@ export default function App() {
     scrollToTop();
   };
 
+  const isNewcomer = history.length === 0 && completedExercises.length === 0;
+  const sessionCard = (
+    <DailySessionCard
+      steps={dailySession}
+      length={sessionLength}
+      onChangeLength={(length) => handleUpdateSettings({sessionLength: length})}
+      onOpenStep={openSessionStep}
+    />
+  );
+
   const navItems: Array<{id: AppTab; label: string; icon: React.ComponentType<{className?: string}>}> = [
     {id: 'pupitre', label: 'Accueil', icon: House},
     {id: 'technique', label: 'Technique', icon: Music},
@@ -675,7 +718,7 @@ export default function App() {
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={() => openStudio(nextRecommendedPiece)}
+              onClick={() => openStudio(nextRecommendedPiece, nextTarget.loopMeasure)}
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#9A3412] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#7C2D12] whitespace-nowrap shrink-0"
             >
               <Play className="h-3.5 w-3.5" />
@@ -747,6 +790,9 @@ export default function App() {
             onUpdateSettings={handleUpdateSettings}
             onRecordSession={handleRecordSession}
             onSelectPiece={(p) => openStudio(p, null)}
+            sessionNext={activeInSession ? nextSessionStep(dailySession, activePiece.id) : null}
+            sessionFinished={activeInSession && sessionNext === null}
+            onOpenSessionStep={openSessionStep}
             onBack={leaveStudio}
             backLabel={
               activeTab === 'technique'
@@ -760,6 +806,7 @@ export default function App() {
           />
         ) : activeTab === 'technique' ? (
           <TechniqueView
+            repertoire={fullRepertoire}
             completedExercises={completedExercises}
             activeWorkPoints={allWorkPoints}
             onStartPiece={(p) => openStudio(p, null)}
@@ -826,7 +873,7 @@ export default function App() {
           /* PUPITRE DU JOUR (Home Dashboard) */
           <div className="space-y-8">
             {/* Bienvenue : premier lancement, tant que rien n'a été joué */}
-            {!welcomeDismissed && history.length === 0 && completedExercises.length === 0 && (
+            {!welcomeDismissed && isNewcomer && (
               <section className="rounded-2xl border border-[#9A3412]/30 bg-[#9A3412]/5 p-5 sm:p-6">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -883,6 +930,8 @@ export default function App() {
               </section>
             )}
 
+            {!isNewcomer && sessionCard}
+
             {/* Editorial 2-Column Hero */}
             <section className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch">
               <div className="flex flex-col justify-between rounded-2xl border border-[#E4DBCD] bg-white p-6 sm:p-8 lg:col-span-7">
@@ -909,13 +958,13 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      openStudio(nextRecommendedPiece, nextRecommendedTarget.loopMeasure)
+                      openStudio(nextRecommendedPiece, nextTarget.loopMeasure)
                     }
                     className="flex min-h-[48px] w-full min-w-0 items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12]"
                   >
                     <Play className="h-4 w-4 shrink-0" />
                     <span className="truncate">
-                      {history.length === 0 && completedExercises.length === 0 ? 'Commencer' : 'Reprendre'}
+                      {isNewcomer ? 'Commencer' : 'Reprendre'}
                       {' : '}
                       {nextRecommendedPiece.title}
                     </span>
@@ -968,6 +1017,8 @@ export default function App() {
                 )}
               </div>
             </section>
+
+            {isNewcomer && sessionCard}
 
             {/* Full-Width 4-Metric Practice Strip */}
             <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">

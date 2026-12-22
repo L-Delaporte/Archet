@@ -27,6 +27,7 @@ import {
   type ExerciseState,
   type LevelStatus,
 } from '../services/techniqueProgress';
+import {applyVariation, variationsFor} from '../services/scaleVariations';
 import type {ScorePiece, SkillPillar, WorkPoint} from '../types';
 import {GlossaryList, GlossaryText} from './GlossaryText';
 import {Modal} from './Modal';
@@ -40,6 +41,8 @@ const NoteReadingGame = lazyWithReload(() =>
 const loading = <p className="text-sm text-[#57534E]">Chargement…</p>;
 
 interface TechniqueViewProps {
+  /** Morceaux de l'élève et airs fournis : ceux du niveau sont proposés à côté des exercices. */
+  repertoire: ScorePiece[];
   completedExercises: string[];
   activeWorkPoints: WorkPoint[];
   onStartPiece: (piece: ScorePiece) => void;
@@ -81,6 +84,7 @@ const StateIcon: React.FC<{state: ExerciseState; isNext: boolean}> = ({state, is
 };
 
 export const TechniqueView: React.FC<TechniqueViewProps> = ({
+  repertoire,
   completedExercises,
   activeWorkPoints,
   onStartPiece,
@@ -117,7 +121,15 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
     () => nextPathExercise(completedExercises, startLevel, domainFilter),
     [completedExercises, startLevel, domainFilter],
   );
-  const toReview = useMemo(() => reviewCandidates(completedExercises), [completedExercises]);
+  const toReview = useMemo(
+    () => reviewCandidates(completedExercises, undefined, 3, currentLevel(completedExercises, startLevel)),
+    [completedExercises, startLevel],
+  );
+
+  const globalLevel = useMemo(
+    () => currentLevel(completedExercises, startLevel),
+    [completedExercises, startLevel],
+  );
 
   const [openLevels, setOpenLevels] = useState<Set<number>>(() => new Set([curLevel]));
   const [ficheId, setFicheId] = useState<string | null>(null);
@@ -181,7 +193,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
         </p>
       </div>
 
-      {/* Séance du jour */}
+      {/* Exercice suivant et révisions */}
       <section className="rounded-2xl border border-[#E4DBCD] bg-white p-5 sm:p-6">
         <div className="text-xs font-semibold text-[#9A3412]">
           {domain !== 'all' ? `${PILLAR_META[domain].label} · ` : ''}
@@ -224,7 +236,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
         {toReview.length > 0 && (
           <div className="mt-5 border-t border-[#E4DBCD] pt-4">
             <div className="text-xs font-semibold text-[#57534E]">
-              À revoir aujourd’hui pour les maîtriser
+              À revoir aujourd’hui (les révisions s’espacent à mesure que vous réussissez)
             </div>
             <div className="mt-2 flex flex-wrap gap-2">
               {toReview.map((ex) => (
@@ -399,6 +411,7 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
         {levels.filter((l) => l.total > 0).map(({level, status, done, total}) => {
           const meta = PATH_LEVELS[level];
           const isOpen = openLevels.has(level);
+          const pieces = repertoire.filter((p) => p.pathLevel === level && p.notes.length > 0);
           const list = TECHNICAL_EXERCISES.filter(
             (e) => (e.pathLevel ?? 0) === level && domainFilter(e),
           );
@@ -467,6 +480,18 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                       ouvrir ses exercices.
                     </li>
                   )}
+                  {domain === 'all' && (
+                    <li className="px-4 py-3 sm:px-5">
+                      <div className="text-xs font-semibold text-[#57534E]">
+                        À la fin de ce niveau, vous savez
+                      </div>
+                      <ul className="mt-1.5 grid gap-x-6 gap-y-1 text-xs leading-relaxed text-[#1C1917] sm:grid-cols-2">
+                        {meta.goals.map((g) => (
+                          <li key={g}>• {g}</li>
+                        ))}
+                      </ul>
+                    </li>
+                  )}
                   {list.map((ex) => {
                     const state = exerciseState(ex.id, validated, passDays);
                     const isNext = ex.id === nextExercise.id;
@@ -510,6 +535,30 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                       </li>
                     );
                   })}
+                  {domain === 'all' && pieces.length > 0 && (
+                    <li className="bg-[#F9F6F0] px-4 py-3 sm:px-5">
+                      <div className="text-xs font-semibold text-[#57534E]">
+                        Morceaux de ce niveau, pour utiliser ce que vous apprenez
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {pieces.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => onStartPiece(p)}
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-left text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
+                          >
+                            {validated.has(p.id) ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#15803D]" />
+                            ) : (
+                              <Music className="h-3.5 w-3.5 shrink-0 text-[#9A3412]" />
+                            )}
+                            {p.title}
+                          </button>
+                        ))}
+                      </div>
+                    </li>
+                  )}
                 </ul>
               )}
             </div>
@@ -622,6 +671,29 @@ export const TechniqueView: React.FC<TechniqueViewProps> = ({
                         </li>
                       ))}
                     </ul>
+                  </div>
+                )}
+
+                {state !== 'a_faire' && variationsFor(fiche, Math.max(lvl, globalLevel)).length > 0 && (
+                  <div>
+                    <div className="text-xs font-semibold text-[#57534E]">
+                      Varier cette gamme (chaque réussite compte pour elle)
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {variationsFor(fiche, Math.max(lvl, globalLevel)).map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => {
+                            setFicheId(null);
+                            onStartPiece(applyVariation(fiche, v.id));
+                          }}
+                          className="min-h-[40px] rounded-xl border border-[#E4DBCD] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
+                        >
+                          {v.label.charAt(0).toUpperCase() + v.label.slice(1)}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
 

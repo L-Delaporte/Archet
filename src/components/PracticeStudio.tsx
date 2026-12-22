@@ -23,6 +23,9 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {PEDAGOGICAL_PROFILES, PILLAR_META} from '../data/curriculum';
+import {nextTempoStep} from '../services/tempoSteps';
+import {baseExerciseId} from '../services/scaleVariations';
+import {STEP_LABELS, type SessionStep} from '../services/dailySession';
 import {PATH_LEVELS, TECHNICAL_EXERCISES} from '../data/techniquePath';
 import {checkExerciseRequirements, tempoToValidate} from '../services/techniqueProgress';
 import {GlossaryText} from './GlossaryText';
@@ -83,7 +86,7 @@ import type {
   WeakNoteEntry,
 } from '../types';
 import {EngravedScore} from './EngravedScore';
-import {quarterBeatsPerMeasure} from '../services/notation';
+import {clicksDuring, metronomePulse, writtenWithFlat} from '../services/notation';
 
 /** Écart de justesse en direct, en mots simples. */
 function describeLiveCents(cents: number, tolerance: number): string {
@@ -110,6 +113,11 @@ interface PracticeStudioProps {
   onBack: () => void;
   /** Libellé du bouton de retour (« Retour au parcours », « Retour au répertoire »…). */
   backLabel?: string;
+  /** Étape suivante de la séance du jour, quand ce morceau en fait partie. */
+  sessionNext?: SessionStep | null;
+  /** Vrai quand ce morceau était la dernière étape de la séance. */
+  sessionFinished?: boolean;
+  onOpenSessionStep?: (step: SessionStep) => void;
 }
 
 type StudioPhase = 'idle' | 'countdown' | 'listening' | 'evaluating' | 'results';
@@ -123,6 +131,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   onSelectPiece,
   onBack,
   backLabel = 'Retour',
+  sessionNext = null,
+  sessionFinished = false,
+  onOpenSessionStep,
 }) => {
   const profile = PEDAGOGICAL_PROFILES[settings.profile];
   const intonationMode = settings.intonationMode ?? 'equal';
@@ -178,6 +189,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     settings.askSelfAssessment !== false &&
     selfAnswer === null &&
     lastTelemetry !== null &&
+    lastTelemetry.playMode !== 'wait' &&
     !lastTelemetry.isLoopAttempt &&
     takeMeasures.length >= 2 &&
     takeMeasures.length <= 12;
@@ -275,7 +287,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       return {prev: null as ScorePiece | null, next: null as ScorePiece | null, total: 0};
     }
     const list = TECHNICAL_EXERCISES;
-    const idx = list.findIndex((e) => e.id === piece.id);
+    const idx = list.findIndex((e) => e.id === baseExerciseId(piece.id));
     return {
       prev: idx > 0 ? list[idx - 1] : null,
       next: idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null,
@@ -721,12 +733,14 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       st.nextNoteMatchFrames = 0;
 
       const note = st.notes[idx];
-      st.needsReattack = Boolean(previous && !previous.isRest && previous.midi === note.midi);
+      // Deux fois la même note sous une liaison : c'est une note tenue, pas un nouveau coup d'archet.
+      const tied = Boolean(previous?.slurStart && note.slurEnd);
+      st.needsReattack = Boolean(previous && !previous.isRest && previous.midi === note.midi && !tied);
       currentNoteIdRef.current = note.id;
       const globalIdx = piece.notes.findIndex((n) => n.id === note.id);
       setActiveNoteIndex(globalIdx);
       if (st.mode === 'wait') {
-        const label = midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0);
+        const label = midiToFrenchLabel(note.midi, writtenWithFlat(note, piece.sharpsOrFlats));
         setWaitHintText(
           st.needsReattack ? `Rejouez ${label} : un nouveau coup d’archet` : `Jouez et tenez juste : ${label}`,
         );
@@ -822,7 +836,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                 ws.inTuneSinceMs = null;
                 const dirHint = err > 0 ? 'trop haut ↓' : 'trop bas ↑';
                 setWaitHintText(
-                  `${midiToFrenchLabel(currentNote.midi, piece.sharpsOrFlats < 0)} attendu (${dirHint}, ${err > 0 ? '+' : ''}${Math.round(err)} c)`,
+                  `${midiToFrenchLabel(currentNote.midi, writtenWithFlat(currentNote, piece.sharpsOrFlats))} attendu (${dirHint}, ${err > 0 ? '+' : ''}${Math.round(err)} c)`,
                 );
               }
             } else {
@@ -835,7 +849,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             const nextNote = ws.notes[ws.localIdx + 1];
             if (elapsedOnNoteMs >= expectedDurMs * 0.55 && nextNote && !nextNote.isRest) {
               if (nextNote.midi === currentNote.midi) {
-                if (frame.onsetDetected && elapsedOnNoteMs >= expectedDurMs * 0.72) {
+                // Note tenue par une liaison : aucun coup d'archet à attendre, on suit la durée écrite.
+                const held = Boolean(currentNote.slurStart && nextNote.slurEnd);
+                if (
+                  held
+                    ? elapsedOnNoteMs >= expectedDurMs
+                    : frame.onsetDetected && elapsedOnNoteMs >= expectedDurMs * 0.72
+                ) {
                   advanceAdaptiveCursor(ws.localIdx + 1);
                   return;
                 }
@@ -920,18 +940,19 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       return;
     }
 
-    const countBeats = quarterBeatsPerMeasure(piece.timeSignature);
+    const pulse = metronomePulse(piece.timeSignature);
+    const pulseMs = pulse.length * beatMs;
     setPhase('countdown');
 
-    for (let b = 0; b < countBeats; b++) {
+    for (let b = 0; b < pulse.count; b++) {
       const tid = window.setTimeout(() => {
         setCountdownBeat(b + 1);
         if (settings.metronomeEnabled) violinSynth.playClick(b === 0);
-      }, b * beatMs);
+      }, b * pulseMs);
       timersRef.current.push(tid);
     }
 
-    const phraseStartMs = countBeats * beatMs;
+    const phraseStartMs = pulse.count * pulseMs;
     const startListenTid = window.setTimeout(() => {
       setPhase('listening');
       setCountdownBeat(0);
@@ -961,11 +982,16 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         const tNote = window.setTimeout(() => {
           currentNoteIdRef.current = note.isRest ? null : note.id;
           setActiveNoteIndex(globalIdx);
-          if (settings.metronomeEnabled && Number.isInteger(note.beatInMeasure)) {
-            violinSynth.playClick(note.beatInMeasure === 1);
-          }
         }, offsetMs);
         timersRef.current.push(tNote);
+        // Le métronome bat aussi pendant les notes longues et les syncopes.
+        if (settings.metronomeEnabled) {
+          clicksDuring(note, piece.timeSignature).forEach(({offsetBeats, strong}) => {
+            timersRef.current.push(
+              window.setTimeout(() => violinSynth.playClick(strong), offsetMs + offsetBeats * beatMs),
+            );
+          });
+        }
         offsetMs += durMs;
       });
 
@@ -1023,7 +1049,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         noteId: note.id,
         measure: note.measure,
         expectedMidi: note.midi,
-        expectedNoteLabel: midiToFrenchLabel(note.midi, piece.sharpsOrFlats < 0),
+        expectedNoteLabel: midiToFrenchLabel(note.midi, writtenWithFlat(note, piece.sharpsOrFlats)),
         measuredCentsError: cents,
         pitchStabilityCents: isWeakSpot ? 12.4 : 4.2,
         vibratoRateHz: note.vibratoTarget ? 5.4 : 0,
@@ -1283,6 +1309,17 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     }
   };
 
+  // Prise réussie mais trop lente : on propose le palier suivant plutôt que le tempo final d'un coup.
+  const tempoStep =
+    piece.source === 'technique' &&
+    loopRange === null &&
+    lastTelemetry !== null &&
+    lastTelemetry.playMode !== 'wait' &&
+    exerciseResult !== null &&
+    exerciseResult.missing.length > 0
+      ? nextTempoStep(piece, lastTelemetry.playedBpm)
+      : null;
+
   // Nuances et coups d'archet ne sont jugés que s'ils sont écrits sur la partition.
   const writtenNotes = piece.notes.filter((n) => !n.isRest && n.midi > 0);
   const dynamicsWritten = writtenNotes.some((n) => n.dynamic !== 'mf');
@@ -1472,7 +1509,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                     Préparez l’archet — décompte en cours…
                   </span>
                   <span className="font-mono text-2xl font-semibold text-[#9A3412] tabular-nums">
-                    {countdownBeat} / {quarterBeatsPerMeasure(piece.timeSignature)}
+                    {countdownBeat} / {metronomePulse(piece.timeSignature).count}
                   </span>
                 </div>
               ) : (
@@ -1812,6 +1849,20 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                             <li key={m}>• {m.charAt(0).toUpperCase() + m.slice(1)}.</li>
                           ))}
                         </ul>
+                        {tempoStep !== null && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBpm(tempoStep);
+                              setEvaluation(null);
+                              setPhase('idle');
+                            }}
+                            className="mt-2 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                          >
+                            <Gauge className="h-3.5 w-3.5 text-[#9A3412]" />
+                            Palier suivant : rejouer à {tempoStep}
+                          </button>
+                        )}
                       </div>
                     )}
                 </div>
@@ -1838,6 +1889,33 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                   </button>
                 ) : null}
               </div>
+
+              {(sessionNext || sessionFinished) && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] px-3.5 py-3">
+                  <span className="min-w-0 text-xs leading-relaxed text-[#57534E]">
+                    {sessionNext ? (
+                      <>
+                        <span className="font-semibold text-[#1C1917]">Séance du jour.</span> Ensuite :{' '}
+                        {STEP_LABELS[sessionNext.kind].toLowerCase()}, {sessionNext.piece.title}
+                      </>
+                    ) : (
+                      <span className="font-semibold text-[#15803D]">
+                        Séance du jour terminée. Bravo, vous pouvez poser le violon.
+                      </span>
+                    )}
+                  </span>
+                  {sessionNext && onOpenSessionStep && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSessionStep(sessionNext)}
+                      className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-[#9A3412]/40 bg-white px-3.5 py-2 text-xs font-semibold text-[#9A3412] hover:bg-[#9A3412]/5"
+                    >
+                      Étape suivante
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Side-by-side Ear Comparison: Own Recorded Take vs Tuned Reference */}
               {takeAudioUrl && (
@@ -2153,7 +2231,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
               >
                 <span className="flex items-center gap-2 font-medium">
                   <Volume2 className="h-4 w-4" />
-                  Note tenue (bourdon) : {midiToFrenchLabel(piece.droneMidi ?? 69)}
+                  Note tenue (bourdon) : {midiToFrenchLabel(piece.droneMidi ?? 69, writtenWithFlat({midi: piece.droneMidi ?? 69}, piece.sharpsOrFlats))}
                 </span>
                 <span className="text-xs font-semibold">{droneActive ? 'Actif' : 'Inactif'}</span>
               </button>
