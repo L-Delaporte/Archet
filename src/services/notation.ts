@@ -122,3 +122,29 @@ export function clicksDuring(
   }
   return clicks;
 }
+
+// Tonalités de 7 bémols à 7 dièses, majeures puis mineures relatives.
+const MAJOR = ['Dob', 'Solb', 'Réb', 'Lab', 'Mib', 'Sib', 'Fa', 'Do', 'Sol', 'Ré', 'La', 'Mi', 'Si', 'Fa#', 'Do#'];
+const MINOR = ['Lab', 'Mib', 'Sib', 'Fa', 'Do', 'Sol', 'Ré', 'La', 'Mi', 'Si', 'Fa#', 'Do#', 'Sol#', 'Ré#', 'La#'];
+
+/** Nom de la tonalité d'après l'armure : 2 dièses → « Ré majeur » ou « Si mineur ». */
+export function keyName(sharpsOrFlats: number, minor = false): string {
+  const i = Math.max(-7, Math.min(7, Math.round(sharpsOrFlats))) + 7;
+  return minor ? `${MINOR[i]} mineur` : `${MAJOR[i]} majeur`;
+}
+
+/**
+ * Corrige l'armure d'une partition lue : les notes qui suivaient l'ancienne armure suivent la
+ * nouvelle, celles qui ont leur propre altération ne bougent pas.
+ */
+export function rekeyNotes(notes: ScoreNote[], from: number, to: number): ScoreNote[] {
+  const before = keyAlterations(from);
+  const after = keyAlterations(to);
+  return notes.map((n) => {
+    if (n.isRest || n.midi <= 0) return n;
+    const {letter, alter} = spellNote(n.midi, from, n.accidental);
+    if (alter !== before[letter] || before[letter] === after[letter]) return n;
+    const next = after[letter];
+    return {...n, midi: n.midi - alter + next, accidental: next > 0 ? 'sharp' : next < 0 ? 'flat' : undefined};
+  });
+}

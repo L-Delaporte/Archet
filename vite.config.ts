@@ -59,6 +59,20 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//, /confidentialite\.html$/],
           globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,jpg,webp,wasm}'],
+          // Lecteur de partitions (≈ 20 Mo) : téléchargé à la première conversion seulement,
+          // puis gardé pour marcher hors ligne.
+          globIgnores: ['**/ort-wasm-*'],
+          runtimeCaching: [
+            {
+              urlPattern: /\/assets\/(ort-wasm-|portees-)[^/]+\.(wasm|onnx)$/,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'lecteur-partitions',
+                expiration: {maxEntries: 4},
+                cacheableResponse: {statuses: [200]},
+              },
+            },
+          ],
           // Les aperçus de PR sont publiés sous <base>pr-N/ avec leur propre
           // service worker : celui de l'app principale ne doit pas leur
           // servir sa page index.html.
@@ -70,6 +84,8 @@ export default defineConfig(() => {
         },
       }),
     ],
+    // Le lecteur de partitions tourne dans un worker qui importe des modules.
+    worker: {format: 'es' as const},
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

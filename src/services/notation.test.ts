@@ -4,8 +4,10 @@ import {
   accidentalsForNotes,
   clicksDuring,
   keyAlterations,
+  keyName,
   metronomePulse,
   quarterBeatsPerMeasure,
+  rekeyNotes,
   spellNote,
   writtenWithFlat,
 } from './notation';
@@ -92,5 +94,28 @@ describe('temps par mesure', () => {
     expect(quarterBeatsPerMeasure([3, 4])).toBe(3);
     expect(quarterBeatsPerMeasure([6, 8])).toBe(3);
     expect(quarterBeatsPerMeasure([2, 2])).toBe(4);
+  });
+});
+
+describe('keyName', () => {
+  it('nomme les tonalités de 7 bémols à 7 dièses', () => {
+    expect(keyName(0)).toBe('Do majeur');
+    expect(keyName(2)).toBe('Ré majeur');
+    expect(keyName(2, true)).toBe('Si mineur');
+    expect(keyName(-3, true)).toBe('Do mineur');
+    expect(keyName(7)).toBe('Do# majeur');
+  });
+});
+
+describe('rekeyNotes', () => {
+  const n = (id: string, midi: number, accidental?: 'sharp' | 'flat') =>
+    ({id, midi, accidental, durationBeats: 1, measure: 1, beatInMeasure: 1, dynamic: 'mf', articulation: 'detache'}) as ScoreNote;
+  it('fait suivre la nouvelle armure aux notes sans altération', () => {
+    // Fa et Do lus sans dièse alors que la clé en porte deux.
+    expect(rekeyNotes([n('a', 77), n('b', 72), n('c', 74)], 0, 2).map((x) => x.midi)).toEqual([78, 73, 74]);
+    expect(rekeyNotes([n('a', 78, 'sharp')], 1, 0)[0]).toMatchObject({midi: 77, accidental: undefined});
+  });
+  it('ne touche pas aux notes qui ont leur propre altération', () => {
+    expect(rekeyNotes([n('a', 70, 'flat')], 0, 2)[0].midi).toBe(70);
   });
 });

@@ -12,6 +12,8 @@ interface EngravedScoreProps {
   loopEndMeasure?: number | null;
   noteMetrics?: NotePerformanceMetric[];
   selectedNoteId?: string | null;
+  /** Mesures à vérifier (partition lue) : fond coloré. */
+  flaggedMeasures?: number[];
   onSelectNote?: (note: ScoreNote, index: number) => void;
   compact?: boolean;
   measuresPerSystem?: number;
@@ -127,6 +129,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
   loopEndMeasure = null,
   noteMetrics = [],
   selectedNoteId = null,
+  flaggedMeasures,
   onSelectNote,
   compact = false,
   measuresPerSystem = 4,
@@ -141,9 +144,17 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
 
   const lineGap = compact ? 10 : 12;
   const halfGap = lineGap / 2;
-  const topStaffY = compact ? 54 : 68;
+  // Notes très aiguës : la portée descend pour laisser la place à leurs lignes supplémentaires.
+  const headroom = useMemo(() => {
+    let highest = 0;
+    for (const n of piece.notes) {
+      if (!n.isRest && n.midi > 86) highest = Math.max(highest, spellNote(n.midi, piece.sharpsOrFlats, n.accidental).step);
+    }
+    return Math.max(0, highest - 15) * halfGap;
+  }, [piece.notes, piece.sharpsOrFlats, halfGap]);
+  const topStaffY = (compact ? 54 : 68) + headroom;
   const bottomLineY = topStaffY + lineGap * 4;
-  const systemHeight = compact ? 156 : 188;
+  const systemHeight = (compact ? 156 : 188) + headroom;
   const leftMargin = 18;
   const clefWidth = 40;
   const keySigWidth = Math.abs(piece.sharpsOrFlats) * 10 + (piece.sharpsOrFlats !== 0 ? 8 : 0);
@@ -515,6 +526,22 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               role="img"
               aria-label={`Partition gravée : ${piece.title}, portée ${sys.systemIdx + 1}`}
             >
+              {flaggedMeasures?.map((m) => {
+                const b = sys.measureBounds.get(m);
+                return b ? (
+                  <rect
+                    key={`flag-${m}`}
+                    x={b.xStart}
+                    y={topStaffY - 14}
+                    width={Math.max(20, b.xEnd - b.xStart)}
+                    height={lineGap * 4 + 28}
+                    rx={6}
+                    fill="#DC2626"
+                    fillOpacity={0.08}
+                  />
+                ) : null;
+              })}
+
               {/* Smart Loop Measure Highlight */}
               {loopMeasure !== null &&
                 (() => {
