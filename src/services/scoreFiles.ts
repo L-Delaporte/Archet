@@ -4,7 +4,8 @@
  */
 import JSZip from 'jszip';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type {ScoreNote, ScorePiece} from '../types';
+import type {ChordNote, ScoreNote, ScorePiece} from '../types';
+import {voicesOf, withVoices} from './chords';
 import {keyName} from './notation';
 import {isStaleChunkError, reloadForNewVersion} from './staleChunk';
 
@@ -241,6 +242,18 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
     B: 11,
   };
 
+  const readPitch = (el: Element): ChordNote | null => {
+    const step = el.querySelector('pitch > step')?.textContent?.trim();
+    if (!step || !(step in stepOffsets)) return null;
+    const octave = Number(el.querySelector('pitch > octave')?.textContent ?? 4);
+    const alter = Number(el.querySelector('pitch > alter')?.textContent ?? 0);
+    return {
+      midi: Math.max(55, Math.min(105, (octave + 1) * 12 + stepOffsets[step] + alter)),
+      accidental: alter > 0 ? 'sharp' : alter < 0 ? 'flat' : undefined,
+      finger: el.querySelector('notations technical fingering')?.textContent?.trim() || undefined,
+    };
+  };
+
   // Une seule partie : celle du violon si elle est nommée, sinon la première. Les autres
   // (piano, deuxième violon…) ne doivent pas être lues à la suite de la mélodie.
   const parts = Array.from(doc.querySelectorAll('score-partwise > part'));
@@ -270,12 +283,20 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
     }
 
     let beatCursor = 1;
+    /** Rang de la note qui reçoit les notes `<chord/>` suivantes, ou −1. */
+    let chordAt = -1;
     const noteEls = Array.from(measureEl.querySelectorAll('note'));
     for (const nEl of noteEls) {
-      if (nEl.querySelector('chord') || nEl.querySelector('grace')) continue;
+      if (nEl.querySelector('grace')) continue;
       const voice = nEl.querySelector('voice')?.textContent?.trim() ?? '1';
       if (mainVoice === null) mainVoice = voice;
       if (voice !== mainVoice) continue;
+      if (nEl.querySelector('chord')) {
+        const added = readPitch(nEl);
+        if (added && chordAt >= 0) notes[chordAt] = withVoices(notes[chordAt], [...voicesOf(notes[chordAt]), added]);
+        continue;
+      }
+      chordAt = -1;
       const durRaw = Number(nEl.querySelector('duration')?.textContent ?? divisions);
       // Au vingt-quatrième de temps près : triples croches et triolets gardent leur vraie durée.
       const durationBeats = Math.max(1 / 12, Math.min(8, Math.round((durRaw / divisions) * 24) / 24));
@@ -298,12 +319,8 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
         continue;
       }
 
-      const step = nEl.querySelector('pitch > step')?.textContent?.trim();
-      const octave = Number(nEl.querySelector('pitch > octave')?.textContent ?? 4);
-      const alter = Number(nEl.querySelector('pitch > alter')?.textContent ?? 0);
-      if (!step || !(step in stepOffsets)) continue;
-
-      const midi = Math.max(55, Math.min(105, (octave + 1) * 12 + stepOffsets[step] + alter));
+      const pitch = readPitch(nEl);
+      if (!pitch) continue;
       const hasStaccato = Boolean(nEl.querySelector('notations articulations staccato'));
       const hasSpiccato = Boolean(nEl.querySelector('notations articulations staccatissimo'));
       const hasAccent = Boolean(nEl.querySelector('notations articulations accent, strong-accent'));
@@ -313,7 +330,6 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
       const hasDownBow = Boolean(nEl.querySelector('notations technical down-bow'));
       const hasUpBow = Boolean(nEl.querySelector('notations technical up-bow'));
       const bowing: ScoreNote['bowing'] = hasDownBow ? 'down' : hasUpBow ? 'up' : undefined;
-      const fingerText = nEl.querySelector('notations technical fingering')?.textContent?.trim();
 
       let articulation: ScoreNote['articulation'] = 'detache';
       if (hasSpiccato) articulation = 'spiccato';
@@ -323,12 +339,10 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
 
       notes.push({
         id: `mxml-${Date.now()}-${notes.length + 1}`,
-        midi,
-        accidental: alter > 0 ? 'sharp' : alter < 0 ? 'flat' : undefined,
+        ...pitch,
         durationBeats,
         dotted,
         bowing,
-        finger: fingerText || undefined,
         measure: mIdx + 1,
         beatInMeasure: beatCursor,
         dynamic: activeDynamic,
@@ -336,6 +350,7 @@ export function parseMusicXmlToScorePiece(xmlText: string, fileName: string): Sc
         slurStart: slurType === 'start',
         slurEnd: slurType === 'stop',
       });
+      chordAt = notes.length - 1;
       beatCursor += durationBeats;
       if (notes.length >= MAX_XML_NOTES) break;
     }

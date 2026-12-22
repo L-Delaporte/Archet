@@ -17,6 +17,7 @@ import type {
   AppSettings,
 } from '../types';
 import {computeTargetCentsError, midiToFrenchLabel, type LiveAudioFrame} from './audioEngine';
+import {isJudged} from './chords';
 import {writtenWithFlat} from './notation';
 
 /** Au-delà de cet écart, c'est une autre note qui a été jouée, pas une note fausse. */
@@ -168,8 +169,9 @@ export function computeNoteMetrics(
   samplesMap: Map<string, LiveAudioFrame[]>,
   ctx: NoteMetricsContext,
 ): NotePerformanceMetric[] {
+  // Les doubles cordes ne sont pas notées : le micro n'entend qu'une hauteur à la fois.
   return notes
-    .filter((n) => !n.isRest && n.midi > 0)
+    .filter(isJudged)
     .map((note) => computeNoteMetric(note, samplesMap.get(note.id) ?? [], ctx));
 }
 
@@ -278,7 +280,7 @@ export function buildPhraseTelemetry(noteMetrics: NotePerformanceMetric[], ctx: 
     }
   });
 
-  const written = ctx.piece.notes.filter((n) => !n.isRest && n.midi > 0);
+  const written = ctx.piece.notes.filter(isJudged);
   return {
     pieceId: ctx.piece.id,
     pieceTitle: ctx.piece.title,
@@ -327,7 +329,7 @@ export function measuredBpm(notes: ScoreNote[], samplesMap: Map<string, LiveAudi
   for (const n of notes) {
     const frames = samplesMap.get(n.id) ?? [];
     const first = frames.find((f) => f.frequency !== null);
-    if (!n.isRest && n.midi > 0 && first) points.push({beat, ms: first.timestampMs});
+    if (isJudged(n) && first) points.push({beat, ms: first.timestampMs});
     beat += n.durationBeats;
   }
   if (points.length < 4) return null;

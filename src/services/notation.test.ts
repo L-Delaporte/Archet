@@ -3,6 +3,7 @@ import type {ScoreNote} from '../types';
 import {
   accidentalsForNotes,
   clicksDuring,
+  headKey,
   keyAlterations,
   keyName,
   metronomePulse,
@@ -33,6 +34,13 @@ describe('altérations gravées', () => {
     expect(acc.has('b')).toBe(false);
     expect(acc.get('c')).toBe('n');
     expect(acc.has('d')).toBe(false);
+  });
+
+  it('écrit aussi les altérations des notes du bas d’une double corde', () => {
+    // Do majeur : La avec Fa#, puis La avec Fa# (déjà écrit dans la mesure).
+    const chord = {chord: [{midi: 66}]};
+    const map = accidentalsForNotes([{...n('a', 69), ...chord}, {...n('b', 69), ...chord}], 0);
+    expect([...map]).toEqual([[headKey('a', 1), '#']]);
   });
 
   it('distingue les octaves dans la mesure', () => {
@@ -115,6 +123,12 @@ describe('rekeyNotes', () => {
     expect(rekeyNotes([n('a', 77), n('b', 72), n('c', 74)], 0, 2).map((x) => x.midi)).toEqual([78, 73, 74]);
     expect(rekeyNotes([n('a', 78, 'sharp')], 1, 0)[0]).toMatchObject({midi: 77, accidental: undefined});
   });
+  it('fait suivre les notes du bas d’une double corde', () => {
+    // De Do majeur à Sol majeur : le Fa du bas devient Fa#, le La ne bouge pas.
+    const [moved] = rekeyNotes([{...n('a', 69), chord: [{midi: 65}]}], 0, 1);
+    expect([moved.midi, moved.chord?.[0].midi]).toEqual([69, 66]);
+  });
+
   it('ne touche pas aux notes qui ont leur propre altération', () => {
     expect(rekeyNotes([n('a', 70, 'flat')], 0, 2)[0].midi).toBe(70);
   });

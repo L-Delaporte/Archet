@@ -17,7 +17,7 @@ function note(log: number, dots = 0, other?: {log: number; dots: number; tuplet?
   const options = [{log, dots, tuplet: 0, units: unitsOf(log, dots, 0), cost: 0.05}];
   if (other) options.push({...other, tuplet: other.tuplet ?? 0, units: unitsOf(other.log, other.dots, other.tuplet ?? 0)});
   return {
-    kind: 'note', x: 0, p: 0.99, step: 0, chordSteps: [], written: null, options, finger: null, bow: null,
+    kind: 'note', x: 0, p: 0.99, step: 0, chordSteps: [], written: null, chordWritten: [], options, finger: null, bow: null,
     staccato: false, accent: false, slurStart: false, slurEnd: false, tie: false,
   };
 }

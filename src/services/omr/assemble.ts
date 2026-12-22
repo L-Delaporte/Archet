@@ -2,7 +2,7 @@
  * Réunit les portées lues en morceaux jouables : armure, chiffrage, altérations, mesures.
  * Sans navigateur ni modèle, pour être testable.
  */
-import type {ScoreNote} from '../../types';
+import type {ChordNote, ScoreNote} from '../../types';
 import {
   fitMeasure,
   naturalUnits,
@@ -436,7 +436,8 @@ function buildSection(raw: RawSection, lines: ReadStaffLine[], options: Assemble
   const checks: MeasureCheck[] = [];
   let shortened = 0;
   let number = 0;
-  let previous: {note: ScoreNote; tie: boolean; read: ReadNote} | null = null;
+  /** `alters` : altération de chaque degré joué, pour les notes tenues. */
+  let previous: {note: ScoreNote; tie: boolean; read: ReadNote; alters: Map<number, number>} | null = null;
   let slurFrom: ScoreNote | null = null;
 
   for (let mi = 0; mi < measures.length; mi++) {
@@ -480,25 +481,36 @@ function buildSection(raw: RawSection, lines: ReadStaffLine[], options: Assemble
         previous = null;
         continue;
       }
-      const d = MIDDLE + symbol.step;
-      const degree = ((d % 7) + 7) % 7;
-      const natural = (Math.floor(d / 7) + 1) * 12 + C_MAJOR[degree];
       // Note tenue par-dessus la barre : elle garde l'altération de la note d'avant.
+      const held = previous?.tie ? previous : null;
       const tied: ScoreNote | null =
-        previous && previous.tie && previous.read.step === symbol.step && symbol.written === null ? previous.note : null;
-      let alter = written.get(d) ?? keyAlteration(m.key, degree);
-      if (symbol.written !== null) {
-        alter = symbol.written;
-        written.set(d, alter);
-      } else if (tied) {
-        alter = tied.midi - natural;
-      }
-      const midi = natural + alter;
+        held && held.read.step === symbol.step && symbol.written === null ? held.note : null;
+      const pitchAt = (step: number, sign: number | null): ChordNote => {
+        const d = MIDDLE + step;
+        const degree = ((d % 7) + 7) % 7;
+        let alter = written.get(d) ?? keyAlteration(m.key, degree);
+        if (sign !== null) {
+          alter = sign;
+          written.set(d, alter);
+        } else if (held?.alters.has(step)) {
+          alter = held.alters.get(step)!;
+        }
+        alters.set(step, alter);
+        const natural = (Math.floor(d / 7) + 1) * 12 + C_MAJOR[degree];
+        return {midi: natural + alter, accidental: alter > 0 ? 'sharp' : alter < 0 ? 'flat' : undefined};
+      };
+      const alters = new Map<number, number>();
+      const {midi, accidental} = pitchAt(symbol.step, symbol.written);
       if (midi < 55 || midi > 105) continue;
+      const chord = symbol.chordSteps
+        .map((step, i) => pitchAt(step, symbol.chordWritten[i]))
+        .filter((v) => v.midi >= 55 && v.midi < midi)
+        .slice(0, 3);
       const note: ScoreNote = {
         ...base,
         midi,
-        accidental: alter > 0 ? 'sharp' : alter < 0 ? 'flat' : undefined,
+        accidental,
+        ...(chord.length > 0 ? {chord} : {}),
         articulation: symbol.staccato ? 'staccato' : symbol.accent ? 'martele' : 'detache',
         finger: symbol.finger === null ? undefined : String(symbol.finger),
         bowing: symbol.bow ?? undefined,
@@ -532,7 +544,7 @@ function buildSection(raw: RawSection, lines: ReadStaffLine[], options: Assemble
       if (note.articulation === 'detache' && (slurFrom || note.slurEnd)) note.articulation = 'legato';
       notes.push(note);
       if (line.toPage) places.set(id, {page: line.page, ...line.toPage(symbol.x, symbol.step)});
-      previous = {note, tie: symbol.tie, read: symbol};
+      previous = {note, tie: symbol.tie, read: symbol, alters};
     }
   }
   if (slurFrom) (slurFrom as ScoreNote).slurStart = undefined;

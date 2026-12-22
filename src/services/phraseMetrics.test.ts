@@ -113,6 +113,15 @@ describe('mesures d’une phrase', () => {
   });
 });
 
+describe('doubles cordes', () => {
+  it('ne sont ni notées ni comptées comme manquées', () => {
+    const notes = [note('a', 69), note('b', 78, 1, {chord: [{midi: 69}]}), note('c', 71)];
+    const byId = new Map([['a', frames(69, 30)], ['c', frames(71, 30)]]);
+    const metrics = computeNoteMetrics(notes, byId, CTX);
+    expect(metrics.map((m) => m.noteId)).toEqual(['a', 'c']);
+  });
+});
+
 describe('bilan local à partir des mesures', () => {
   it('donne un conseil de lecture pour une mauvaise note, pas un conseil de doigt', () => {
     const notes = [note('a', 69), note('f', 78, 2)];

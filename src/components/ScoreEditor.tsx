@@ -1,11 +1,12 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {CheckCircle2, ChevronLeft, ChevronRight, Play, Plus, Save, Trash2, TriangleAlert} from 'lucide-react';
-import {midiToFreq, midiToFrenchLabel, violinSynth} from '../services/audioEngine';
+import {midiToFrenchLabel, violinSynth} from '../services/audioEngine';
 import {keyName, rekeyNotes, writtenWithFlat} from '../services/notation';
+import {isChord, voicesOf, withVoices} from '../services/chords';
 import {measuresToCheck, rebeatMeasure} from '../services/scoreEdit';
 import type {Conversion, ConvertedPiece} from '../services/omr/convert';
 import type {NotePlace} from '../services/omr/assemble';
-import type {ArticulationType, DynamicMarking, ScoreNote, ScorePiece} from '../types';
+import type {ArticulationType, ChordNote, DynamicMarking, ScoreNote, ScorePiece} from '../types';
 import {EngravedScore} from './EngravedScore';
 
 const DYNAMICS: DynamicMarking[] = ['p', 'mf', 'f', 'cresc', 'decresc'];
@@ -151,12 +152,32 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
 
   const play = (note: ScoreNote) => {
     if (note.isRest || note.midi <= 0) return;
-    violinSynth.playTone({
-      freq: midiToFreq(note.midi, referenceA4Hz),
-      durationSec: 0.6,
-      dynamic: note.dynamic,
-      articulation: note.articulation,
-    });
+    violinSynth.playNote(note, {referenceA4Hz}, 0.6);
+  };
+
+  const nameOf = (v: ChordNote) => midiToFrenchLabel(v.midi, writtenWithFlat(v, piece.sharpsOrFlats));
+  /** Change les notes jouées ensemble, et les fait entendre. */
+  const setVoices = (voices: ChordNote[]) => {
+    if (!selectedNote) return;
+    const next = withVoices(selectedNote, voices);
+    updateSelectedNote(() => next);
+    play(next);
+  };
+  /** Déplace une des notes d'un demi-ton, en sautant celles qui sont déjà prises. */
+  const moveVoice = (i: number, by: 1 | -1) => {
+    if (!selectedNote) return;
+    const voices = voicesOf(selectedNote);
+    let midi = voices[i].midi + by;
+    while (voices.some((v) => v.midi === midi)) midi += by;
+    if (midi < 55 || midi > 105) return;
+    setVoices(voices.map((v, k) => (k === i ? {...v, midi, accidental: undefined} : v)));
+  };
+  const addVoice = () => {
+    if (!selectedNote) return;
+    const voices = voicesOf(selectedNote);
+    const low = voices[voices.length - 1].midi;
+    // Une tierce mineure plus bas, ou plus haut quand il n'y a plus de place sous la note.
+    setVoices([...voices, {midi: low - 3 >= 55 ? low - 3 : voices[0].midi + 4}]);
   };
 
   const selectedIndex = selectedNote ? piece.notes.indexOf(selectedNote) : -1;
@@ -363,7 +384,7 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
               <div className="font-display text-xl font-semibold text-[#1C1917]" aria-live="polite">
                 {selectedNote.isRest
                   ? 'Silence (pause)'
-                  : midiToFrenchLabel(selectedNote.midi, writtenWithFlat(selectedNote, piece.sharpsOrFlats))}
+                  : voicesOf(selectedNote).map(nameOf).reverse().join(' + ')}
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -392,6 +413,7 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
                     ...n,
                     isRest: !n.isRest,
                     midi: n.isRest ? 69 : 0,
+                    chord: undefined,
                   }))
                 }
                 className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
@@ -426,36 +448,53 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
             {/* Pitch adjust */}
             {!selectedNote.isRest && (
               <div>
-                <div className="text-xs font-medium text-[#57534E]">Hauteur (demi-tons)</div>
-                <div className="mt-2 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextMidi = Math.max(55, selectedNote.midi - 1);
-                      updateSelectedNote((n) => ({...n, midi: nextMidi, accidental: undefined}));
-                      violinSynth.playTone({
-                        freq: midiToFreq(nextMidi, referenceA4Hz),
-                        durationSec: 0.5,
-                      });
-                    }}
-                    className="min-h-[44px] flex-1 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] text-sm font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
-                  >
-                    − ½ ton
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextMidi = Math.min(105, selectedNote.midi + 1);
-                      updateSelectedNote((n) => ({...n, midi: nextMidi, accidental: undefined}));
-                      violinSynth.playTone({
-                        freq: midiToFreq(nextMidi, referenceA4Hz),
-                        durationSec: 0.5,
-                      });
-                    }}
-                    className="min-h-[44px] flex-1 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] text-sm font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
-                  >
-                    + ½ ton
-                  </button>
+                <div className="text-xs font-medium text-[#57534E]">
+                  {isChord(selectedNote) ? 'Notes jouées ensemble (demi-tons)' : 'Hauteur (demi-tons)'}
+                </div>
+                <div className="mt-2 space-y-2">
+                  {voicesOf(selectedNote).map((voice, i, all) => (
+                    <div key={voice.midi} className="flex items-center gap-2">
+                      {all.length > 1 && (
+                        <span className="w-14 shrink-0 text-xs font-semibold text-[#1C1917]">{nameOf(voice)}</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => moveVoice(i, -1)}
+                        aria-label={`Descendre ${nameOf(voice)} d’un demi-ton`}
+                        className="min-h-[44px] flex-1 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] text-sm font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                      >
+                        − ½ ton
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveVoice(i, 1)}
+                        aria-label={`Monter ${nameOf(voice)} d’un demi-ton`}
+                        className="min-h-[44px] flex-1 rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] text-sm font-semibold text-[#1C1917] hover:bg-[#F2ECE1]"
+                      >
+                        + ½ ton
+                      </button>
+                      {all.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setVoices(all.filter((_, k) => k !== i))}
+                          aria-label={`Enlever ${nameOf(voice)}`}
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#B91C1C]/30 bg-white text-[#B91C1C] hover:bg-[#B91C1C]/5"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {voicesOf(selectedNote).length < 4 && (
+                    <button
+                      type="button"
+                      onClick={addVoice}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#E4DBCD] bg-white px-3 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Ajouter une note en même temps
+                    </button>
+                  )}
                 </div>
               </div>
             )}

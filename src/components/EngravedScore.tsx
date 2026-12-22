@@ -2,7 +2,8 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {ChevronLeft, ChevronRight} from 'lucide-react';
 import type {NotePerformanceMetric, ScoreNote, ScorePiece} from '../types';
 import {midiToFrenchLabel} from '../services/audioEngine';
-import {ACCIDENTAL_GLYPH, accidentalsForNotes, spellNote, writtenWithFlat, type Accidental} from '../services/notation';
+import {ACCIDENTAL_GLYPH, accidentalsForNotes, headKey, spellNote, writtenWithFlat, type Accidental} from '../services/notation';
+import {isChord, placeHeads, voicesOf} from '../services/chords';
 
 interface EngravedScoreProps {
   piece: ScorePiece;
@@ -84,13 +85,26 @@ function scrollSystemIntoReadingView(
   else window.scrollBy({top: delta, behavior});
 }
 
+interface NoteHead {
+  y: number;
+  step: number;
+  accidental: Accidental | null;
+  /** Tête d'une seconde, décalée de l'autre côté de la hampe. */
+  dx: number;
+  accidentalX: number;
+}
+
 interface PositionedNote {
   note: ScoreNote;
   globalIdx: number;
   x: number;
+  /** Note du haut (la seule, le plus souvent). */
   y: number;
+  /** Note du bas d'une double corde ; égale à `y` pour une note simple. */
+  lowY: number;
   step: number;
-  accidental: Accidental | null;
+  lowStep: number;
+  heads: NoteHead[];
   stemUp: boolean;
   stemTipY: number;
   beamed: boolean;
@@ -217,19 +231,29 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
           lastMeasure = note.measure;
         }
 
-        const step = note.isRest ? 4 : spellNote(note.midi, piece.sharpsOrFlats, note.accidental).step;
-        const accidental = note.isRest ? null : (accidentalMap.get(note.id) ?? null);
+        const steps = note.isRest
+          ? [4]
+          : voicesOf(note).map((v) => spellNote(v.midi, piece.sharpsOrFlats, v.accidental).step);
+        const step = steps[0];
+        const lowStep = steps[steps.length - 1];
         const y = bottomLineY - step * halfGap;
-        const stemUp = step < 4;
-        const stemTipY = stemUp ? y - 28 : y + 28;
+        const lowY = bottomLineY - lowStep * halfGap;
+        const stemUp = (step + lowStep) / 2 < 4;
+        const stemTipY = stemUp ? y - 28 : lowY + 28;
+        // Les altérations d'un accord ou d'une mesure serrée poussent la note vers la droite.
+        const signs = steps.map((_, i) => (note.isRest ? null : (accidentalMap.get(headKey(note.id, i)) ?? null)));
+        const columns = placeHeads(steps, stemUp, signs.map(Boolean));
+        cursorX += 9 * Math.max(...columns.map((c) => c.column)) + (columns.some((c) => c.shift < 0) ? 8 : 0);
 
         positions.push({
           note,
           globalIdx,
           x: cursorX,
           y,
+          lowY,
           step,
-          accidental,
+          lowStep,
+          heads: [],
           stemUp,
           stemTipY,
           beamed: false,
@@ -290,13 +314,13 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
           }
           if (group.length >= 2) {
             const avgStep =
-              group.reduce((acc, idx) => acc + positions[idx].step, 0) / group.length;
+              group.reduce((acc, idx) => acc + (positions[idx].step + positions[idx].lowStep) / 2, 0) / group.length;
             const groupStemUp = avgStep < 4;
             const firstPos = positions[group[0]];
             const lastPos = positions[group[group.length - 1]];
             const extremeY = groupStemUp
               ? Math.min(...group.map((idx) => positions[idx].y)) - 28
-              : Math.max(...group.map((idx) => positions[idx].y)) + 28;
+              : Math.max(...group.map((idx) => positions[idx].lowY)) + 28;
             const xOffset = groupStemUp ? 5 : -5;
 
             group.forEach((idx) => {
@@ -342,6 +366,23 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
         } else {
           i++;
         }
+      }
+
+      // Têtes de notes : placées une fois le sens des hampes connu (une seconde en dépend).
+      for (const p of positions) {
+        if (p.note.isRest) continue;
+        const voices = voicesOf(p.note);
+        const steps = voices.map((v) => spellNote(v.midi, piece.sharpsOrFlats, v.accidental).step);
+        const signs = voices.map((_, i) => accidentalMap.get(headKey(p.note.id, i)) ?? null);
+        const places = placeHeads(steps, p.stemUp, signs.map(Boolean));
+        const leftmost = places.some((c) => c.shift < 0) ? 10 : 0;
+        p.heads = steps.map((headStep, i) => ({
+          step: headStep,
+          y: bottomLineY - headStep * halfGap,
+          accidental: signs[i],
+          dx: places[i].shift * 10,
+          accidentalX: -15 - leftmost - 9 * places[i].column,
+        }));
       }
 
       // Compute slurs within this system
@@ -781,8 +822,12 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               })}
 
               {/* Notes & Rests */}
-              {sys.positions.map((pos) => {
-                const {note, globalIdx, x, y, step, accidental, stemUp, stemTipY, beamed} = pos;
+              {sys.positions.map((pos, i) => {
+                const {note, globalIdx, x, y, lowY, step, lowStep, heads, stemUp, stemTipY, beamed} = pos;
+                const chord = isChord(note);
+                const fingers = voicesOf(note).flatMap((v) => (v.finger ? [v.finger] : []));
+                /** Doigtés empilés : les autres signes au-dessus de la portée montent d'autant. */
+                const raised = 11 * Math.max(0, fingers.length - 1);
                 const isActive = globalIdx === activeNoteIndex;
                 const isSelected = note.id === selectedNoteId;
                 const metric = metricByNoteId.get(note.id);
@@ -805,12 +850,17 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
 
                 const ledgerSteps: number[] = [];
                 if (!note.isRest) {
-                  if (step <= -2) {
-                    for (let s = -2; s >= step; s -= 2) ledgerSteps.push(s);
-                  } else if (step >= 10) {
-                    for (let s = 10; s <= step; s += 2) ledgerSteps.push(s);
-                  }
+                  for (let s = -2; s >= lowStep; s -= 2) ledgerSteps.push(s);
+                  for (let s = 10; s <= step; s += 2) ledgerSteps.push(s);
                 }
+
+                // Zone tactile : toute la hauteur de la portée, jusqu'à mi-chemin des voisines.
+                const gapBefore = i > 0 ? x - sys.positions[i - 1].x : Infinity;
+                const gapAfter = i + 1 < sys.positions.length ? sys.positions[i + 1].x - x : Infinity;
+                const touchLeft = Math.min(20, gapBefore / 2);
+                const touchRight = Math.min(20, gapAfter / 2);
+                const touchTop = Math.min(topStaffY - 18, y - 8);
+                const touchBottom = Math.max(topStaffY + lineGap * 4 + 18, lowY + 8);
 
                 const prevNote = globalIdx > 0 ? piece.notes[globalIdx - 1] : null;
                 const showDynamic =
@@ -822,6 +872,15 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                     onClick={() => onSelectNote?.(note, globalIdx)}
                     className={onSelectNote ? 'cursor-pointer' : undefined}
                   >
+                    {onSelectNote && (
+                      <rect
+                        x={x - touchLeft}
+                        y={touchTop}
+                        width={touchLeft + touchRight}
+                        height={touchBottom - touchTop}
+                        fill="transparent"
+                      />
+                    )}
                     {/* Playhead / Selection halo */}
                     {(isActive || isSelected) && (
                       <rect
@@ -900,47 +959,51 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                           );
                         })}
 
-                        {/* Accidental */}
-                        {accidental && (
-                          <text
-                            x={x - 15}
-                            y={y + 4.5}
-                            fontSize="14"
-                            fontWeight="700"
-                            fill={noteColor}
-                            fontFamily="Georgia, serif"
-                          >
-                            {ACCIDENTAL_GLYPH[accidental]}
-                          </text>
-                        )}
+                        {heads.map((head) => (
+                          <g key={head.step}>
+                            {/* Accidental */}
+                            {head.accidental && (
+                              <text
+                                x={x + head.accidentalX}
+                                y={head.y + 4.5}
+                                fontSize="14"
+                                fontWeight="700"
+                                fill={noteColor}
+                                fontFamily="Georgia, serif"
+                              >
+                                {ACCIDENTAL_GLYPH[head.accidental]}
+                              </text>
+                            )}
 
-                        {/* Notehead */}
-                        <ellipse
-                          cx={x}
-                          cy={y}
-                          rx={compact ? 5.2 : 6}
-                          ry={compact ? 3.8 : 4.4}
-                          transform={`rotate(-18 ${x} ${y})`}
-                          fill={isHollow ? '#FFFDF9' : noteColor}
-                          stroke={noteColor}
-                          strokeWidth={isHollow ? 1.8 : 1.2}
-                        />
+                            {/* Notehead */}
+                            <ellipse
+                              cx={x + head.dx}
+                              cy={head.y}
+                              rx={compact ? 5.2 : 6}
+                              ry={compact ? 3.8 : 4.4}
+                              transform={`rotate(-18 ${x + head.dx} ${head.y})`}
+                              fill={isHollow ? '#FFFDF9' : noteColor}
+                              stroke={noteColor}
+                              strokeWidth={isHollow ? 1.8 : 1.2}
+                            />
 
-                        {/* Augmentation Dot (note pointée) */}
-                        {isDotted && (
-                          <circle
-                            cx={x + 10}
-                            cy={step % 2 === 0 ? y - 3 : y}
-                            r={1.9}
-                            fill={noteColor}
-                          />
-                        )}
+                            {/* Augmentation Dot (note pointée) */}
+                            {isDotted && (
+                              <circle
+                                cx={x + 10 + Math.max(0, ...heads.map((h) => h.dx))}
+                                cy={head.step % 2 === 0 ? head.y - 3 : head.y}
+                                r={1.9}
+                                fill={noteColor}
+                              />
+                            )}
+                          </g>
+                        ))}
 
                         {/* Stem */}
                         {hasStem && (
                           <line
                             x1={stemUp ? x + 5 : x - 5}
-                            y1={y}
+                            y1={stemUp ? lowY : y}
                             x2={stemUp ? x + 5 : x - 5}
                             y2={stemTipY}
                             stroke={noteColor}
@@ -979,6 +1042,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                         {/* Bowing marks (Tiré ⊓ / Poussé ∨) */}
                         {note.bowing === 'down' && (
                           <path
+                            transform={`translate(0 ${-raised})`}
                             d={`M ${x - 4.5} ${topStaffY - 30} L ${x - 4.5} ${topStaffY - 38} L ${x + 4.5} ${topStaffY - 38} L ${x + 4.5} ${topStaffY - 30}`}
                             fill="none"
                             stroke="#1C1917"
@@ -987,6 +1051,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                         )}
                         {note.bowing === 'up' && (
                           <path
+                            transform={`translate(0 ${-raised})`}
                             d={`M ${x - 4.5} ${topStaffY - 38} L ${x} ${topStaffY - 29} L ${x + 4.5} ${topStaffY - 38}`}
                             fill="none"
                             stroke="#1C1917"
@@ -998,7 +1063,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                         {note.articulation === 'staccato' && (
                           <circle
                             cx={x}
-                            cy={stemUp ? y + 10 : y - 10}
+                            cy={stemUp ? lowY + 10 : y - 10}
                             r={1.8}
                             fill={noteColor}
                           />
@@ -1007,7 +1072,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                           <polygon
                             points={
                               stemUp
-                                ? `${x},${y + 14} ${x - 2.6},${y + 8} ${x + 2.6},${y + 8}`
+                                ? `${x},${lowY + 14} ${x - 2.6},${lowY + 8} ${x + 2.6},${lowY + 8}`
                                 : `${x},${y - 14} ${x - 2.6},${y - 8} ${x + 2.6},${y - 8}`
                             }
                             fill={noteColor}
@@ -1016,7 +1081,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                         {note.articulation === 'martele' && (
                           <text
                             x={x}
-                            y={stemUp ? y + 16 : y - 9}
+                            y={stemUp ? lowY + 16 : y - 9}
                             textAnchor="middle"
                             fontSize="12"
                             fontWeight="700"
@@ -1041,23 +1106,24 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                         )}
 
                         {/* Fingering & Position Shift Cue */}
-                        {note.finger && (
+                        {fingers.map((finger, i) => (
                           <text
+                            key={`${i}-${finger}`}
                             x={x}
-                            y={topStaffY - 22}
+                            y={topStaffY - 22 - 11 * (fingers.length - 1 - i)}
                             textAnchor="middle"
                             fontSize="10"
                             fontWeight="600"
                             fill="#57534E"
                             fontFamily="IBM Plex Mono, monospace"
                           >
-                            {note.finger}
+                            {finger}
                           </text>
-                        )}
+                        ))}
                         {note.shiftCue && note.position && (
                           <text
                             x={x}
-                            y={topStaffY - 34}
+                            y={topStaffY - 34 - raised}
                             textAnchor="middle"
                             fontSize="9.5"
                             fontWeight="600"
@@ -1108,8 +1174,12 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                         )}
 
                         <title>
-                          {midiToFrenchLabel(note.midi, writtenWithFlat(note, piece.sharpsOrFlats))} · Mesure{' '}
-                          {note.measure} · {note.dynamic} · {note.articulation}
+                          {voicesOf(note)
+                            .map((v) => midiToFrenchLabel(v.midi, writtenWithFlat(v, piece.sharpsOrFlats)))
+                            .reverse()
+                            .join(' + ')}{' '}
+                          · Mesure {note.measure} · {note.dynamic} · {note.articulation}
+                          {chord ? ' · le micro ne note pas les doubles cordes' : ''}
                         </title>
                       </>
                     )}

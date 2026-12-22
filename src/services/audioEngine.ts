@@ -4,6 +4,7 @@ import type {
   IntonationMode,
   ScoreNote,
 } from '../types';
+import {anchorOf, pureFrequencies, voicesOf} from './chords';
 
 const SOLFEGE_SHARP = [
   'Do',
@@ -777,6 +778,15 @@ export class PhraseTakeRecorder {
   }
 }
 
+/** Accord de l'app au moment de jouer une note : diapason, intonation, tonalité. */
+export interface NoteTuning {
+  referenceA4Hz: number;
+  intonationMode?: IntonationMode;
+  sharpsOrFlats?: number;
+  /** Tonalité mineure : change la tonique de l'intonation expressive. */
+  minor?: boolean;
+}
+
 /**
  * Local Web Audio synthesizer for warm bowed violin reference tones, drones, and metronome clicks.
  * Uses dual violin-body acoustic formant filters (B1+ wood resonance ~520Hz + bridge hill ~2300Hz).
@@ -819,6 +829,8 @@ class ViolinSynthEngine {
     dynamic?: DynamicMarking;
     articulation?: ArticulationType;
     vibrato?: boolean;
+    /** Part du volume normal (deux cordes ensemble ne doivent pas saturer). */
+    gain?: number;
   }) {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
@@ -856,7 +868,7 @@ class ViolinSynthEngine {
       cresc: 0.16,
       decresc: 0.14,
     };
-    const peakGain = dynGain[params.dynamic ?? 'mf'];
+    const peakGain = dynGain[params.dynamic ?? 'mf'] * (params.gain ?? 1);
 
     let attackSec = 0.065;
     let soundRatio = 0.93;
@@ -961,12 +973,33 @@ class ViolinSynthEngine {
     this.droneNodes = null;
   }
 
-  playNotesSequence(params: {
+  /**
+   * Joue une note écrite, avec toutes celles de sa double corde ou de son accord. La corde à vide
+   * (sinon la note du haut) suit l'intonation choisie ; les autres s'accordent sur elle, sans battement.
+   */
+  playNote(note: ScoreNote, tuning: NoteTuning, seconds: number | ((midi: number) => number)) {
+    const voices = voicesOf(note);
+    if (voices.length === 0) return;
+    const anchor = anchorOf(note);
+    const anchorFreq = midiToFreq(anchor, tuning.referenceA4Hz, tuning.intonationMode ?? 'equal', tuning.sharpsOrFlats ?? 0, tuning.minor);
+    const freqs = pureFrequencies(voices.map((v) => v.midi), anchor, anchorFreq);
+    voices.forEach((voice, i) => {
+      const durationSec = typeof seconds === 'number' ? seconds : seconds(voice.midi);
+      if (durationSec <= 0) return;
+      this.playTone({
+        freq: freqs[i],
+        durationSec,
+        dynamic: note.dynamic,
+        articulation: note.articulation,
+        vibrato: note.vibratoTarget,
+        gain: 1 / Math.sqrt(voices.length),
+      });
+    });
+  }
+
+  playNotesSequence(params: NoteTuning & {
     notes: ScoreNote[];
     bpm: number;
-    referenceA4Hz: number;
-    intonationMode?: IntonationMode;
-    sharpsOrFlats?: number;
     onNoteIndex?: (index: number) => void;
     onComplete?: () => void;
   }) {
@@ -976,28 +1009,17 @@ class ViolinSynthEngine {
 
     params.notes.forEach((note, idx) => {
       const durSec = note.durationBeats * beatSec;
-      const isTie = (a?: ScoreNote, b?: ScoreNote) =>
-        Boolean(a?.slurStart && b?.slurEnd && a.midi === b.midi && !a.isRest);
+      const holds = (a: ScoreNote | undefined, b: ScoreNote | undefined, midi: number) =>
+        Boolean(a?.slurStart && b?.slurEnd && [a, b].every((n) => voicesOf(n).some((v) => v.midi === midi)));
       const next = params.notes[idx + 1];
       // Note tenue par une liaison : un seul son, de la durée des deux notes.
-      const soundSec = isTie(note, next) ? durSec + next.durationBeats * beatSec : durSec;
-      const alreadySounding = isTie(params.notes[idx - 1], note);
+      const secondsOf = (midi: number) => {
+        if (holds(params.notes[idx - 1], note, midi)) return 0;
+        return holds(note, next, midi) ? durSec + next.durationBeats * beatSec : durSec;
+      };
       const timerId = window.setTimeout(() => {
         params.onNoteIndex?.(idx);
-        if (!note.isRest && note.midi > 0 && !alreadySounding) {
-          this.playTone({
-            freq: midiToFreq(
-              note.midi,
-              params.referenceA4Hz,
-              params.intonationMode ?? 'equal',
-              params.sharpsOrFlats ?? 0,
-            ),
-            durationSec: soundSec,
-            dynamic: note.dynamic,
-            articulation: note.articulation,
-            vibrato: note.vibratoTarget,
-          });
-        }
+        this.playNote(note, params, secondsOf);
       }, offsetMs);
       this.playbackTimers.push(timerId);
       offsetMs += durSec * 1000;

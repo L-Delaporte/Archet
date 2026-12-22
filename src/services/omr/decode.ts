@@ -80,6 +80,8 @@ export interface ReadNote extends Placed {
   chordSteps: number[];
   /** Altération écrite devant la note ; null = rien d'écrit. */
   written: number | null;
+  /** De même pour chaque note de `chordSteps`. */
+  chordWritten: Array<number | null>;
   options: DurationOption[];
   finger: number | null;
   bow: 'down' | 'up' | null;
@@ -236,6 +238,7 @@ export function readStaff({grid, lanes, cols}: StaffLogits): StaffSymbol[] {
       step: MIDDLE_ROW - used[0].row,
       chordSteps: used.slice(1).map((h) => MIDDLE_ROW - h.row),
       written: alterationAt(used[0]),
+      chordWritten: used.slice(1).map(alterationAt),
       options: durationOptions(lane('log', col), lane('dots', col), lane('tuplet', col), openness),
       finger: finger === 0 ? null : finger - 1,
       bow: bow === 1 ? 'down' : bow === 2 ? 'up' : null,

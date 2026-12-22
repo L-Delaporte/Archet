@@ -32,7 +32,7 @@ function symbolOf(w: string, at: {x: number; p: number}): StaffSymbol {
   if (m[2] === 'r') return {kind: 'rest', ...at, options};
   const step = Number(m[4]) * 7 + 'cdefgab'.indexOf(m[2]) - 34;
   return {
-    kind: 'note', ...at, step, chordSteps: [], options, finger: null, bow: null, staccato: false, accent: false,
+    kind: 'note', ...at, step, chordSteps: [], chordWritten: [], options, finger: null, bow: null, staccato: false, accent: false,
     written: m[3] ? {'#': 1, b: -1, n: 0}[m[3]]! : null,
     slurStart: Boolean(m[1]), slurEnd: Boolean(m[7]), tie: Boolean(m[8]),
   };
@@ -48,6 +48,18 @@ describe('assembleScore', () => {
     expect(s.notes.map((n) => n.measure)).toEqual([1, 1, 1, 1, 2]);
     expect(s.notes.map((n) => n.beatInMeasure)).toEqual([1, 2, 3, 4, 1]);
     expect(s.measures.every((m) => m.ok)).toBe(true);
+  });
+
+  it('garde les autres notes d’un accord, avec leurs altérations', () => {
+    const staff = line('K1 2/4 a5/4 a5/4 |.');
+    const [first, second] = staff.symbols.filter((s): s is ReadNote => s.kind === 'note');
+    // Fa 4 (dièse à la clé) et Do 4 dièse écrit, qui reste dièse jusqu'à la barre.
+    Object.assign(first, {chordSteps: [first.step - 2, first.step - 5], chordWritten: [null, 1]});
+    Object.assign(second, {chordSteps: [second.step - 5], chordWritten: [null]});
+    const [s] = assembleScore([staff]);
+    expect(midis(s)).toEqual([81, 81]);
+    expect(s.notes[0].chord?.map((n) => n.midi)).toEqual([78, 73]);
+    expect(s.notes[1].chord?.map((n) => n.midi)).toEqual([73]);
   });
 
   it('garde l’altération d’une note tenue par-dessus la barre', () => {

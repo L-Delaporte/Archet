@@ -2,7 +2,8 @@
  * Orthographe des notes sur la portée : position, et altération à graver (♯, ♭ ou ♮)
  * selon l'armure et les altérations déjà écrites dans la mesure.
  */
-import type {ScoreNote} from '../types';
+import type {ChordNote, ScoreNote} from '../types';
+import {voicesOf, withVoices} from './chords';
 
 export type Accidental = '#' | 'b' | 'n';
 
@@ -64,10 +65,14 @@ export function keyAlterations(sharpsOrFlats: number): number[] {
   return alters;
 }
 
+/** Repère d'une tête de note : celui de la note, ou `note/1`, `note/2`… pour les autres d'un accord. */
+export const headKey = (noteId: string, voice: number): string => (voice === 0 ? noteId : `${noteId}/${voice}`);
+
 /**
  * Altérations à graver devant chaque note : seulement quand la note diffère de ce que
  * l'armure (ou une altération plus tôt dans la même mesure, à la même hauteur) laisse
  * entendre. C'est là qu'apparaissent les bécarres : Fa♮ en Sol majeur, ou Fa♮ après un Fa♯.
+ * Les autres notes d'une double corde ont la clé de `headKey`.
  */
 export function accidentalsForNotes(notes: ScoreNote[], sharpsOrFlats: number): Map<string, Accidental> {
   const key = keyAlterations(sharpsOrFlats);
@@ -81,13 +86,14 @@ export function accidentalsForNotes(notes: ScoreNote[], sharpsOrFlats: number): 
       currentMeasure = note.measure;
       inMeasure = new Map();
     }
-    if (note.isRest || note.midi <= 0) continue;
-    const {step, letter, alter} = spellNote(note.midi, sharpsOrFlats, note.accidental);
-    const expected = inMeasure.get(step) ?? key[letter];
-    if (alter !== expected) {
-      result.set(note.id, alter === 1 ? '#' : alter === -1 ? 'b' : 'n');
-      inMeasure.set(step, alter);
-    }
+    voicesOf(note).forEach((voice, i) => {
+      const {step, letter, alter} = spellNote(voice.midi, sharpsOrFlats, voice.accidental);
+      const expected = inMeasure.get(step) ?? key[letter];
+      if (alter !== expected) {
+        result.set(headKey(note.id, i), alter === 1 ? '#' : alter === -1 ? 'b' : 'n');
+        inMeasure.set(step, alter);
+      }
+    });
   }
   return result;
 }
@@ -140,11 +146,14 @@ export function keyName(sharpsOrFlats: number, minor = false): string {
 export function rekeyNotes(notes: ScoreNote[], from: number, to: number): ScoreNote[] {
   const before = keyAlterations(from);
   const after = keyAlterations(to);
-  return notes.map((n) => {
-    if (n.isRest || n.midi <= 0) return n;
+  const rekey = <T extends ChordNote>(n: T): T => {
     const {letter, alter} = spellNote(n.midi, from, n.accidental);
     if (alter !== before[letter] || before[letter] === after[letter]) return n;
     const next = after[letter];
     return {...n, midi: n.midi - alter + next, accidental: next > 0 ? 'sharp' : next < 0 ? 'flat' : undefined};
+  };
+  return notes.map((n) => {
+    if (n.isRest || n.midi <= 0) return n;
+    return n.chord ? withVoices(n, voicesOf(n).map(rekey)) : rekey(n);
   });
 }

@@ -15,7 +15,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {setAppBusy} from '../services/appUpdate';
-import {midiToFreq, violinSynth} from '../services/audioEngine';
+import {violinSynth} from '../services/audioEngine';
 import QRCode from 'qrcode';
 import {
   type PupitreLiveState,
@@ -557,13 +557,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                 noteMetrics={liveState.noteMetrics}
                 measuresPerSystem={4}
                 onSelectNote={(note) =>
-                  violinSynth.playTone({
-                    freq: midiToFreq(note.midi, liveState.referenceA4Hz),
-                    durationSec: 0.9,
-                    dynamic: note.dynamic,
-                    articulation: note.articulation,
-                    vibrato: note.vibratoTarget,
-                  })
+                  violinSynth.playNote(note, {referenceA4Hz: liveState.referenceA4Hz}, 0.9)
                 }
               />
             </div>

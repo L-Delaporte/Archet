@@ -47,6 +47,13 @@ export type IntonationMode = 'equal' | 'expressive';
 
 export type PracticePlayMode = 'metronome' | 'wait' | 'flexible';
 
+/** Note jouée en même temps que la note principale (double corde, accord). */
+export interface ChordNote {
+  midi: number;
+  accidental?: 'sharp' | 'flat';
+  finger?: string;
+}
+
 export interface ScoreNote {
   id: string;
   midi: number; // e.g., 69 = A4, 55 = G3 (0 when isRest is true)
@@ -57,6 +64,8 @@ export interface ScoreNote {
   articulation: ArticulationType;
   /** Orthographe écrite, quand la partition la donne (La# ou Si♭ : même son, autre note). */
   accidental?: 'sharp' | 'flat';
+  /** Doubles cordes et accords : les autres notes, plus graves que `midi`, de haut en bas (voir chords.ts). */
+  chord?: ChordNote[];
   isRest?: boolean;
   dotted?: boolean;
   bowing?: 'down' | 'up'; // ⊓ tiré / ∨ poussé
