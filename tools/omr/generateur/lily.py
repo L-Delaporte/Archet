@@ -16,11 +16,11 @@ HEAD = r'''\version "2.24.0"
   (list (cons 'class (string-append "L_" name " " (format #f "~a" (loc grob)) (apply string-append (map (lambda (p) (format #f " ~a" (ly:grob-property grob p))) props))))))
 tags = {
  \override Staff.StaffSymbol.output-attributes = #(tag "staff")
- \override NoteHead.output-attributes = #(tag "head" 'staff-position 'duration-log 'style)
+ \override Staff.NoteHead.output-attributes = #(tag "head" 'staff-position 'duration-log 'style)
  \override Staff.Accidental.output-attributes = #(tag "acc" 'alteration)
  \override Staff.AccidentalCautionary.output-attributes = #(tag "acc" 'alteration)
- \override Rest.output-attributes = #(tag "rest" 'duration-log)
- \override MultiMeasureRest.output-attributes = #(tag "mrest")
+ \override Staff.Rest.output-attributes = #(tag "rest" 'duration-log)
+ \override Staff.MultiMeasureRest.output-attributes = #(tag "mrest")
  \override Staff.BarLine.output-attributes = #(tag "bar" 'glyph-name)
  \override Staff.Clef.output-attributes = #(tag "clef" 'glyph-name)
  \override Staff.KeySignature.output-attributes = #(tag "key" 'alteration-alist)
@@ -46,6 +46,7 @@ def emit_events(doc, piece, rng):
         hair = me.get('hair'); rz = me.get('restez'); low = me.get('low')
         if me.get('mark'): doc.add('\\mark \\default')
         if low: doc.add('<< {')
+        if me.get('tutti'): doc.add('<< { \\oneVoice ' + (rng.choice(['\\teeny', '\\tiny', '\\small']) if me['tutti'] == 2 else ''))
         for i, e in enumerate(me['events']):
             t = e.get('tup')
             if t and t[2] == 0:
@@ -92,14 +93,18 @@ def emit_events(doc, piece, rng):
             if t and t[2] == t[3] - 1: doc.add('}')
         if low:
             doc.add('} \\\\ {')
-            for x, l_, d_ in low: doc.add(pn(x, 0) + str(2 ** l_) + '.' * d_, ('voix2',))
+            for q, (x, l_, d_) in enumerate(low): doc.add(pn(x, 0) + str(2 ** l_) + '.' * d_ + ('~' if me.get('lowtie') and q < len(low) - 1 else ''), ('voix2',))
             doc.add('} >>')
+        if me.get('tutti'):
+            doc.add('} \\\\ { \\normalsize \\override MultiMeasureRest.staff-position = #%d' % (rng.choice([-7, -6, -5, -8]) if rng.random() < .6 else rng.choice([4, 5, 6, 3])))
+            doc.add('R1*%d/%d' % (ln.numerator, ln.denominator), dict(k='mr', n=1)); doc.add('} >>')
         if me['bar'] != '|': doc.add('\\bar "%s"' % me['bar'])
         else: doc.add('|')
 
 def style(rng):
     o = []
-    A = o.append
+    # au niveau de la portée : une deuxième voix garde ainsi le même dessin
+    A = lambda t: o.append(re.sub(r'\\override (?!Staff\.|Score\.)', r'\\override Staff.', t))
     A('\\override Staff.StaffSymbol.thickness = #%.2f' % rng.choice([.6, .8, 1, 1, 1.2, 1.5, 1.9]))
     A('\\override Stem.thickness = #%.2f' % rng.uniform(.7, 2.2))
     A('\\override Beam.beam-thickness = #%.2f' % rng.uniform(.42, .68))

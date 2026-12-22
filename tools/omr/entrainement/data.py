@@ -46,13 +46,23 @@ def degrade(im, rng, hard=1.0):
         a = 1 - cv2.imdecode(q, 0).astype(np.float32) / 255
     return cv2.resize(a, (w, h), interpolation=cv2.INTER_LINEAR if s < 1 else cv2.INTER_AREA)
 
+def complete(line):
+    """Faux si une mesure n'a aucune étiquette : passage à deux voix des premières séries, mal relevé."""
+    k, seen = 0, False
+    for e in json.loads(line)['ev']:
+        if e['t'] == 'bar':
+            if seen and k == 0: return False
+            seen, k = True, 0
+        elif e['t'] in ('note', 'rest', 'mrest'): k += 1
+    return True
+
 class Staves(Dataset):
     def __init__(s, root, width=1024, val=False, aug=True):
         s.root, s.width, s.aug, s.val = root, width, aug, val; s.idx = []; s.fh = {}
         for f in sorted(glob.glob(root + '/s*.jsonl')):
             for i, l in enumerate(open(f)):
                 if (i % 50 == 0) != val: continue
-                if l.endswith('\n'): s.idx.append((f[:-6] + '.bin', l))
+                if l.endswith('\n') and complete(l): s.idx.append((f[:-6] + '.bin', l))
     def __len__(s): return len(s.idx)
     def raw(s, i):
         f, l = s.idx[i]; d = json.loads(l)

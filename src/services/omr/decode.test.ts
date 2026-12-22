@@ -163,10 +163,10 @@ describe('readStaff', () => {
     expect(n).toMatchObject({kind: 'note', step: 0, chordSteps: [-4]});
   });
 
-  it('ignore les petites notes d’ornement', () => {
+  it('met à part les petites notes', () => {
     const s = blank();
     s.head(20, 8, 4);
-    expect(s.read()).toEqual([]);
+    expect(s.read()).toMatchObject([{kind: 'small', note: {step: 0}}]);
   });
 });
 

@@ -10,11 +10,12 @@ def staff_labels(s):
     for i in its:
         k = i['kind']; info = i.get('info')
         if k == 'head':
-            g = isinstance(info, tuple) and info[0] == 'grace' or (isinstance(info, dict) and info.get('cuepos') == i['p'] and len(i['pr']) > 2 and all(i['p'] != x - 34 for x, _ in info['ps']))
+            g = isinstance(info, tuple) and info[0] == 'grace' or (isinstance(info, dict) and info.get('tutti')) or (isinstance(info, dict) and info.get('cuepos') == i['p'] and len(i['pr']) > 2 and all(i['p'] != x - 34 for x, _ in info['ps']))
             lg = int(i['pr'][1]); t = 3 if g else {0: 2, 1: 1}.get(lg, 0)
             heads.append([X(i['x']), i['p'], t, 0]); 
             if not g and isinstance(info, dict): ev.setdefault((i['line']), [info, []])[1].append(X(i['x']))
         elif k == 'acc': accs.append((X(i['x0']), i['p'], ALT.get(i['pr'][0], 0)))
+        elif k == 'rest' and isinstance(info, dict) and info.get('tutti'): pass
         elif k == 'rest':
             l = info['log'] if isinstance(info, dict) else int(i['pr'][0]); out.append(dict(t='rest', x=X(i['x0']) + .55, log=l, dots=info['dots'] if isinstance(info, dict) else 0, tup=_tup(info)))
         elif k == 'mrest': out.append(dict(t='mrest', x=(X(i['x0']) + X(i['x1'])) / 2, n=info.get('n', 1) if isinstance(info, dict) else 1))

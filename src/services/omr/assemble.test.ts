@@ -1,10 +1,10 @@
 import {describe, expect, it} from 'vitest';
 import {assembleScore, looksLikeStaff, type ReadStaffLine, settleTime, violinStaves} from './assemble';
-import {type BarKind, type StaffSymbol, unitsOf} from './decode';
+import {type BarKind, type ReadNote, type StaffSymbol, unitsOf} from './decode';
 
 /**
  * Portée écrite en abrégé : « K2 4/4 » armure et chiffrage, « a5/4 » La 5 noire, « f#5/8 » avec
- * dièse écrit, « n » bécarre, « r/4 » silence, « ~ » note tenue, « ( ) » liaison, « | |. || » barres.
+ * dièse écrit, « n » bécarre, « *a5/8 » petite note, « r/4 » silence, « ~ » note tenue, « ( ) » liaison, « | |. || » barres.
  */
 let cursor = 0;
 function line(text: string, page = 1): ReadStaffLine {
@@ -18,20 +18,24 @@ function line(text: string, page = 1): ReadStaffLine {
     if (/^K-?\d$/.test(w)) return {kind: 'key', ...at, costs: Array.from({length: 15}, (_, i) => (i === Number(w.slice(1)) + 7 ? 0.05 : 7))};
     if (/^\d+\/\d+$/.test(w)) return {kind: 'time', ...at, time: w.split('/').map(Number) as [number, number]};
     if (/^M\d+$/.test(w)) return {kind: 'wholeRest', ...at, measures: Number(w.slice(1))};
-    const m = /^(\()?([a-gr])([#bn])?(\d)?\/(\d+)(\.)?(\))?(~)?$/.exec(w);
-    if (!m) throw new Error(w);
-    const log = Math.log2(Number(m[5]));
-    const dots = m[6] ? 1 : 0;
-    const options = [{log, dots, tuplet: 0, units: unitsOf(log, dots, 0), cost: 0.05}];
-    if (m[2] === 'r') return {kind: 'rest', ...at, options};
-    const step = Number(m[4]) * 7 + 'cdefgab'.indexOf(m[2]) - 34;
-    return {
-      kind: 'note', ...at, step, chordSteps: [], options, finger: null, bow: null, staccato: false, accent: false,
-      written: m[3] ? {'#': 1, b: -1, n: 0}[m[3]]! : null,
-      slurStart: Boolean(m[1]), slurEnd: Boolean(m[7]), tie: Boolean(m[8]),
-    };
+    if (w.startsWith('*')) return {kind: 'small', ...at, note: symbolOf(w.slice(1), at) as ReadNote};
+    return symbolOf(w, at);
   });
   return {page, symbols};
+}
+function symbolOf(w: string, at: {x: number; p: number}): StaffSymbol {
+  const m = /^(\()?([a-gr])([#bn])?(\d)?\/(\d+)(\.)?(\))?(~)?$/.exec(w);
+  if (!m) throw new Error(w);
+  const log = Math.log2(Number(m[5]));
+  const dots = m[6] ? 1 : 0;
+  const options = [{log, dots, tuplet: 0, units: unitsOf(log, dots, 0), cost: 0.05}];
+  if (m[2] === 'r') return {kind: 'rest', ...at, options};
+  const step = Number(m[4]) * 7 + 'cdefgab'.indexOf(m[2]) - 34;
+  return {
+    kind: 'note', ...at, step, chordSteps: [], options, finger: null, bow: null, staccato: false, accent: false,
+    written: m[3] ? {'#': 1, b: -1, n: 0}[m[3]]! : null,
+    slurStart: Boolean(m[1]), slurEnd: Boolean(m[7]), tie: Boolean(m[8]),
+  };
 }
 const midis = (s: {notes: Array<{midi: number}>}) => s.notes.map((n) => n.midi);
 
@@ -96,9 +100,21 @@ describe('assembleScore', () => {
     expect(assembleScore([guessed])[0].unreliable).toBe(true);
   });
 
-  it('se tait pendant les répliques de l’orchestre', () => {
-    const [s] = assembleScore([line('K0 4/4 c5/1 | d5/4 e5/8 M1 f5/4 g5/4 | c5/1 |.')]);
+  it('se tait pendant que l’orchestre joue, en une seule mesure', () => {
+    const [s] = assembleScore([line('K0 4/4 c5/1 | d5/4 e5/8 M1 f5/4 g5/4 | *a5/4 M1 *b5/2 | *a5/4 M1 *b5/2 | c5/1 |.')]);
     expect(s.notes.map((n) => [n.measure, n.isRest ? 'silence' : n.midi, n.durationBeats])).toEqual([[1, 72, 4], [2, 'silence', 4], [3, 72, 4]]);
+    expect(s.shortenedRests).toBe(1);
+  });
+
+  it('garde les notes quand une tache isolée ressemble à une pause', () => {
+    const [s] = assembleScore([line('K0 4/4 c5/1 | *d5/4 e5/4 M1 *f5/4 g5/4 | c5/1 |.')]);
+    expect(midis(s)).toEqual([72, 74, 76, 77, 79, 72]);
+    expect(s.measures.every((m) => m.ok)).toBe(true);
+  });
+
+  it('joue les petites notes d’une cadence, pas celles d’un ornement', () => {
+    const [s] = assembleScore([line('K0 4/4 *b4/8 c5/1 | c5/4 *d5/8 *e5/8 *f5/8 *g5/8 *a5/8 *b5/8 | c5/1 |.')]);
+    expect(midis(s)).toEqual([72, 72, 74, 76, 77, 79, 81, 83, 72]);
   });
 
   it('accepte une levée et signale une mesure fausse', () => {

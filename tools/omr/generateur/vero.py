@@ -127,6 +127,9 @@ def link_ties(piece):
 NSV = '{http://www.w3.org/2000/svg}'
 def render(rng, nm):
     piece = make_piece(rng, nm)
+    for me in piece["measures"]:
+        me.pop("tutti", None); me.pop("low", None)
+        for e in me["events"]: e.pop("tutti", None)
     # les notes tenues : l'altération n'est pas réécrite
     prev = None
     for m in piece['measures']:

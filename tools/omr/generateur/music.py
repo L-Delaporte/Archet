@@ -94,10 +94,10 @@ def make_piece(rng, nmeas):
               ferm=rng.choice([0, .01, .03]), rep=rng.choice([0, 0, .5, .8]), uniform=rng.random() < .35, tupnum=rng.choice([1, 1, .6, .2, .05]),
               etude=rng.random() < .3, kch=rng.choice([0, 0, .05, .12]), tch=rng.choice([0, 0, .05, .15]), mrest=rng.choice([0, 0, 0, .05]),
               courtesy=rng.choice([0, 0, .02]), trem=rng.choice([0, 0, 0, 0, .1, .9]), restez=rng.choice([0, 0, .1, .3]), cue=rng.choice([0, 0, 0, .04]),
-              voices=rng.choice([0, 0, 0, 0, .15]), orn=rng.choice([0, 0, .03, .08]), flag=rng.choice([0, 0, .03]), rehearsal=rng.choice([0, 0, .05]), volta=rng.choice([0, 0, 0, .3]))
+              voices=rng.choice([0, 0, .2, .6, .95]), tutti=rng.choice([0, 0, .03, .08]), orn=rng.choice([0, 0, .03, .08]), flag=rng.choice([0, 0, .03]), rehearsal=rng.choice([0, 0, .05]), volta=rng.choice([0, 0, 0, .3]))
     walk = Walk(rng, lo, rng_hi)
     out = dict(style=st, measures=[]); cur = tm; slur_left = 0; tie_from = None
-    motif = None
+    motif = None; tutti_left = 0; small = rng.random() < .6
     def cells_for(tm):
         name, b, u, _ = tm
         if u == 8: return [('c', 1)] * (b // 3) if rng.random() < .97 else [('c', 1)] * (b // 3)
@@ -116,7 +116,10 @@ def make_piece(rng, nmeas):
             key = max(-6, min(6, key + rng.choice([-4, -3, 3, 4, 1, -1]))); me['key'] = key; me['bar_before'] = '||'
         elif rng.random() < st['tch']:
             cur = wchoice(rng, TIMES, [t[3] for t in TIMES]); me['time'] = cur; motif = None
-        if mi and rng.random() < st['mrest']:
+        if tutti_left > 0: tutti_left -= 1
+        elif rng.random() < (st['tutti'] * (6 if mi == 0 else 1)): tutti_left = rng.choice([1, 1, 2, 3, 4, 6])
+        if tutti_left > 0: me['tutti'] = 1 + small; slur_left = 0; tie_from = None
+        if not tutti_left and mi and rng.random() < st['mrest']:
             me['events'] = [dict(k='mr', n=rng.choice([1, 1, 1, 2, 3, 4, 8, 12, 18]))]; out['measures'].append(me); slur_left = 0; tie_from = None; continue
         if motif is not None and (st['uniform'] or rng.random() < .35): seq = motif
         else:
@@ -125,7 +128,7 @@ def make_piece(rng, nmeas):
                 seq = [list(c) for _ in cells_for(cur)] if cur[2] == 8 else [list(c) for _ in range(cur[1] * 4 // cur[2])]
             else: seq = [list(pick(k, m)) for k, m in cells_for(cur)]
             motif = seq
-        if rng.random() < .012: seq = [[r(0)]]; me['events'] = [dict(k='mr', n=1)]; out['measures'].append(me); slur_left = 0; tie_from = None; continue
+        if not tutti_left and rng.random() < .012: seq = [[r(0)]]; me['events'] = [dict(k='mr', n=1)]; out['measures'].append(me); slur_left = 0; tie_from = None; continue
         for bi, cell in enumerate(seq):
             for ci, (k, lg, dots, tp) in enumerate(cell):
                 e = dict(k=k, log=lg, dots=dots, tup=tp, beat=bi, art=[])
@@ -181,21 +184,39 @@ def make_piece(rng, nmeas):
         if rng.random() < st['restez'] and len(me['events']) > 3:
             a = rng.randrange(0, len(me['events']) - 2); me['restez'] = (a, rng.randrange(a + 1, len(me['events'])), rng.random() < .8, rng.choice(['', '', '1', '2', '3', 'III']))
         if rng.random() < st['rehearsal']: me['mark'] = True
+        if me.get('tutti'):
+            for e in me['events']:
+                e['tutti'] = True
+                for q in ('ss', 'se', 'tie', 'cue', 'finger', 'bow', 'trem'): e.pop(q, None)
+            slur_left = 0; tie_from = None; me.pop('restez', None)
+            ns = [i for i, e in enumerate(me['events']) if e['k'] == 'n']
+            if len(ns) > 2 and rng.random() < .5:
+                i = rng.randrange(0, len(ns) - 1); j = rng.randrange(i + 1, len(ns))
+                if ns[j] - ns[i] == j - i: me['events'][ns[i]]['ss'] = True; me['events'][ns[j]]['se'] = True
         # deuxième voix, plus grave, en valeurs longues : seule la mélodie est à lire
-        if rng.random() < st['voices'] and cur[2] == 4 and all(e['k'] == 'n' and len(e['ps']) == 1 for e in me['events']):
-            low = min(e['ps'][0][0] for e in me['events']) - rng.choice([2, 3, 4, 5]); tot = cur[1]
-            if low >= 25: me['low'] = [(low + rng.choice([0, 0, 1, -1]) if low > 25 else low, l_, d_) for l_, d_ in {4: [(1, 0), (1, 0)], 3: [(1, 1)], 2: [(1, 0)]}.get(tot, [(2, 0)] * tot)]
+        elif rng.random() < st['voices'] and cur[2] in (4, 8) and all(e['k'] == 'n' and len(e['ps']) == 1 for e in me['events']):
+            low = max(25, min(e['ps'][0][0] for e in me['events']) - rng.choice([2, 3, 4, 5, 7])); n_ = cur[1]
+            if low <= min(e['ps'][0][0] for e in me['events']) - 2:
+                if cur[2] == 8: full = {6: [(1, 1)], 3: [(2, 1)], 9: [(1, 1), (2, 1)], 12: [(1, 1), (1, 1)]}.get(n_); part = [(2, 1), rng.choice([[(2, 1)], [(2, 0), (3, 0)]])]
+                else: full = {4: [(0, 0)], 3: [(1, 1)], 2: [(1, 0)]}.get(n_); part = None
+                r_ = rng.random(); beats = n_ // 3 if cur[2] == 8 else n_
+                if full and r_ < .5: v = full
+                elif cur[2] == 8: v = [x for i in range(beats) for x in rng.choice([[(2, 1)], [(2, 1)], [(2, 0), (3, 0)]])]
+                elif n_ == 4 and r_ < .8: v = [(1, 0), (1, 0)]
+                else: v = [(2, 0)] * n_
+                stay = rng.random() < .6; me['low'] = [(low if stay else max(25, low + rng.choice([0, 0, 1, -1])), l_, d_) for l_, d_ in v]; me['lowtie'] = stay and rng.random() < .4
         if mi and mi % 8 == 7 and rng.random() < st['rep']: me['bar'] = rng.choice([':|.', '||', ':|.', ':..:'])
         out['measures'].append(me)
     # liaisons et tenues restées ouvertes
     last = None; op = None; seqev = [e for m in out['measures'] for e in m['events']]
     for i, e in enumerate(seqev):
-        if e['k'] != 'n':
+        if e['k'] != 'n' or e.get('tutti'):
             if op is not None:
                 if last is not None and last is not op: last['se'] = True
                 else: op.pop('ss', None)
                 op = None
             if last is not None: last.pop('tie', None)
+            last = None if e.get('tutti') else last
             continue
         if last is not None and last.get('tie') and [tuple(p) for p in last['ps']] != [tuple(p) for p in e['ps']]: last.pop('tie')
         if e.get('se') and op is None: e.pop('se')
@@ -207,7 +228,7 @@ def make_piece(rng, nmeas):
     if op is not None:
         if last is not op: last['se'] = True
         else: op.pop('ss', None)
-    if seqev[-1]['k'] == 'n': seqev[-1].pop('tie', None)
+    if last is not None: last.pop('tie', None)
     out['measures'][-1]['bar'] = rng.choice(['|.', '|.', '||', ':|.', '|'])
     # barres de reprise de début
     for i in range(1, nmeas):

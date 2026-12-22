@@ -88,10 +88,12 @@ const barUnits = (time: [number, number]) => (time[0] * 4 * QUARTER) / time[1];
 interface RawMeasure {
   symbols: Array<{s: ReadNote | ReadRest; line: number}>;
   rest: number;
+  /** Probabilité que la pause lue n'en soit pas une. */
+  restDoubt: number;
   key: number;
   time: [number, number] | null;
-  /** Mesure d'orchestre : les notes imprimées ne sont que des repères, le violon se tait. */
-  tutti?: boolean;
+  /** Petites notes, et notes imprimées autour d'une pause : ornements, orchestre ou cadence. */
+  aside: Array<{s: ReadNote | ReadRest; line: number}>;
   /** Fermée par une barre (et non par la fin d'une ligne). */
   closed: boolean;
   bar: BarKind | null;
@@ -129,7 +131,7 @@ export function violinStaves(page: StaffSymbol[][]): boolean[] {
   const count = (v: boolean[]) => v.filter(Boolean).length;
   const others = page.length - count(bass) - count(rightHand);
   const withPiano = count(bass) > 0 && others >= count(bass) * 0.6;
-  return page.map((symbols, i) => !bass[i] && !(withPiano && rightHand[i]) && symbols.some((s) => s.kind === 'note'));
+  return page.map((symbols, i) => !bass[i] && !(withPiano && rightHand[i]) && symbols.some((s) => s.kind === 'note' || s.kind === 'small'));
 }
 
 /** Clé de la portée : tout ce qui est lu à sa gauche (numéro d'étude, accolade, texte) est faux. */
@@ -142,7 +144,7 @@ function afterClef(l: ReadStaffLine): ReadStaffLine {
 
 export function assembleScore(input: ReadStaffLine[], options: AssembleOptions = {}): ReadSection[] {
   const lines = input.map(afterClef);
-  const kept = lines.filter((l) => l.symbols.some((s) => s.kind === 'note'));
+  const kept = lines.filter((l) => l.symbols.some((s) => s.kind === 'note' || s.kind === 'small'));
   const isHeader = (l: ReadStaffLine, s: StaffSymbol) => {
     const firstNote = l.symbols.find((q) => q.kind === 'note' || q.kind === 'rest' || q.kind === 'wholeRest');
     return s.x < HEADER_PX + (l.symbols[0]?.x ?? 0) && (!firstNote || s.x < firstNote.x);
@@ -172,7 +174,7 @@ export function assembleScore(input: ReadStaffLine[], options: AssembleOptions =
     const current = section;
     let time: [number, number] | null = null;
     const open = (): RawMeasure => {
-      measure = {symbols: [], rest: 0, key, time, closed: false, bar: null, faintBars: [], line: i};
+      measure = {symbols: [], aside: [], rest: 0, restDoubt: 1, key, time, closed: false, bar: null, faintBars: [], line: i};
       time = null;
       current.measures.push(measure);
       return measure;
@@ -186,20 +188,26 @@ export function assembleScore(input: ReadStaffLine[], options: AssembleOptions =
       switch (s.kind) {
         case 'note':
         case 'rest': {
-          if (measure?.tutti && !measure.closed) break;
+          if (measure && !measure.closed && measure.rest === 1 && measure.aside.length > 0) {
+            measure.aside.push({s, line: i});
+            break;
+          }
           const m: RawMeasure = measure && !measure.closed && measure.rest === 0 ? measure : open();
           m.symbols.push({s, line: i});
           break;
         }
+        case 'small':
+          (measure && !measure.bar ? measure : open()).aside.push({s: s.note, line: i});
+          break;
         case 'wholeRest': {
-          if (measure && !measure.closed && measure.symbols.length > 0 && s.measures === 1 && s.p > 0.8) {
-            // Pause au milieu de notes : ce sont les répliques de l'orchestre.
-            Object.assign(measure, {tutti: true, rest: 1, symbols: [], faintBars: []});
-            break;
-          }
-          if (measure && !measure.closed && measure.symbols.length === 0) measure.rest = s.measures;
-          else open().rest = s.measures;
-          measure!.closed = true;
+          const m: RawMeasure = measure && !measure.closed ? measure : open();
+          m.rest = s.measures;
+          m.restDoubt = Math.min(m.restDoubt, 1 - s.p);
+          // Une pause au milieu de notes : la suite dira si c'est l'orchestre qui joue.
+          m.aside.push(...m.symbols);
+          m.symbols = [];
+          m.faintBars = [];
+          m.closed = s.measures > 1;
           break;
         }
         case 'bar':
@@ -344,6 +352,39 @@ function restoreBars(m: RawMeasure, target: number): RawMeasure[] {
 }
 
 /**
+ * Doute maximal pour faire taire le violon. L'orchestre joue plusieurs mesures de suite, avec une
+ * pause nette dans chacune (doute total de 10⁻⁵ ou moins) ; une barre de croches floue prise pour
+ * une pause n'en trompe qu'une ou deux (10⁻³ ou plus). Dans le doute, on garde les notes.
+ */
+const ORCHESTRA_DOUBT = 1e-4;
+
+/**
+ * Que faire des notes mises de côté ? Celles de l'orchestre se taisent, celles qui entourent une
+ * tache prise pour une pause comptent. Les petites notes d'une cadence aussi ; celles d'un
+ * ornement, non.
+ */
+function settleAside(all: RawMeasure[], from: number, to: number, target: number): RawMeasure[] {
+  return all.slice(from, to).map((m, k) => {
+    if (m.aside.length === 0) return m;
+    const i = from + k;
+    const together = [...m.symbols, ...m.aside].sort((a, b) => a.line - b.line || a.s.x - b.s.x);
+    const played: RawMeasure = {...m, symbols: together, aside: [], rest: 0, faintBars: []};
+    if (m.rest > 0) {
+      let doubt = m.restDoubt;
+      for (let j = i - 1; j >= 0 && all[j].rest > 0; j--) doubt *= all[j].restDoubt;
+      for (let j = i + 1; j < all.length && all[j].rest > 0; j++) doubt *= all[j].restDoubt;
+      return doubt < ORCHESTRA_DOUBT ? m : played;
+    }
+    if (m.symbols.length > 0 && naturalUnits(musicOf(m)) === target) return m;
+    const cadenza = m.aside.length >= 4 && m.aside.length > m.symbols.length;
+    return cadenza || naturalUnits(musicOf(played)) === target ? played : m;
+  });
+}
+
+/** Plusieurs mesures d'orchestre à la suite : une seule suffit pour reprendre son souffle. */
+const isOrchestra = (m: RawMeasure | undefined) => m !== undefined && m.rest > 0 && m.aside.length > 0;
+
+/**
  * Retire les fausses barres (trait de crayon, tache) : deux mesures trop courtes à la suite qui, à
  * elles deux, en font exactement une.
  */
@@ -379,7 +420,8 @@ function buildSection(raw: RawSection, lines: ReadStaffLine[], options: Assemble
     const part = raw.measures.slice(from, to);
     const time = options.time ?? settleTime(part.map(musicOf), part[0].time ?? (from === 0 ? raw.time : null));
     timeVotes.set(time.join('/'), (timeVotes.get(time.join('/')) ?? 0) + part.length);
-    for (const m of dropFalseBars(part, barUnits(time), from === 0)) for (const one of restoreBars(m, barUnits(time))) measures.push({m: one, time});
+    const settled = settleAside(raw.measures, from, to, barUnits(time));
+    for (const m of dropFalseBars(settled, barUnits(time), from === 0)) for (const one of restoreBars(m, barUnits(time))) measures.push({m: one, time});
     from = to;
   }
   // L'app n'a qu'un chiffrage par morceau : celui de la plupart des mesures.
@@ -401,8 +443,9 @@ function buildSection(raw: RawSection, lines: ReadStaffLine[], options: Assemble
     const {m, time} = measures[mi];
     const target = barUnits(time);
     if (m.rest > 0) {
+      if (isOrchestra(m) && isOrchestra(measures[mi - 1]?.m)) continue;
       number++;
-      if (m.rest > 1) shortened++;
+      if (m.rest > 1 || (isOrchestra(m) && isOrchestra(measures[mi + 1]?.m))) shortened++;
       notes.push({id: nextId(), midi: 0, isRest: true, durationBeats: target / QUARTER, measure: number, beatInMeasure: 1, dynamic: 'mf', articulation: 'detache'});
       checks.push({number, beats: target / QUARTER, expected: target / QUARTER, ok: true});
       previous = null;

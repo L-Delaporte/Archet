@@ -587,7 +587,7 @@ interface OriginalPagesProps {
   onSelect: (note: ScoreNote) => void;
 }
 
-/** La page d'origine, avec un point sur chaque note lue : une note sans point a été oubliée. */
+/** La page d'origine, avec un point sur chaque note lue : sans point, la note est oubliée, ornementale ou jouée par l’orchestre. */
 const OriginalPages: React.FC<OriginalPagesProps> = ({images, places, notes, selected, flagged, onSelect}) => {
   const box = useRef<HTMLDivElement | null>(null);
   const [loaded, setLoaded] = useState(0);
@@ -616,7 +616,7 @@ const OriginalPages: React.FC<OriginalPagesProps> = ({images, places, notes, sel
     <div className="rounded-2xl border border-[#E4DBCD] bg-white p-4">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
         <span className="text-sm font-medium text-[#1C1917]">Original{images.size > 1 ? `, page ${page}` : ''}</span>
-        <span className="text-xs text-[#57534E]">Un point par note lue. Une note sans point a été oubliée.</span>
+        <span className="text-xs text-[#57534E]">Un point par note lue. Sans point : note oubliée, ornement ou passage d’orchestre.</span>
       </div>
       <div ref={box} className="h-64 overflow-auto rounded-xl border border-[#E4DBCD] bg-[#F9F6F0] sm:h-80">
         <div className="relative w-full min-w-[820px]">

@@ -22,6 +22,8 @@ const ROWS = 36;
 /** Rangée de la ligne du milieu (Si 4) ; une rangée = un degré. */
 const MIDDLE_ROW = 20;
 const HEAD_CLASSES = 5;
+/** Classe des petites têtes (1 pleine, 2 blanche, 3 ronde). */
+const SMALL_HEAD = 4;
 export const COLUMN_PX = 8;
 
 const LANES = [
@@ -112,7 +114,15 @@ export interface ReadTime extends Placed {
   kind: 'time';
   time: [number, number];
 }
-export type StaffSymbol = ReadNote | ReadRest | ReadWholeRest | ReadBar | ReadClef | ReadKey | ReadTime;
+/**
+ * Petite note : ornement, réplique d'orchestre ou trait de cadence. Sa durée est moins sûre que
+ * celle des autres ; la suite décide s'il faut la jouer.
+ */
+export interface ReadSmallNote extends Placed {
+  kind: 'small';
+  note: ReadNote;
+}
+export type StaffSymbol = ReadNote | ReadSmallNote | ReadRest | ReadWholeRest | ReadBar | ReadClef | ReadKey | ReadTime;
 
 function softmax(values: number[]): number[] {
   const max = Math.max(...values);
@@ -166,14 +176,16 @@ export function readStaff({grid, lanes, cols}: StaffLogits): StaffSymbol[] {
     type: number;
   }
   const heads: Head[] = [];
+  const small: Head[] = [];
   const lowest = MIDDLE_ROW + 10; // Fa 3 : rien de plus grave sur un violon
   for (let r = 0; r <= lowest; r++) {
     for (let c = 0; c < cols; c++) {
       const p = headP[r * cols + c];
       const type = headType[r * cols + c];
-      if (p < 0.2 || type === 4) continue; // 4 : petite note d'ornement
+      if (p < 0.2) continue;
       if ((c > 0 && headP[r * cols + c - 1] > p) || (c + 1 < cols && headP[r * cols + c + 1] >= p)) continue;
-      heads.push({row: r, col: c, p, type});
+      if (type < SMALL_HEAD) heads.push({row: r, col: c, p, type});
+      else if (p >= 0.5) small.push({row: r, col: c, p, type: 1});
     }
   }
   const alterationAt = (h: Head) => {
@@ -212,6 +224,29 @@ export function readStaff({grid, lanes, cols}: StaffLogits): StaffSymbol[] {
     headsOf.set(near, list);
   }
 
+  /** Note faite de ces têtes (de haut en bas), à la colonne `col`. */
+  const noteAt = (col: number, p: number, used: Head[], openness?: number[]): ReadNote => {
+    const flags = lane('flags', col).map((v) => v > 0);
+    const finger = argmax(lane('finger', col));
+    const bow = argmax(lane('bow', col));
+    return {
+      kind: 'note',
+      x: (col + 0.5) * COLUMN_PX,
+      p,
+      step: MIDDLE_ROW - used[0].row,
+      chordSteps: used.slice(1).map((h) => MIDDLE_ROW - h.row),
+      written: alterationAt(used[0]),
+      options: durationOptions(lane('log', col), lane('dots', col), lane('tuplet', col), openness),
+      finger: finger === 0 ? null : finger - 1,
+      bow: bow === 1 ? 'down' : bow === 2 ? 'up' : null,
+      staccato: flags[0],
+      accent: flags[1],
+      slurStart: flags[3],
+      slurEnd: flags[4],
+      tie: flags[5],
+    };
+  };
+
   const out: StaffSymbol[] = [];
   for (const e of events) {
     const place = {x: (e.col + 0.5) * COLUMN_PX, p: e.p};
@@ -220,28 +255,10 @@ export function readStaff({grid, lanes, cols}: StaffLogits): StaffSymbol[] {
       const sure = all.filter((h) => h.p >= 0.5);
       const used = sure.length ? sure : all.sort((a, b) => b.p - a.p).slice(0, 1);
       if (used.length === 0) continue;
-      const top = used[0];
       // Le type de la tête confirme ou contredit la durée lue sur la hampe.
       const openness = new Array(3).fill(0.02) as number[];
       for (const h of used) openness[h.type - 1] = Math.max(openness[h.type - 1], h.p);
-      const flags = lane('flags', e.col).map((v) => v > 0);
-      const finger = argmax(lane('finger', e.col));
-      const bow = argmax(lane('bow', e.col));
-      out.push({
-        kind: 'note',
-        ...place,
-        step: MIDDLE_ROW - top.row,
-        chordSteps: used.slice(1).map((h) => MIDDLE_ROW - h.row),
-        written: alterationAt(top),
-        options: durationOptions(lane('log', e.col), lane('dots', e.col), lane('tuplet', e.col), openness),
-        finger: finger === 0 ? null : finger - 1,
-        bow: bow === 1 ? 'down' : bow === 2 ? 'up' : null,
-        staccato: flags[0],
-        accent: flags[1],
-        slurStart: flags[3],
-        slurEnd: flags[4],
-        tie: flags[5],
-      });
+      out.push(noteAt(e.col, e.p, used, openness));
     } else if (e.kind === 'rest') {
       out.push({kind: 'rest', ...place, options: durationOptions(lane('log', e.col), lane('dots', e.col), lane('tuplet', e.col))});
     } else if (e.kind === 'wholeRest') {
@@ -258,7 +275,17 @@ export function readStaff({grid, lanes, cols}: StaffLogits): StaffSymbol[] {
       out.push({kind: 'time', ...place, time: TIMES[argmax(lane('time', e.col))]});
     }
   }
-  return out;
+  // Petites notes : une par colonne, en regroupant les têtes d'un même accord.
+  small.sort((a, b) => a.col - b.col);
+  for (let i = 0; i < small.length; ) {
+    let to = i + 1;
+    while (to < small.length && small[to].col - small[i].col <= 1) to++;
+    const chord = small.slice(i, to).sort((a, b) => a.row - b.row);
+    const note = noteAt(chord[0].col, Math.max(...chord.map((h) => h.p)), chord);
+    out.push({kind: 'small', x: note.x, p: note.p, note});
+    i = to;
+  }
+  return out.sort((a, b) => a.x - b.x);
 }
 
 /** Durées plausibles d'une note ou d'un silence, de la plus à la moins vraisemblable. */
