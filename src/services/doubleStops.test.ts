@@ -251,6 +251,24 @@ describe('doubles cordes', () => {
     expect(d / c).toBeCloseTo(4 / 3, 6);
   });
 
+  it('pour chaque paire du parcours, une seule note jouée est signalée (pas confondue avec la paire)', () => {
+    const sr = 48000;
+    for (const ex of TECHNICAL_EXERCISES.filter((e) => e.doubleStops?.length)) {
+      for (const t of ex.doubleStops!) {
+        for (const [played, missing] of [
+          [t.low, 'high'],
+          [t.high, 'low'],
+        ] as const) {
+          const buf = violin([{hz: hz(played)}], sr);
+          const l = new DoubleStopListener(t);
+          let r = null;
+          for (let i = 0; i < 20 && !r; i++) r = l.feed(analyzeDoubleStop(buf, sr, t));
+          expect({pair: `${t.low}+${t.high}`, r}).toEqual({pair: `${t.low}+${t.high}`, r: {kind: 'manque', missing}});
+        }
+      }
+    }
+  });
+
   it('les doubles cordes du parcours sont toutes mesurables, à part les octaves', () => {
     const withPairs = TECHNICAL_EXERCISES.filter((e) => e.doubleStops?.length);
     expect(withPairs.map((e) => e.id)).toEqual(['path-3-doubles-vide', 'path-4-tierces-sixtes', 'path-7-dixiemes']);

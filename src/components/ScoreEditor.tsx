@@ -196,7 +196,7 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <button type="button" onClick={onCancel} className="text-xs font-medium text-[#57534E] hover:text-[#1C1917]">
+          <button type="button" onClick={onCancel} className="min-h-[44px] text-xs font-medium text-[#57534E] hover:text-[#1C1917]">
             ← Annuler et revenir au répertoire
           </button>
           <h1 className="mt-1 font-display text-2xl font-semibold text-[#1C1917]">
@@ -293,7 +293,7 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
                   key={m}
                   type="button"
                   onClick={() => goToMeasure(m)}
-                  className={`min-h-[36px] rounded-lg border px-3 text-xs font-medium tabular-nums ${
+                  className={`min-h-[44px] rounded-lg border px-3 text-xs font-medium tabular-nums ${
                     selectedNote?.measure === m
                       ? 'border-[#9A3412] bg-[#9A3412] text-white'
                       : 'border-[#9A3412]/40 bg-white text-[#9A3412] hover:bg-[#9A3412]/5'
@@ -514,7 +514,7 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
                         dotted: d.dotted,
                       }))
                     }
-                    className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-medium ${
+                    className={`min-h-[44px] rounded-lg px-2.5 py-1 text-xs font-medium ${
                       Math.abs(selectedNote.durationBeats - d.val) < 0.01
                         ? 'bg-[#1C1917] text-white'
                         : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'
@@ -542,7 +542,7 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
                       key={b.label}
                       type="button"
                       onClick={() => updateSelectedNote((n) => ({...n, bowing: b.val}))}
-                      className={`min-h-[36px] flex-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                      className={`min-h-[44px] flex-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap ${
                         selectedNote.bowing === b.val
                           ? 'bg-[#9A3412] text-white'
                           : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'
@@ -565,7 +565,7 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
                       key={dyn}
                       type="button"
                       onClick={() => updateSelectedNote((n) => ({...n, dynamic: dyn}))}
-                      className={`min-h-[36px] rounded-lg px-2.5 py-1 font-display text-xs italic font-semibold ${
+                      className={`min-h-[44px] rounded-lg px-2.5 py-1 font-display text-xs italic font-semibold ${
                         selectedNote.dynamic === dyn
                           ? 'bg-[#9A3412] text-white'
                           : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'
@@ -588,7 +588,7 @@ export const ScoreEditor: React.FC<ScoreEditorProps> = ({pieces: initial, conver
                       key={art.id}
                       type="button"
                       onClick={() => updateSelectedNote((n) => ({...n, articulation: art.id}))}
-                      className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-medium ${
+                      className={`min-h-[44px] rounded-lg px-2.5 py-1 text-xs font-medium ${
                         selectedNote.articulation === art.id
                           ? 'bg-[#9A3412] text-white'
                           : 'bg-[#F2ECE1] text-[#1C1917] hover:bg-[#E4DBCD]'

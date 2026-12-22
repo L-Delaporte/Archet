@@ -540,7 +540,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               type="button"
               disabled={safePage <= 0}
               onClick={() => setScorePage((p) => Math.max(0, p - 1))}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               Préc.
@@ -549,7 +549,7 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               type="button"
               disabled={safePage >= totalPages - 1}
               onClick={() => setScorePage((p) => Math.min(totalPages - 1, p + 1))}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-[#E4DBCD] bg-[#F9F6F0] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:bg-[#F2ECE1] disabled:opacity-40"
             >
               Suiv.
               <ChevronRight className="h-3.5 w-3.5" />
@@ -575,7 +575,17 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
               viewBox={`0 0 ${sys.width} ${systemHeight}`}
               className="h-auto w-full min-w-[540px] select-none"
               role="img"
-              aria-label={`Partition gravée : ${piece.title}, portée ${sys.systemIdx + 1}`}
+              aria-label={`Partition : ${piece.title}, mesures ${sys.measures[0]} à ${sys.measures[sys.measures.length - 1]}. Notes : ${piece.notes
+                .filter((n) => sys.measures.includes(n.measure))
+                .map((n) =>
+                  n.isRest
+                    ? 'silence'
+                    : voicesOf(n)
+                        .map((v) => midiToFrenchLabel(v.midi, writtenWithFlat(v, piece.sharpsOrFlats)).split(' ')[0])
+                        .reverse()
+                        .join(' + '),
+                )
+                .join(', ')}.`}
             >
               {flaggedMeasures?.map((m) => {
                 const b = sys.measureBounds.get(m);

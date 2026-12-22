@@ -12,9 +12,12 @@ L'Archet is an installable PWA that acts as a virtual violin teacher: live inton
 
 Tests run in `node`, without a DOM, so components are only checked in the browser. IndexedDB is simulated with `import 'fake-indexeddb/auto'`, `localStorage` with `src/test-utils/memoryStorage.ts`.
 
-## Publishing
+## Workflow (solo, no PRs)
 
-A push to `main` deploys the public site, once `verifications.yml` (types + tests) passes. An open PR publishes a public preview at `/Archet/pr-<N>/`; `navigateFallbackAllowlist` in `vite.config.ts` keeps the main service worker from answering for those paths.
+- `main` on GitHub is the stable version. A push to `main` runs `pages.yml`: types and tests first, then the public site. If a check fails, nothing is published. There are no PRs, previews or other CI.
+- Local work on the next version happens on `suivante`. Push only when the user asks.
+- To publish: run lint, tests and build on `suivante`, merge it into `main`, push `main`, go back to `suivante`. A hotfix goes on `main`, then into `suivante`.
+- `docs/audit-2026-12.md` is the running audit and to-do list. Tick or correct its lines when a change makes them outdated.
 
 ## Things the code does not make obvious
 
@@ -30,6 +33,10 @@ A push to `main` deploys the public site, once `verifications.yml` (types + test
 **Score reading** (`src/services/omr/`): `staves.ts` → `page.ts` → `portees.onnx` in workers (`engine.ts`) → `decode.ts` → `assemble.ts` → `convert.ts`. The model and the ort wasm (20 MB) are kept out of the precache; `engine.ts` stores them on first use. The model is trained outside the repo with `tools/omr/`, whose README has the measurements to beat before replacing it. `tests/lecture-partition.test.ts` reads a real scan. `pdfjsAssets.ts` ships the pdf.js JBIG2 decoder: without it, IMSLP scans render blank.
 
 **Double stops.** The Studio's pitch detector (YIN) hears one note at a time, so notes with a `chord` are drawn and played but never judged: filter with `isJudged` (`chords.ts`) wherever a take is scored. `ScoreNote.midi` stays the top note, for devices still on an older version. `doubleStops.ts` is a separate analysis for a known pair; it was only checked on simulated strings, so it advises and must not validate an exercise.
+
+**Metronome takes** are matched to the notes afterwards, with one offset for the whole take (`phraseAlignment.ts`): microphone delay plus reaction time. The offset is learned per device under `TAKE_OFFSET_KEY`, which must stay out of settings, backups and sync. Never align note by note: a wrong note could be moved onto the right one.
+
+**Dialogs** go through `Modal.tsx`, which renders in `<body>` and makes `#root` inert. Anything that must stay usable above a dialog (the undo banner) needs its own portal.
 
 **Pupitre mode** (phone → tablet) is direct WebRTC paired by two QR codes, so the SDP is compressed to 100–150 characters (`pupitreSignal.ts`); anything added there makes the codes harder to scan.
 

@@ -3,6 +3,7 @@ import {
   computeRmsDb,
   computeTargetCentsError,
   detectPitchYin,
+  estimateVibratoFromHistory,
   freqToMidiFloat,
   getExpressiveCentsOffset,
   isMinorKey,
@@ -231,6 +232,22 @@ describe('computeRmsDb', () => {
 });
 
 describe('detectPitchYin', () => {
+  it.each([
+    [1760, 48000],
+    [2349.3, 48000],
+    [2637, 48000],
+    [3136, 48000],
+    [2637, 44100],
+    [3136, 44100],
+  ])('ne tire pas les notes aiguës vers le haut (%d Hz à %d Hz)', (freq, sr) => {
+    // Avant l'affinage fractionnaire, l'aigu sortait 2 à 5 cents trop haut (audit A16).
+    for (const tone of [sine(freq, 2048, 0.5, sr), harmonicTone(freq, 2048, sr)]) {
+      const {frequency} = detectPitchYin(tone, sr);
+      expect(frequency).not.toBeNull();
+      expect(Math.abs(cents(frequency!, freq))).toBeLessThan(2.5);
+    }
+  });
+
   it.each([196, 293.66, 440, 659.26, 1318.5])(
     'détecte une sinusoïde à %d Hz à moins de 3 cents',
     (freq) => {
@@ -293,5 +310,23 @@ describe('detectPitchYin', () => {
 
   it('ne plante pas sur un tampon trop court', () => {
     expect(detectPitchYin(sine(440, 64), SAMPLE_RATE)).toEqual({frequency: null, clarity: 0});
+  });
+});
+
+describe('vibrato ou trille', () => {
+  const hist = (fn: (t: number) => number) =>
+    Array.from({length: 33}, (_, i) => ({t: i * 21, midiFloat: 69 + fn(i * 21) / 100}));
+
+  it('reconnaît un vibrato de 6 Hz et 50 cents', () => {
+    const v = estimateVibratoFromHistory(hist((t) => 25 * Math.sin((2 * Math.PI * 6 * t) / 1000)));
+    expect(v.rateHz).toBeGreaterThan(5);
+    expect(v.rateHz).toBeLessThan(7);
+    expect(v.widthCents).toBeGreaterThan(30);
+  });
+
+  it('ne compte pas un trille d’un demi-ton comme du vibrato', () => {
+    // Deux notes alternées à 7 Hz : la hauteur saute de 100 cents d'une trame à l'autre.
+    const v = estimateVibratoFromHistory(hist((t) => (Math.floor((t / 1000) * 14) % 2 === 0 ? -50 : 50)));
+    expect(v.rateHz).toBe(0);
   });
 });

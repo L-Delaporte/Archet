@@ -1,3 +1,4 @@
+import {describeLiveCents, describeLiveVolume} from '../services/liveDescriptions';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
@@ -515,23 +516,23 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                       <div>
                         <span className="block text-xs font-sans text-[#57534E]">Note</span>
                         <span className="text-lg font-semibold text-[#1C1917]">
-                          {liveState.liveTuner?.noteLabel || '—'}
+                          {(!liveState.liveTuner?.unjudged && liveState.liveTuner?.noteLabel) || '—'}
                         </span>
                       </div>
                       <div>
                         <span className="block text-xs font-sans text-[#57534E]">Justesse</span>
                         <span className="text-lg font-semibold text-[#1C1917]">
-                          {liveState.liveTuner
-                            ? `${liveState.liveTuner.cents > 0 ? '+' : ''}${liveState.liveTuner.cents} c`
+                          {liveState.liveTuner && !liveState.liveTuner.unjudged
+                            ? liveState.liveTuner.otherNote
+                              ? 'Autre note'
+                              : describeLiveCents(liveState.liveTuner.cents, liveState.liveTuner.toleranceCents ?? 15)
                             : '—'}
                         </span>
                       </div>
                       <div>
                         <span className="block text-xs font-sans text-[#57534E]">Nuance</span>
                         <span className="text-lg font-semibold text-[#1C1917]">
-                          {liveState.liveTuner
-                            ? `${liveState.liveTuner.relativeDb > 0 ? '+' : ''}${liveState.liveTuner.relativeDb} dB`
-                            : '—'}
+                          {liveState.liveTuner ? describeLiveVolume(liveState.liveTuner.relativeDb) : '—'}
                         </span>
                       </div>
                     </div>

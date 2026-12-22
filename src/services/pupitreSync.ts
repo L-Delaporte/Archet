@@ -56,6 +56,12 @@ export interface PupitreLiveState {
     noteLabel: string;
     cents: number;
     relativeDb: number;
+    /** Tolérance du profil, pour dire « juste » avec les mêmes seuils que le téléphone. */
+    toleranceCents?: number;
+    /** Une autre note que celle attendue est jouée. */
+    otherNote?: boolean;
+    /** Double corde : le micro n'entend qu'une hauteur, on n'affiche ni note ni justesse. */
+    unjudged?: boolean;
   } | null;
   updatedAt: number;
 }

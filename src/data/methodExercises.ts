@@ -174,6 +174,7 @@ export const METHOD_EXERCISES: NewExercise[] = [
       'Vos cinq notes : Ré, Mi, Fa# sur la corde de Ré ; La et Si sur la corde de La. Aucune ne sonne mal.',
       'Inventez une question de deux mesures qui finit sur La, puis une réponse qui finit sur Ré.',
       'Rejouez votre question à l’identique : si vous y arrivez, c’est déjà une petite composition.',
+      'Enregistrez-vous avec le téléphone, réécoutez, et gardez la phrase que vous préférez.',
     ],
     selfCheck: [
       'J’ai joué au moins une minute sans partition.',
@@ -191,9 +192,9 @@ export const METHOD_EXERCISES: NewExercise[] = [
     techniqueFocus: 'Où se trouve le demi-ton : entre 1-2, 2-3, 3-4, ou nulle part',
     pedagogicalGoal: 'Choisir la forme de la main avant de jouer, au lieu de corriger chaque doigt après.',
     steps: [
-      'Mesures 1-2, demi-ton entre 1 et 2 : Mi, Fa, Sol, La.',
-      'Mesures 3-4, demi-ton entre 2 et 3 : Mi, Fa#, Sol, La.',
-      'Mesures 5-6, demi-ton entre 3 et 4 : Mi, Fa#, Sol#, La.',
+      'Mesures 1-2, demi-ton entre 1 et 2 (schéma 12-3-4) : Mi, Fa, Sol, La.',
+      'Mesures 3-4, demi-ton entre 2 et 3 (schéma 1-23-4) : Mi, Fa#, Sol, La.',
+      'Mesures 5-6, demi-ton entre 3 et 4 (schéma 1-2-34) : Mi, Fa#, Sol#, La.',
       'Mesures 7-8, main ouverte, sans demi-ton : Mi, Fa#, Sol#, La#. Le 4ème doigt s’étire, sans forcer.',
       'Avant chaque nouvelle forme, posez les quatre doigts en silence, puis jouez.',
       'Ces formes reviennent dans presque toutes les gammes : cherchez-les dans vos morceaux.',

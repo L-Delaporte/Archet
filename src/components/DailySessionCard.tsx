@@ -49,7 +49,7 @@ export const DailySessionCard: React.FC<DailySessionCardProps> = ({
               type="button"
               aria-pressed={length === l.id}
               onClick={() => onChangeLength(l.id)}
-              className={`min-h-[36px] whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition-colors ${
+              className={`min-h-[44px] whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition-colors ${
                 length === l.id
                   ? 'bg-[#1C1917] text-white'
                   : 'border border-[#E4DBCD] bg-white text-[#57534E] hover:bg-[#F2ECE1]'

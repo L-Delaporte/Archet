@@ -324,7 +324,7 @@ export const ScoreImport: React.FC<ScoreImportProps> = ({onReady}) => {
                     setFrom(page);
                     setTo(page);
                   }}
-                  className="min-h-[36px] rounded-lg border border-[#E4DBCD] bg-white px-3 text-xs font-medium hover:bg-[#F2ECE1]"
+                  className="min-h-[44px] rounded-lg border border-[#E4DBCD] bg-white px-3 text-xs font-medium hover:bg-[#F2ECE1]"
                 >
                   Seulement la page affichée
                 </button>
@@ -334,7 +334,7 @@ export const ScoreImport: React.FC<ScoreImportProps> = ({onReady}) => {
                     setFrom(1);
                     setTo(staged.pageCount);
                   }}
-                  className="min-h-[36px] rounded-lg border border-[#E4DBCD] bg-white px-3 text-xs font-medium hover:bg-[#F2ECE1]"
+                  className="min-h-[44px] rounded-lg border border-[#E4DBCD] bg-white px-3 text-xs font-medium hover:bg-[#F2ECE1]"
                 >
                   Tout le document
                 </button>
@@ -342,7 +342,7 @@ export const ScoreImport: React.FC<ScoreImportProps> = ({onReady}) => {
             </div>
           )}
 
-          <label className="flex min-h-[36px] cursor-pointer items-center gap-2 text-sm text-[#1C1917]">
+          <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-[#1C1917]">
             <input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} className="h-4 w-4 accent-[#9A3412]" />
             Faire un morceau à part de chaque étude ou mouvement
           </label>
@@ -421,7 +421,7 @@ export const ScoreImport: React.FC<ScoreImportProps> = ({onReady}) => {
                   type="button"
                   onClick={() => abort.current?.abort()}
                   disabled={progress.phase === 'download'}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[#B91C1C]/30 bg-white px-2.5 text-xs font-semibold text-[#B91C1C] hover:bg-[#B91C1C]/5 disabled:opacity-40"
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-[#B91C1C]/30 bg-white px-2.5 text-xs font-semibold text-[#B91C1C] hover:bg-[#B91C1C]/5 disabled:opacity-40"
                 >
                   <X className="h-3.5 w-3.5" />
                   {progress.done > 0 ? 'S’arrêter là' : 'Arrêter'}

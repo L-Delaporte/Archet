@@ -54,4 +54,4 @@ La clé Gemini n'est plus lue côté serveur : elle se saisit dans l'app.
 
 ## Publication
 
-Le workflow `.github/workflows/pages.yml` publie `main` sur GitHub Pages à chaque push. Il construit aussi un aperçu de chaque PR ouverte du dépôt sous `/Archet/pr-<N>/`, listé sur `/Archet/apercus.html`. Pour la synchro Drive en ligne, l'ID client se règle dans la variable de dépôt `GOOGLE_CLIENT_ID` (Settings → Secrets and variables → Actions → Variables).
+`main` est la version stable : chaque push la publie sur GitHub Pages (`.github/workflows/pages.yml`), après vérification des types et des tests. Si l'un échoue, le site garde sa version précédente. La version suivante se prépare en local, sur la branche `suivante`. Pour la synchro Drive en ligne, l'ID client se règle dans la variable de dépôt `GOOGLE_CLIENT_ID` (Settings → Secrets and variables → Actions → Variables).

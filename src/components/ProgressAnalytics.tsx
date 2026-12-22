@@ -232,7 +232,7 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
                 setFilter(f);
                 setSelectedIdx(null);
               }}
-              className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-medium ${
+              className={`min-h-[44px] rounded-lg px-3 py-1 text-xs font-medium ${
                 filter === f ? 'bg-[#1C1917] text-white' : 'bg-[#F2ECE1] text-[#57534E] hover:text-[#1C1917]'
               }`}
             >
@@ -280,7 +280,14 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
                 viewBox={`0 0 ${width} ${height}`}
                 className="h-auto w-full select-none"
                 role="img"
-                aria-label="Graphique de progression de la justesse, des nuances et de l'articulation"
+                aria-label={(() => {
+                  // Le graphique dit en mots ce qu'il montre : du premier au dernier jour.
+                  const first = chronological[0];
+                  const last = chronological[chronological.length - 1];
+                  if (!first || first === last)
+                    return `Progression : justesse ${last?.intonationPct ?? 0} %, nuances ${last?.dynamicsPct ?? 0} %, archet ${last?.articulationPct ?? 0} %.`;
+                  return `Progression du ${shortDay(first.day)} au ${shortDay(last.day)} : justesse de ${first.intonationPct} à ${last.intonationPct} %, nuances de ${first.dynamicsPct} à ${last.dynamicsPct} %, archet de ${first.articulationPct} à ${last.articulationPct} %.`;
+                })()}
               >
                 {/* Reference gridlines */}
                 {[0, 50, 80, 100].map((tick) => {
@@ -425,7 +432,7 @@ export const ProgressAnalytics: React.FC<ProgressAnalyticsProps> = ({
                               }`}
                             >
                               {item.avgCents > 0 ? '+' : ''}
-                              {item.avgCents} c
+                              {item.avgCents} cents
                             </span>
                           </div>
                           <div className="text-xs text-[#57534E]">
