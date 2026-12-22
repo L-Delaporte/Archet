@@ -88,7 +88,7 @@ export interface HeadPlace {
 }
 
 /**
- * Deux notes voisines (seconde) ne tiennent pas l'une sur l'autre : la plus haute se grave à
+ * Deux notes voisines (seconde, ou Sol et Sol#) ne tiennent pas l'une sur l'autre : la plus haute se grave à
  * droite. Deux altérations trop proches se mettent sur deux colonnes. `steps` de haut en bas.
  */
 export function placeHeads(steps: number[], stemUp: boolean, hasAccidental: boolean[] = []): HeadPlace[] {
@@ -98,7 +98,7 @@ export function placeHeads(steps: number[], stemUp: boolean, hasAccidental: bool
   if (stemUp) order.reverse();
   for (let k = 1; k < order.length; k++) {
     const [before, here] = [order[k - 1], order[k]];
-    if (Math.abs(steps[before] - steps[here]) === 1 && places[before].shift === 0) places[here].shift = stemUp ? 1 : -1;
+    if (Math.abs(steps[before] - steps[here]) <= 1 && places[before].shift === 0) places[here].shift = stemUp ? 1 : -1;
   }
   const lastInColumn: number[] = [];
   steps.forEach((step, i) => {

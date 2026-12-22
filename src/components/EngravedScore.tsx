@@ -959,8 +959,8 @@ const EngravedScoreImpl: React.FC<EngravedScoreProps> = ({
                           );
                         })}
 
-                        {heads.map((head) => (
-                          <g key={head.step}>
+                        {heads.map((head, k) => (
+                          <g key={k}>
                             {/* Accidental */}
                             {head.accidental && (
                               <text

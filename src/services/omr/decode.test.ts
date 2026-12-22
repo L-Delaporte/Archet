@@ -1,6 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {
-  durationOptions,
+import {chordHeads, durationOptions,
   fitMeasure,
   GRID_CHANNELS,
   LANE_CHANNELS,
@@ -9,8 +8,7 @@ import {
   type ReadNote,
   type ReadRest,
   settleKeys,
-  unitsOf,
-} from './decode';
+  unitsOf,} from './decode';
 
 /** Note lue avec une durée sûre, et au besoin une deuxième lecture possible. */
 function note(log: number, dots = 0, other?: {log: number; dots: number; tuplet?: number; cost: number}): ReadNote {
@@ -161,6 +159,20 @@ describe('readStaff', () => {
     s.head(20, 11, 1);
     const [n] = s.read();
     expect(n).toMatchObject({kind: 'note', step: 0, chordSteps: [-4]});
+  });
+
+  it('garde une seconde gravée côte à côte, pas une tête vue à deux hauteurs', () => {
+    const at = (row: number, col: number, p: number) => ({row, col, p});
+    const rows = (...heads: Array<{row: number; col: number; p: number}>) => chordHeads(heads).map((h) => h.row);
+    expect(rows(at(17, 93, 0.98), at(18, 90, 0.95), at(22, 91, 0.97))).toEqual([17, 18, 22]);
+    expect(rows(at(12, 62, 0.58), at(13, 62, 0.66))).toEqual([13]);
+    expect(rows(at(14, 199, 0.69), at(15, 201, 0.7))).toEqual([15]);
+  });
+
+  it('ignore une seconde tête dont le modèle doute, mais garde toujours la plus sûre', () => {
+    expect(chordHeads([{row: 19, col: 148, p: 0.74}, {row: 23, col: 147, p: 0.93}]).map((h) => h.row)).toEqual([23]);
+    expect(chordHeads([{row: 19, col: 148, p: 0.3}]).map((h) => h.row)).toEqual([19]);
+    expect(chordHeads([])).toEqual([]);
   });
 
   it('met à part les petites notes', () => {

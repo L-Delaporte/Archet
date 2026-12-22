@@ -19,8 +19,8 @@ preuve : une hauteur fausse ne s'y voit pas, et un manuscrit illisible paraît p
 | 21 pages de scans, regardées pendant la mise au point | 888 sur 893 (99,4 %) |
 | Les mêmes en photos simulées (perspective, flou, ombre) | 893 sur 900 (99,2 %) |
 | 40 autres pages imprimées des mêmes recueils | 1564 sur 1579 (99,1 %) |
-| Sitt op. 32, comparé note par note à l'édition numérique (9515 notes) | 99,76 % des hauteurs, 99,75 % hauteur et durée |
-| Les accords de ces mêmes études (10) | 9 lus note pour note, 1 manqué, 1 accord de trop sur 9611 notes |
+| Sitt op. 32, comparé note par note à l'édition numérique (9515 notes) | 99,77 % des hauteurs, 99,76 % hauteur et durée |
+| Les accords de ces mêmes études (10) | 9 lus note pour note, 1 manqué, aucun de trop sur 9611 notes |
 
 Les 40 pages n'ont pas servi à l'entraînement, mais des règles de `assemble.ts` ont été réglées
 après les avoir lues. Aucune vraie photo n'a encore été mesurée.

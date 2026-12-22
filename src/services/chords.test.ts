@@ -68,6 +68,7 @@ describe('gravure des têtes', () => {
   it('décale une seconde du bon côté de la hampe', () => {
     expect(placeHeads([5, 4], false).map((p) => p.shift)).toEqual([0, -1]);
     expect(placeHeads([2, 1], true).map((p) => p.shift)).toEqual([1, 0]);
+    expect(placeHeads([4, 4], false).map((p) => p.shift)).toEqual([0, -1]);
     expect(placeHeads([6, 4, 2], true).map((p) => p.shift)).toEqual([0, 0, 0]);
   });
 

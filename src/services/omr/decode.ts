@@ -255,8 +255,7 @@ export function readStaff({grid, lanes, cols}: StaffLogits): StaffSymbol[] {
     const place = {x: (e.col + 0.5) * COLUMN_PX, p: e.p};
     if (e.kind === 'note') {
       const all = (headsOf.get(e.col) ?? []).sort((a, b) => a.row - b.row);
-      const sure = all.filter((h) => h.p >= 0.5);
-      const used = sure.length ? sure : all.sort((a, b) => b.p - a.p).slice(0, 1);
+      const used = chordHeads(all);
       if (used.length === 0) continue;
       // Le type de la tête confirme ou contredit la durée lue sur la hampe.
       const openness = new Array(3).fill(0.02) as number[];
@@ -289,6 +288,27 @@ export function readStaff({grid, lanes, cols}: StaffLogits): StaffSymbol[] {
     i = to;
   }
   return out.sort((a, b) => a.x - b.x);
+}
+
+/** Tête en plus de la principale : le modèle doit en être presque sûr. */
+const CHORD_HEAD = 0.78;
+/** Les deux têtes d'une seconde sont côte à côte, donc plus difficiles à lire. */
+const SECOND_HEAD = 0.7;
+
+/**
+ * Têtes réellement jouées ensemble, parmi celles vues au même endroit (de haut en bas). Une tête
+ * gravée entre deux hauteurs en donne souvent deux voisines : on ne garde alors que la plus sûre.
+ * Une vraie seconde se reconnaît à sa note du haut, gravée à droite de l'autre.
+ */
+export function chordHeads<T extends {row: number; col: number; p: number}>(heads: T[]): T[] {
+  const kept: T[] = [];
+  for (const h of [...heads].sort((a, b) => b.p - a.p)) {
+    const next = kept.find((k) => Math.abs(k.row - h.row) === 1);
+    const [upper, lower] = next && next.row < h.row ? [next, h] : [h, next];
+    const isSecond = Boolean(lower && upper && upper.col - lower.col >= 2);
+    if (kept.length === 0 || (next ? isSecond && h.p >= SECOND_HEAD : h.p >= CHORD_HEAD)) kept.push(h);
+  }
+  return kept.sort((a, b) => a.row - b.row);
 }
 
 /** Durées plausibles d'une note ou d'un silence, de la plus à la moins vraisemblable. */
