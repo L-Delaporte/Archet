@@ -280,7 +280,9 @@ export function findStaves(ink: InkMap, roughSpace = estimateStaffSpace(ink)): S
   // Des lignes de texte régulières ressemblent un peu à une portée (≈ 0,27) ; une vraie dépasse 0,5.
   const kept = found
     .filter((f) => f.score >= Math.max(0.32, typical * 0.5))
-    .sort((a, b) => a.midY[a.midY.length >> 1] - b.midY[b.midY.length >> 1]);
+    .sort((a, b) => a.midY[a.midY.length >> 1] - b.midY[b.midY.length >> 1])
+    // Deux portées ne se chevauchent jamais : la moins nette mélange les lignes de ses voisines.
+    .filter((f, _, all) => !all.some((g) => g.score > f.score && distance(f, g) < 1.7 * (f.space + g.space)));
   return kept.map((track, i) => straighten(track, kept.slice(Math.max(0, i - 4), i + 5)));
 
   /**
@@ -508,6 +510,12 @@ export function findStaves(ink: InkMap, roughSpace = estimateStaffSpace(ink)): S
     for (let x = x1; x <= x1Max; x++) if (present(x, -1)) x1 = x;
     return [x0, x1];
   }
+}
+
+/** Écart entre les lignes du milieu de deux portées, au centre de la page. */
+function distance(a: StaffTrack, b: StaffTrack): number {
+  const s = a.midY.length >> 1;
+  return Math.abs(a.midY[s] - b.midY[s]);
 }
 
 function clamp(v: number, lo: number, hi: number): number {
