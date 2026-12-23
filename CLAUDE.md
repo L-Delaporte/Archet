@@ -36,6 +36,8 @@ Tests run in `node`, without a DOM, so components are only checked in the browse
 
 **Metronome takes** are matched to the notes afterwards, with one offset for the whole take (`phraseAlignment.ts`): microphone delay plus reaction time. The offset is learned per device under `TAKE_OFFSET_KEY`, which must stay out of settings, backups and sync. Never align note by note: a wrong note could be moved onto the right one.
 
+**Attente and Souple takes** are followed live by `scoreFollower.ts`. The cursor never moves at the same moment as the student (it leaves early in Attente, late in Souple), so frames must not be filed under the note the cursor is on: only an uninterrupted sound may move to the neighbouring note, otherwise a wrong note would be hidden.
+
 **Dialogs** go through `Modal.tsx`, which renders in `<body>` and makes `#root` inert. Anything that must stay usable above a dialog (the undo banner) needs its own portal.
 
 **Pupitre mode** (phone → tablet) is direct WebRTC paired by two QR codes, so the SDP is compressed to 100–150 characters (`pupitreSignal.ts`); anything added there makes the codes harder to scan.

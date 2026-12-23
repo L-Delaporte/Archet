@@ -50,9 +50,10 @@ import {
   violinSynth,
 } from '../services/audioEngine';
 import {evaluatePhraseLocallyOffline, checkPhraseAgainstProfile} from '../services/offlineEvaluator';
+import {ScoreFollower} from '../services/scoreFollower';
 import {buildPhraseTelemetry, computeNoteMetrics, FORTE_MIN_DB, measuredBpm, PIANO_MAX_DB} from '../services/phraseMetrics';
 import {choosePhrasePriorities} from '../services/phrasePriorities';
-import {isChord, isJudged, samePitches, slurredFromPrevious, soundsLikeChord, voicesOf} from '../services/chords';
+import {isChord, isJudged, voicesOf} from '../services/chords';
 import {assignFramesToNotes, estimateTakeOffset, noteWindows, updateLearnedOffset, type NoteWindow} from '../services/phraseAlignment';
 import {loadTakeOffsetMs, saveTakeOffsetMs} from '../services/storage';
 import {nextTempoStep} from '../services/tempoLadder';
@@ -269,32 +270,14 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const startingTakeRef = useRef(false);
   const takeRecorderRef = useRef<PhraseTakeRecorder | null>(null);
   const timersRef = useRef<number[]>([]);
-  const capturedSamplesRef = useRef<Map<string, LiveAudioFrame[]>>(new Map());
-  const currentNoteIdRef = useRef<string | null>(null);
   const phraseStartTimeRef = useRef<number>(0);
   // Mode métronome : toutes les trames de la prise et les fenêtres prévues par la partition,
   // pour attribuer les trames aux notes après coup, une fois le décalage du micro mesuré.
   const takeTimelineRef = useRef<LiveAudioFrame[]>([]);
   const metronomeWindowsRef = useRef<NoteWindow[] | null>(null);
 
-  // Adaptive / Wait-Mode cursor state refs
-  const waitStateRef = useRef<{
-    active: boolean;
-    mode: PracticePlayMode;
-    notes: ScoreNote[];
-    localIdx: number;
-    noteEnteredMs: number;
-    inTuneSinceMs: number | null;
-    nextNoteMatchFrames: number;
-    beatMs: number;
-    /** Note répétée (même hauteur que la précédente) : on attend un nouveau coup d'archet. */
-    needsReattack?: boolean;
-    /** Double corde en mode Attente : temps pendant lequel on l'a entendue sonner. */
-    chordHeardMs: number;
-    lastFrameMs: number;
-    /** La double corde d'avant sonne encore : ce son n'est pas à compter pour la note en cours. */
-    chordStillRinging?: boolean;
-  } | null>(null);
+  // Modes Attente et Souple : suivi de la partition en direct.
+  const followerRef = useRef<ScoreFollower | null>(null);
 
   const pupitreClientRef = useRef<PupitreSyncClient | null>(null);
   const lastLiveFramePushRef = useRef<number>(0);
@@ -327,12 +310,11 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     // Changer d'exercice arrête la prise en cours : micro, minuteurs, curseur.
     takeTokenRef.current++;
     clearAllTimers();
-    waitStateRef.current = null;
+    followerRef.current = null;
     void takeRecorderRef.current?.stop();
     takeRecorderRef.current = null;
     monitorRef.current?.stop();
     monitorRef.current = null;
-    currentNoteIdRef.current = null;
     setActiveNoteIndex(-1);
     liveFrameRef.current = null;
     setLiveFrame(null);
@@ -563,10 +545,13 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
    * mesuré sur l'accord des hauteurs, puis attribue les trames aux notes. Les autres modes
    * suivent déjà l'élève en direct.
    */
-  function alignedSamples(notes: ScoreNote[]): Map<string, LiveAudioFrame[]> {
+  function alignedSamples(
+    notes: ScoreNote[],
+    followed: Map<string, LiveAudioFrame[]> | undefined,
+  ): Map<string, LiveAudioFrame[]> {
     const windows = metronomeWindowsRef.current;
     metronomeWindowsRef.current = null;
-    if (playMode !== 'metronome' || !windows) return capturedSamplesRef.current;
+    if (playMode !== 'metronome' || !windows) return followed ?? new Map();
     const ids = new Set(notes.map((n) => n.id));
     const learned = loadTakeOffsetMs();
     const estimate = estimateTakeOffset(takeTimelineRef.current, windows, learned ?? 0);
@@ -742,9 +727,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     async (notesToEvaluate: ScoreNote[]) => {
       const token = takeTokenRef.current;
       clearAllTimers();
-      waitStateRef.current = null;
+      const followed = followerRef.current?.samples;
+      followerRef.current = null;
       setWaitHintText(null);
-      currentNoteIdRef.current = null;
       setActiveNoteIndex(-1);
       liveFrameRef.current = null;
       setLiveFrame(null);
@@ -765,7 +750,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       monitorRef.current?.stop();
       monitorRef.current = null;
 
-      const telemetry = computeMetricsFromSamples(notesToEvaluate, alignedSamples(notesToEvaluate));
+      const telemetry = computeMetricsFromSamples(notesToEvaluate, alignedSamples(notesToEvaluate, followed));
       void submitTelemetryToTeacher(telemetry, token);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -777,13 +762,12 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     startingTakeRef.current = false;
     setIsStartingTake(false);
     clearAllTimers();
-    waitStateRef.current = null;
+    followerRef.current = null;
     setWaitHintText(null);
     void takeRecorderRef.current?.stop();
     takeRecorderRef.current = null;
     monitorRef.current?.stop();
     monitorRef.current = null;
-    currentNoteIdRef.current = null;
     setActiveNoteIndex(-1);
     liveFrameRef.current = null;
     setLiveFrame(null);
@@ -792,59 +776,51 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const stopListeningRef = useRef(handleStopListening);
   stopListeningRef.current = handleStopListening;
 
-  const advanceAdaptiveCursor = useCallback(
-    (nextLocalIdx: number) => {
-      const st = waitStateRef.current;
-      if (!st || !st.active) return;
+  /** Affiche la note que le suivi attend, ou termine la prise quand la phrase est finie. */
+  const showFollowedNote = (follower: ScoreFollower) => {
+    const note = follower.note;
+    if (!note) {
+      void finishLivePhrase(follower.options.notes);
+      return;
+    }
+    setActiveNoteIndex(piece.notes.findIndex((n) => n.id === note.id));
+    if (follower.options.mode !== 'wait') {
+      setWaitHintText(null);
+      return;
+    }
+    const label = voicesOf(note)
+      .map((v) => midiToFrenchLabel(v.midi, writtenWithFlat(v, piece.sharpsOrFlats)))
+      .reverse()
+      .join(' + ');
+    setWaitHintText(
+      isChord(note)
+        ? `Jouez ensemble : ${label} (écoutez : le micro ne juge pas les doubles cordes)`
+        : follower.needsReattack ? `Rejouez ${label} : un nouveau coup d’archet` : `Jouez et tenez juste : ${label}`,
+    );
+  };
 
-      // Auto-skip rests in wait/flexible modes
-      let idx = nextLocalIdx;
-      while (idx < st.notes.length && (st.notes[idx].isRest || st.notes[idx].midi <= 0)) {
-        idx++;
-      }
-
-      if (idx >= st.notes.length) {
-        st.active = false;
-        void finishLivePhrase(st.notes);
-        return;
-      }
-
-      const previous = idx > 0 ? st.notes[idx - 1] : null;
-      st.localIdx = idx;
-      st.noteEnteredMs = performance.now();
-      st.inTuneSinceMs = null;
-      st.nextNoteMatchFrames = 0;
-      st.chordHeardMs = 0;
-      st.lastFrameMs = 0;
-
-      const note = st.notes[idx];
-      // Deux fois la même note sous une liaison : c'est une note tenue, pas un nouveau coup d'archet.
-      const tied = Boolean(previous?.slurStart && note.slurEnd);
-      // Après une autre double corde, le micro ne reconnaît pas le changement : il attend l'attaque.
-      const chordAfterChord = Boolean(previous && isChord(previous) && isChord(note));
-      st.needsReattack = chordAfterChord
-        ? !slurredFromPrevious(st.notes, idx)
-        : Boolean(previous && samePitches(previous, note) && !tied);
-      st.chordStillRinging = Boolean(previous && isChord(previous) && isJudged(note));
-      currentNoteIdRef.current = note.id;
-      const globalIdx = piece.notes.findIndex((n) => n.id === note.id);
-      setActiveNoteIndex(globalIdx);
-      if (st.mode === 'wait') {
-        const label = voicesOf(note)
-          .map((v) => midiToFrenchLabel(v.midi, writtenWithFlat(v, piece.sharpsOrFlats)))
-          .reverse()
-          .join(' + ');
-        setWaitHintText(
-          isChord(note)
-            ? `Jouez ensemble : ${label} (écoutez : le micro ne juge pas les doubles cordes)`
-            : st.needsReattack ? `Rejouez ${label} : un nouveau coup d’archet` : `Jouez et tenez juste : ${label}`,
-        );
-      } else {
-        setWaitHintText(null);
-      }
-    },
-    [piece.notes, piece.sharpsOrFlats, finishLivePhrase],
-  );
+  const startFollowing = (mode: 'wait' | 'flexible', beatMs: number) => {
+    const follower = new ScoreFollower(
+      {
+        mode,
+        notes: activeNotes,
+        beatMs,
+        centsFrom: (measuredFreq, note) =>
+          computeTargetCentsError({
+            measuredFreq,
+            expectedMidi: note.midi,
+            referenceA4Hz: settings.referenceA4Hz,
+            intonationMode,
+            sharpsOrFlats: piece.sharpsOrFlats,
+            minor: pieceIsMinor,
+          }),
+        waitToleranceCents: Math.max(14, profile.centsTolerance * 1.25),
+      },
+      performance.now(),
+    );
+    followerRef.current = follower;
+    showFollowedNote(follower);
+  };
 
   /** Passage fait uniquement de doubles cordes : une prise n'aurait rien à noter. */
   const nothingToJudge = () => {
@@ -874,11 +850,9 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       setIsPlayingTake(false);
     }
 
-    capturedSamplesRef.current = new Map();
-    activeNotes.forEach((n) => capturedSamplesRef.current.set(n.id, []));
+    followerRef.current = null;
     takeTimelineRef.current = [];
     metronomeWindowsRef.current = null;
-    const tol = profile.centsTolerance;
     const beatMs = (60 / bpm) * 1000;
 
     try {
@@ -901,142 +875,19 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
             lastLiveFrameRenderRef.current = frame.timestampMs;
             setLiveFrame(frame);
           }
-          const ws = waitStateRef.current;
-          if (ws?.active && ws.chordStillRinging) {
-            const note = ws.notes[ws.localIdx];
-            const elapsed = frame.timestampMs - ws.noteEnteredMs;
-            if (
-              frame.onsetDetected ||
-              !soundsLikeChord(frame, null) ||
-              frame.midi === note?.midi ||
-              elapsed >= Math.max(1500, (note?.durationBeats ?? 1) * ws.beatMs * 1.5)
-            ) {
-              ws.chordStillRinging = false;
-            }
-          }
-          const nid = currentNoteIdRef.current;
-          if (nid && !(ws?.active && ws.chordStillRinging)) {
-            capturedSamplesRef.current.get(nid)?.push(frame);
-          }
           if (metronomeWindowsRef.current) takeTimelineRef.current.push(frame);
 
-          // Adaptive Wait Mode & Flexible Rubato Score Following
-          if (!ws || !ws.active) return;
-          const currentNote = ws.notes[ws.localIdx];
-          if (!currentNote) return;
-
-          const now = frame.timestampMs;
-          const elapsedOnNoteMs = now - ws.noteEnteredMs;
-          const expectedDurMs = currentNote.durationBeats * ws.beatMs;
-
-          if (ws.mode === 'wait' && isChord(currentNote)) {
-            // Le micro ne peut pas la juger : on avance quand elle a sonné le temps écrit.
-            const before = ws.localIdx > 0 ? ws.notes[ws.localIdx - 1] : null;
-            const sounding = soundsLikeChord(frame, before);
-            // La précédente tenue plus longtemps qu'écrit ne compte pas pour celle-ci. Un coup
-            // d'archet trop lié pour être entendu ne doit pas bloquer : on repart après un temps.
-            if (!sounding || frame.onsetDetected || elapsedOnNoteMs >= Math.max(1500, expectedDurMs * 1.5)) {
-              ws.needsReattack = false;
-            }
-            if (ws.lastFrameMs > 0 && sounding && !ws.needsReattack) {
-              ws.chordHeardMs += Math.min(100, now - ws.lastFrameMs);
-            }
-            ws.lastFrameMs = now;
-            if (ws.chordHeardMs >= Math.max(350, Math.min(3000, expectedDurMs * 0.9))) {
-              advanceAdaptiveCursor(ws.localIdx + 1);
-            }
-          } else if (ws.mode === 'wait') {
-            if (ws.chordStillRinging) return;
-            // Même note que la précédente : la tenir ne suffit pas, il faut la rejouer. Sans
-            // nouveau coup d'archet détecté, on avance quand même après sa durée écrite.
-            if (ws.needsReattack) {
-              if (frame.onsetDetected) ws.needsReattack = false;
-              else if (elapsedOnNoteMs < expectedDurMs) return;
-              else ws.needsReattack = false;
-            }
-            if (frame.frequency) {
-              const err = computeTargetCentsError({
-                measuredFreq: frame.frequency,
-                expectedMidi: currentNote.midi,
-                referenceA4Hz: settings.referenceA4Hz,
-                intonationMode,
-                sharpsOrFlats: piece.sharpsOrFlats,
-                minor: pieceIsMinor,
-              });
-              const waitTol = Math.max(14, tol * 1.25);
-              if (Math.abs(err) <= waitTol) {
-                if (ws.inTuneSinceMs === null) {
-                  ws.inTuneSinceMs = now;
-                } else if (now - ws.inTuneSinceMs >= 220) {
-                  advanceAdaptiveCursor(ws.localIdx + 1);
-                }
-              } else {
-                ws.inTuneSinceMs = null;
-                const dirHint = err > 0 ? 'trop haut ↓' : 'trop bas ↑';
-                setWaitHintText(
-                  `${midiToFrenchLabel(currentNote.midi, writtenWithFlat(currentNote, piece.sharpsOrFlats))} attendu (${dirHint})`,
-                );
-              }
-            } else {
-              ws.inTuneSinceMs = null;
-            }
-          } else if (ws.mode === 'flexible') {
-            // Flexible rubato score follower:
-            // 1. After 55% of nominal duration, if violinist transitions cleanly to the next note's pitch (or strong onset on same pitch), advance smoothly.
-            // 2. Hard cap at 1.65x nominal duration so missed notes never stall forever.
-            const nextNote = ws.notes[ws.localIdx + 1];
-            // Une double corde peut faire entendre la note suivante par accident : on attend plus.
-            const early = isChord(currentNote) ? 0.72 : 0.55;
-            if (elapsedOnNoteMs >= expectedDurMs * early && nextNote && !nextNote.isRest) {
-              if (isChord(nextNote) && !samePitches(nextNote, currentNote)) {
-                // Pas de hauteur à reconnaître : la note simple a cessé, ou un coup d'archet repart
-                // (sous une liaison il n'y en a pas : on suit la durée écrite).
-                const left = !isChord(currentNote)
-                  ? soundsLikeChord(frame, currentNote)
-                  : slurredFromPrevious(ws.notes, ws.localIdx + 1)
-                    ? elapsedOnNoteMs >= expectedDurMs
-                    : frame.onsetDetected;
-                ws.nextNoteMatchFrames = left ? ws.nextNoteMatchFrames + 1 : 0;
-                if (elapsedOnNoteMs >= expectedDurMs * 0.72 && ws.nextNoteMatchFrames >= (isChord(currentNote) ? 1 : 3)) {
-                  advanceAdaptiveCursor(ws.localIdx + 1);
-                  return;
-                }
-              } else if (samePitches(nextNote, currentNote)) {
-                // Note tenue par une liaison : aucun coup d'archet à attendre, on suit la durée écrite.
-                const held = Boolean(currentNote.slurStart && nextNote.slurEnd);
-                if (
-                  held
-                    ? elapsedOnNoteMs >= expectedDurMs
-                    : frame.onsetDetected && elapsedOnNoteMs >= expectedDurMs * 0.72
-                ) {
-                  advanceAdaptiveCursor(ws.localIdx + 1);
-                  return;
-                }
-              } else if (frame.frequency) {
-                const errNext = Math.abs(
-                  computeTargetCentsError({
-                    measuredFreq: frame.frequency,
-                    expectedMidi: nextNote.midi,
-                    referenceA4Hz: settings.referenceA4Hz,
-                    intonationMode,
-                    sharpsOrFlats: piece.sharpsOrFlats,
-                    minor: pieceIsMinor,
-                  }),
-                );
-                if (errNext <= 45) {
-                  ws.nextNoteMatchFrames++;
-                  if (ws.nextNoteMatchFrames >= 3) {
-                    advanceAdaptiveCursor(ws.localIdx + 1);
-                    return;
-                  }
-                } else {
-                  ws.nextNoteMatchFrames = 0;
-                }
-              }
-            }
-            if (elapsedOnNoteMs >= Math.max(450, expectedDurMs * 1.55)) {
-              advanceAdaptiveCursor(ws.localIdx + 1);
-            }
+          const follower = followerRef.current;
+          const expected = follower?.note;
+          if (!follower || !expected) return;
+          const {moved, offByCents} = follower.push(frame);
+          if (moved) {
+            showFollowedNote(follower);
+          } else if (offByCents !== null) {
+            const dirHint = offByCents > 0 ? 'trop haut ↓' : 'trop bas ↑';
+            setWaitHintText(
+              `${midiToFrenchLabel(expected.midi, writtenWithFlat(expected, piece.sharpsOrFlats))} attendu (${dirHint})`,
+            );
           }
         },
       });
@@ -1079,19 +930,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
     if (playMode === 'wait') {
       setPhase('listening');
       setCountdownBeat(0);
-      waitStateRef.current = {
-        active: true,
-        mode: 'wait',
-        notes: activeNotes,
-        localIdx: 0,
-        noteEnteredMs: performance.now(),
-        inTuneSinceMs: null,
-        nextNoteMatchFrames: 0,
-        chordHeardMs: 0,
-        lastFrameMs: 0,
-        beatMs,
-      };
-      advanceAdaptiveCursor(0);
+      startFollowing('wait', beatMs);
       return;
     }
 
@@ -1118,21 +957,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
       setCountdownBeat(0);
       phraseStartTimeRef.current = performance.now();
 
-      if (playMode === 'flexible') {
-        waitStateRef.current = {
-          active: true,
-          mode: 'flexible',
-          notes: activeNotes,
-          localIdx: 0,
-          noteEnteredMs: performance.now(),
-          inTuneSinceMs: null,
-          nextNoteMatchFrames: 0,
-          chordHeardMs: 0,
-          lastFrameMs: 0,
-          beatMs,
-        };
-        advanceAdaptiveCursor(0);
-      }
+      if (playMode === 'flexible') startFollowing('flexible', beatMs);
     }, phraseStartMs);
     timersRef.current.push(startListenTid);
 
@@ -1152,7 +977,6 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
         const durMs = note.durationBeats * beatMs;
         const globalIdx = piece.notes.findIndex((n) => n.id === note.id);
         const tNote = window.setTimeout(() => {
-          currentNoteIdRef.current = note.isRest ? null : note.id;
           setActiveNoteIndex(globalIdx);
         }, offsetMs);
         timersRef.current.push(tNote);
@@ -1716,8 +1540,10 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const ws = waitStateRef.current;
-                            if (ws) advanceAdaptiveCursor(ws.localIdx + 1);
+                            const follower = followerRef.current;
+                            if (!follower?.note) return;
+                            follower.skip(performance.now());
+                            showFollowedNote(follower);
                           }}
                           className="min-h-[44px] rounded-lg px-2 underline hover:text-[#7C2D12] whitespace-nowrap"
                         >
