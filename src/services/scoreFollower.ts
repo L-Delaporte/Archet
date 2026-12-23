@@ -3,7 +3,8 @@
  * et à quelle note revient chaque trame du micro ?
  *
  * Le curseur ne change pas de note en même temps que l'élève :
- * - en Attente, il avance dès que la note est tenue juste 0,2 s, alors qu'elle sonne encore ;
+ * - en Attente, il avance dès que la note est tenue juste 0,2 s, alors qu'elle sonne encore (un
+ *   vibrato est jugé sur son centre, ce qui demande 0,45 s) ;
  * - en Souple, il avance quand il a reconnu la note suivante, donc un peu après son début, ou
  *   après un temps limite si l'élève tient la note plus longtemps qu'écrit.
  * Ranger chaque trame dans la note sous le curseur accusait donc des notes justes. Ici, le son
@@ -32,12 +33,14 @@ export interface FollowerOptions {
 export interface FollowerStep {
   /** Le curseur a changé de note, ou la phrase est finie. */
   moved: boolean;
-  /** Attente : écart de la note jouée quand elle n'est pas encore juste. */
+  /** Attente : écart de la note jouée, mesuré au centre du vibrato, tant qu'elle n'est pas juste. */
   offByCents: number | null;
 }
 
 /** Attente : durée pendant laquelle la note doit être tenue juste. */
 const HOLD_MS = 220;
+/** Une oscillation complète de vibrato, même lent : la moyenne sur cette durée en donne le centre. */
+const VIBRATO_MS = 250;
 /** Souple : écart accepté pour reconnaître la note suivante. */
 const NEXT_NOTE_CENTS = 45;
 /** Trames de suite qu'il faut pour croire à un changement (environ 50 ms). */
@@ -77,6 +80,10 @@ export class ScoreFollower {
   private heard = false;
   private previousHeard = true;
   private inTuneSinceMs: number | null = null;
+  /** Attente : son en cours, pour juger le centre d'un vibrato qui sort de la tolérance. */
+  private vibrato: Array<{ms: number; cents: number}> = [];
+  private strayFrames = 0;
+  private centredSinceMs: number | null = null;
   private nextNoteFrames = 0;
   /** Double corde en mode Attente : temps pendant lequel on l'a entendue sonner. */
   private chordHeardMs = 0;
@@ -169,18 +176,37 @@ export class ScoreFollower {
       if (!frame.onsetDetected && elapsed < writtenMs) return null;
       this.needsReattack = false;
     }
-    if (!frame.frequency) {
-      this.inTuneSinceMs = null;
+    const tolerance = this.options.waitToleranceCents;
+    const err = frame.frequency ? this.options.centsFrom(frame.frequency, note) : null;
+    const inTune = err !== null && Math.abs(err) <= tolerance;
+    const centre = this.centreOfSound(err, now);
+    const centred = centre !== null && Math.abs(centre) <= tolerance;
+    this.inTuneSinceMs = inTune ? (this.inTuneSinceMs ?? now) : null;
+    this.centredSinceMs = centred ? (this.centredSinceMs ?? now) : null;
+    if ([this.inTuneSinceMs, this.centredSinceMs].some((since) => since !== null && now - since >= HOLD_MS)) {
+      this.moveOn(now);
       return null;
     }
-    const err = this.options.centsFrom(frame.frequency, note);
-    if (Math.abs(err) > this.options.waitToleranceCents) {
-      this.inTuneSinceMs = null;
-      return err;
+    if (inTune || centred) return null;
+    // Une autre note se signale tout de suite ; près de la bonne, on attend de connaître le centre.
+    return centre ?? (err !== null && Math.abs(err) > SAME_SOUND * 100 ? err : null);
+  }
+
+  /**
+   * Écart moyen sur une oscillation, ou null tant qu'on n'en a pas entendu une entière. Une ou
+   * deux trames perdues ou aberrantes sont sautées : le détecteur se trompe plus souvent quand la
+   * hauteur bouge.
+   */
+  private centreOfSound(err: number | null, now: number): number | null {
+    if (err === null || Math.abs(err) > SAME_SOUND * 100) {
+      if (++this.strayFrames >= SURE_FRAMES) this.vibrato = [];
+    } else {
+      this.strayFrames = 0;
+      this.vibrato = [...this.vibrato.filter((f) => f.ms >= now - VIBRATO_MS), {ms: now, cents: err}];
     }
-    if (this.inTuneSinceMs === null) this.inTuneSinceMs = now;
-    else if (now - this.inTuneSinceMs >= HOLD_MS) this.moveOn(now);
-    return null;
+    const heard = this.vibrato;
+    if (heard.length === 0 || now - heard[0].ms < VIBRATO_MS - 20) return null;
+    return heard.reduce((sum, f) => sum + f.cents, 0) / heard.length;
   }
 
   private accompany(note: ScoreNote, frame: LiveAudioFrame): null {
@@ -340,7 +366,15 @@ export class ScoreFollower {
   private soundOf(note: ScoreNote, own: LiveAudioFrame[]): {pitch: number; owner: string} | null {
     if (!isJudged(note)) return null;
     const last = own.slice(-SURE_FRAMES).map(pitchOf).filter((p): p is number => p !== null);
-    return last.length >= 2 ? {pitch: medianOf(last), owner: note.id} : null;
+    if (last.length < 2) return null;
+    // Avec un vibrato, les dernières trames peuvent être tout en haut ou tout en bas : on prend le
+    // centre de l'oscillation, sinon l'autre extrême passerait pour un nouveau son.
+    const from = own[own.length - 1].timestampMs - VIBRATO_MS;
+    const recent = own
+      .filter((f) => f.timestampMs >= from)
+      .map(pitchOf)
+      .filter((p): p is number => p !== null && Math.abs(p - medianOf(last)) < 0.8);
+    return {pitch: medianOf(recent), owner: note.id};
   }
 
   /** Première note à jouer à partir de cette place : on passe les silences écrits. */
@@ -360,6 +394,9 @@ export class ScoreFollower {
     this.heardRun = [];
     this.heard = false;
     this.inTuneSinceMs = null;
+    this.vibrato = [];
+    this.strayFrames = 0;
+    this.centredSinceMs = null;
     this.nextNoteFrames = 0;
     this.chordHeardMs = 0;
     this.lastFrameMs = 0;

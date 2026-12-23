@@ -37,14 +37,14 @@ function frame(t: number, sound: Sound, onset: boolean): LiveAudioFrame {
 }
 
 /** Un élève devant le micro : chaque son commence par un coup d'archet. */
-function student(mode: 'wait' | 'flexible', notes: ScoreNote[]) {
+function student(mode: 'wait' | 'flexible', notes: ScoreNote[], waitToleranceCents = 18) {
   const follower = new ScoreFollower(
     {
       mode,
       notes,
       beatMs: BEAT_MS,
       centsFrom: (hz, n) => 1200 * Math.log2(hz / (440 * 2 ** ((n.midi - 69) / 12))),
-      waitToleranceCents: 18,
+      waitToleranceCents,
     },
     0,
   );
@@ -53,6 +53,17 @@ function student(mode: 'wait' | 'flexible', notes: ScoreNote[]) {
   const play = (sound: Sound, ms: number, slurred = false) => {
     let first = !slurred && sound !== null;
     for (end += ms; t < end; t += FRAME_MS, first = false) follower.push(frame(t, sound, first));
+  };
+  /** Vibrato de ± `cents` autour de `pitch`. Rend les écarts que l'élève a vus s'afficher. */
+  const vibrate = (pitch: number, cents: number, ms: number, hz = 5.5) => {
+    const start = t;
+    const shown: number[] = [];
+    for (end += ms; t < end; t += FRAME_MS) {
+      const swing = (cents / 100) * Math.sin((2 * Math.PI * hz * (t - start)) / 1000);
+      const {offByCents} = follower.push(frame(t, pitch + swing, t === start));
+      if (offByCents !== null) shown.push(offByCents);
+    }
+    return shown;
   };
   const metrics = () =>
     computeNoteMetrics(notes, follower.samples, {
@@ -65,6 +76,7 @@ function student(mode: 'wait' | 'flexible', notes: ScoreNote[]) {
   return {
     follower,
     play,
+    vibrate,
     now: () => t,
     metrics,
     /** Une lettre par note : j juste, x autre note, - pas entendue, ? la bonne note, mais mal accordée. */
@@ -132,6 +144,73 @@ describe('mode Attente', () => {
     s.play(62, 500, true);
     s.play(66, 400);
     expect(s.verdicts()).toBe('j-j');
+  });
+
+  describe('avec un vibrato plus large que la tolérance', () => {
+    // La tolérance la plus serrée, celle du niveau Avancé.
+    const STRICT = 14;
+
+    it.each([4, 5.5, 7])('avance et ne juge que le centre (%s oscillations par seconde)', (hz) => {
+      // Tons et demi-tons : le bas du vibrato d'une note s'approche de la suivante.
+      const notes = [note('a', 66), note('b', 67), note('c', 69), note('d', 68), note('e', 71)];
+      const s = student('wait', notes, STRICT);
+      notes.forEach((n) => expect(s.vibrate(n.midi, 30, 1400, hz)).toEqual([]));
+      expect(s.follower.finished).toBe(true);
+      expect(s.verdicts()).toBe('jjjjj');
+    });
+
+    it('la note tenue reste entière, où qu’en soit le vibrato quand la partition avance', () => {
+      for (let hz = 4; hz <= 7.5; hz += 0.25) {
+        const s = student('wait', SCALE, STRICT);
+        SCALE.forEach((n) => s.vibrate(n.midi, 35, 1100, hz));
+        expect(s.verdicts()).toBe('jjjjjj');
+        // Chaque note garde toute sa durée : rien n'est passé à la suivante. (La dernière finit la prise.)
+        SCALE.slice(0, -1).forEach((n) => expect(s.follower.samples.get(n.id)!.length).toBeGreaterThan(62));
+      }
+    });
+
+    it('chaque note demande sa propre oscillation complète', () => {
+      const s = student('wait', SCALE, STRICT);
+      s.vibrate(62, 18, 500);
+      expect(s.follower.note?.id).toBe('n1');
+      s.vibrate(64, 18, 380);
+      expect(s.follower.note?.id).toBe('n1');
+      s.vibrate(64, 18, 300);
+      expect(s.follower.note?.id).toBe('n2');
+    });
+
+    it('n’avance pas si le centre est faux, et dit toujours dans le même sens où corriger', () => {
+      const s = student('wait', SCALE, STRICT);
+      const shown = s.vibrate(62.3, 25, 3000);
+      expect(s.follower.note?.id).toBe('n0');
+      expect(shown.length).toBeGreaterThan(100);
+      expect(Math.min(...shown)).toBeGreaterThan(STRICT);
+      s.vibrate(62, 25, 600);
+      expect(s.follower.note?.id).toBe('n1');
+    });
+
+    it('n’avance pas sur un trille ni sur un glissé rapide', () => {
+      const trill = student('wait', SCALE, STRICT);
+      for (let i = 0; i < 20; i++) trill.play(i % 2 ? 63 : 62, 80, true);
+      expect(trill.follower.note?.id).toBe('n0');
+      const slide = student('wait', SCALE, STRICT);
+      for (let p = 61; p <= 63; p += 0.04) slide.play(p, FRAME_MS, true);
+      expect(slide.follower.note?.id).toBe('n0');
+    });
+
+    it('deux instants perdus par le détecteur ne font pas tout recommencer, un vrai silence si', () => {
+      const s = student('wait', SCALE, STRICT);
+      s.vibrate(62, 25, 300);
+      s.play(null, 2 * FRAME_MS);
+      s.vibrate(62, 25, 200);
+      expect(s.follower.note?.id).toBe('n1');
+
+      const cut = student('wait', SCALE, STRICT);
+      cut.vibrate(62, 25, 300);
+      cut.play(null, 200);
+      cut.vibrate(62, 25, 200);
+      expect(cut.follower.note?.id).toBe('n0');
+    });
   });
 
   it('une note répétée attend un nouveau coup d’archet, une note liée non', () => {
