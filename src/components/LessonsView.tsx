@@ -742,7 +742,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                   type="button"
                   onClick={() => handleDeleteLessonWithAudio(lesson.id)}
                   aria-label={`Supprimer ${lesson.title}`}
-                  className="flex h-10 w-10 items-center justify-center rounded-xl text-[#78716C] hover:bg-[#B91C1C]/10 hover:text-[#B91C1C]"
+                  className="flex h-11 w-11 items-center justify-center rounded-xl text-[#78716C] hover:bg-[#B91C1C]/10 hover:text-[#B91C1C]"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -782,7 +782,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                               type="button"
                               disabled={!hasPlayableAudio}
                               onClick={() => handleSeekToMarker(mk.timeSec)}
-                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#9A3412] hover:text-[#9A3412] disabled:cursor-default disabled:opacity-75"
+                              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#E4DBCD] bg-white px-3 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#9A3412] hover:text-[#9A3412] disabled:cursor-default disabled:opacity-75"
                             >
                               {hasPlayableAudio && <Play className="h-3 w-3 text-[#9A3412]" />}
                               <span className="font-mono font-semibold tabular-nums text-[#9A3412]">
@@ -839,7 +839,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
                                 type="button"
                                 onClick={() => cycleStatus(lesson.id, wp)}
                                 aria-label="Changer l'état du point à retravailler"
-                                className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-[#E4DBCD]/50"
+                                className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg hover:bg-[#E4DBCD]/50"
                               >
                                 {done ? (
                                   <CheckCircle2 className="h-5 w-5 text-[#15803D]" />

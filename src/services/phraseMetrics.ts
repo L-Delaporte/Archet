@@ -17,6 +17,8 @@ import type {
   AppSettings,
 } from '../types';
 import {computeTargetCentsError, midiToFrenchLabel, type LiveAudioFrame} from './audioEngine';
+import {isJudged} from './chords';
+import {writtenWithFlat} from './notation';
 
 /** Au-delà de cet écart, c'est une autre note qui a été jouée, pas une note fausse. */
 export const MAUVAISE_NOTE_CENTS = 65;
@@ -59,20 +61,45 @@ export function pitchDriftCents(centsInOrder: number[]): number {
   return Math.sqrt(smooth.reduce((a, b) => a + (b - mean) ** 2, 0) / smooth.length);
 }
 
+/**
+ * Correction d'octave guidée par la partition (audit A16) : le détecteur saute parfois à
+ * l'octave sur deux ou trois trames de suite, que le filtre du micro (médiane de 3) laisse
+ * passer. Quand la plupart des trames sont bien dans l'octave attendue, celles qui tombent
+ * pile une octave au-dessus ou au-dessous sont ramenées. Une note vraiment jouée à l'octave
+ * (majorité des trames) n'est pas touchée.
+ */
+export function foldOctaveGlitches(pitched: LiveAudioFrame[], expectedMidi: number): LiveAudioFrame[] {
+  if (pitched.length === 0) return pitched;
+  const midiOf = (f: LiveAudioFrame) => f.midi! + f.cents / 100;
+  const inOctave = pitched.filter((f) => Math.abs(midiOf(f) - expectedMidi) <= 1).length;
+  if (inOctave * 2 < pitched.length) return pitched;
+  return pitched.map((f) => {
+    const m = midiOf(f);
+    for (const shift of [12, -12]) {
+      if (Math.abs(m - shift - expectedMidi) <= 0.6) {
+        return {...f, frequency: f.frequency! / 2 ** (shift / 12), midi: f.midi! - shift};
+      }
+    }
+    return f;
+  });
+}
+
 export function computeNoteMetric(
   note: ScoreNote,
   frames: LiveAudioFrame[],
   ctx: NoteMetricsContext,
 ): NotePerformanceMetric {
   const tol = ctx.toleranceCents;
-  const preferFlats = ctx.sharpsOrFlats < 0;
-  const pitched = frames.filter((f) => f.frequency !== null && f.midi !== null);
+  const pitched = foldOctaveGlitches(
+    frames.filter((f) => f.frequency !== null && f.midi !== null),
+    note.midi,
+  );
 
   const base: NotePerformanceMetric = {
     noteId: note.id,
     measure: note.measure,
     expectedMidi: note.midi,
-    expectedNoteLabel: midiToFrenchLabel(note.midi, preferFlats),
+    expectedNoteLabel: midiToFrenchLabel(note.midi, writtenWithFlat(note, ctx.sharpsOrFlats)),
     measuredCentsError: 0,
     pitchStabilityCents: 0,
     vibratoRateHz: 0,
@@ -152,7 +179,10 @@ export function computeNoteMetric(
       ...metric,
       status: 'faux',
       issue: 'mauvaise_note',
-      playedNoteLabel: midiToFrenchLabel(playedMidi, preferFlats),
+      playedNoteLabel: midiToFrenchLabel(
+        playedMidi,
+        writtenWithFlat({midi: playedMidi}, ctx.sharpsOrFlats),
+      ),
     };
   }
 
@@ -165,8 +195,9 @@ export function computeNoteMetrics(
   samplesMap: Map<string, LiveAudioFrame[]>,
   ctx: NoteMetricsContext,
 ): NotePerformanceMetric[] {
+  // Les doubles cordes ne sont pas notées : le micro n'entend qu'une hauteur à la fois.
   return notes
-    .filter((n) => !n.isRest && n.midi > 0)
+    .filter(isJudged)
     .map((note) => computeNoteMetric(note, samplesMap.get(note.id) ?? [], ctx));
 }
 
@@ -275,7 +306,7 @@ export function buildPhraseTelemetry(noteMetrics: NotePerformanceMetric[], ctx: 
     }
   });
 
-  const written = ctx.piece.notes.filter((n) => !n.isRest && n.midi > 0);
+  const written = ctx.piece.notes.filter(isJudged);
   return {
     pieceId: ctx.piece.id,
     pieceTitle: ctx.piece.title,
@@ -324,7 +355,7 @@ export function measuredBpm(notes: ScoreNote[], samplesMap: Map<string, LiveAudi
   for (const n of notes) {
     const frames = samplesMap.get(n.id) ?? [];
     const first = frames.find((f) => f.frequency !== null);
-    if (!n.isRest && n.midi > 0 && first) points.push({beat, ms: first.timestampMs});
+    if (isJudged(n) && first) points.push({beat, ms: first.timestampMs});
     beat += n.durationBeats;
   }
   if (points.length < 4) return null;

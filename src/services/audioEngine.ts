@@ -1,9 +1,11 @@
+import type {ChordEvent} from './accompaniment';
 import type {
   ArticulationType,
   DynamicMarking,
   IntonationMode,
   ScoreNote,
 } from '../types';
+import {anchorOf, pureFrequencies, voicesOf} from './chords';
 
 const SOLFEGE_SHARP = [
   'Do',
@@ -208,6 +210,56 @@ export function computeRmsDb(buffer: Float32Array): number {
  * pour qu'une corde de Sol un peu basse soit encore entendue.
  * Runs 100% locally in-browser on Float32Array microphone frames.
  */
+/** En dessous de ce retard (au-dessus d'environ 600 Hz), le retard est affiné. */
+const REFINE_BELOW_TAU = 80;
+
+/** Valeur du signal à une position fractionnaire (interpolation cubique de Catmull-Rom). */
+function sampleAt(buffer: Float32Array, x: number): number {
+  const i = Math.floor(x);
+  const t = x - i;
+  const p0 = buffer[Math.max(0, i - 1)];
+  const p1 = buffer[i];
+  const p2 = buffer[Math.min(buffer.length - 1, i + 1)];
+  const p3 = buffer[Math.min(buffer.length - 1, i + 2)];
+  return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+}
+
+function fractionalDiff(buffer: Float32Array, halfLen: number, tau: number): number {
+  let sum = 0;
+  for (let i = 0; i < halfLen; i++) {
+    const d = buffer[i] - sampleAt(buffer, i + tau);
+    sum += d * d;
+  }
+  return sum;
+}
+
+/** Minimum de la différence autour de `tau` (± 0,5 échantillon), par section dorée. */
+function refineTauFractional(buffer: Float32Array, halfLen: number, tau: number): number {
+  const g = (Math.sqrt(5) - 1) / 2;
+  let a = tau - 0.5;
+  let b = tau + 0.5;
+  let c = b - g * (b - a);
+  let d = a + g * (b - a);
+  let fc = fractionalDiff(buffer, halfLen, c);
+  let fd = fractionalDiff(buffer, halfLen, d);
+  for (let k = 0; k < 14; k++) {
+    if (fc < fd) {
+      b = d;
+      d = c;
+      fd = fc;
+      c = b - g * (b - a);
+      fc = fractionalDiff(buffer, halfLen, c);
+    } else {
+      a = c;
+      c = d;
+      fc = fd;
+      d = a + g * (b - a);
+      fd = fractionalDiff(buffer, halfLen, d);
+    }
+  }
+  return (a + b) / 2;
+}
+
 /** Fréquence la plus grave reconnue (Hz). */
 export const MIN_PITCH_HZ = 155;
 
@@ -287,6 +339,13 @@ export function detectPitchYin(
     if (Math.abs(denom) > 1e-6) {
       betterTau = tauEstimate + (s2 - s0) / (2 * denom);
     }
+  }
+
+  // Notes aiguës : la période ne dure que 15 à 40 échantillons, et l'interpolation
+  // parabolique laisse un biais de +2 à +5 cents (audit A16). On affine le retard en
+  // calculant la différence à des retards fractionnaires (signal interpolé).
+  if (betterTau < REFINE_BELOW_TAU && tauEstimate > minTau && tauEstimate < maxTau - 1) {
+    betterTau = refineTauFractional(buffer, halfLen, betterTau);
   }
 
   const frequency = sampleRate / betterTau;
@@ -388,6 +447,56 @@ export interface LiveAudioFrame {
 
 export type AudioInterruption = 'audio' | 'micro';
 
+/** Saut de hauteur entre deux trames voisines au-delà duquel ce n'est plus un vibrato. */
+const TRILL_JUMP_CENTS = 45;
+
+/**
+ * Vibrato sur les ~700 dernières ms de hauteur (midi fractionnaire, horodaté).
+ * Un vibrato est une oscillation continue : la hauteur glisse d'une trame à l'autre. Un trille
+ * (deux notes alternées, audit A16) saute d'un demi-ton ou d'un ton entre deux trames : il
+ * n'est pas compté comme vibrato.
+ */
+export function estimateVibratoFromHistory(history: Array<{t: number; midiFloat: number}>): {
+  rateHz: number;
+  widthCents: number;
+} {
+  if (history.length < 14) {
+    return {rateHz: 0, widthCents: 0};
+  }
+  const values = history.map((p) => p.midiFloat);
+  const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  const centsDiffs = values.map((v) => (v - mean) * 100);
+  const maxDev = Math.max(...centsDiffs.map((c) => Math.abs(c)));
+  if (maxDev > 110) {
+    return {rateHz: 0, widthCents: 0};
+  }
+  let jumps = 0;
+  for (let i = 1; i < history.length; i++) {
+    if (history[i].t - history[i - 1].t > 40) continue;
+    if (Math.abs(values[i] - values[i - 1]) * 100 > TRILL_JUMP_CENTS) jumps++;
+  }
+  if (jumps >= 2) {
+    return {rateHz: 0, widthCents: 0};
+  }
+  const std = Math.sqrt(centsDiffs.reduce((a, b) => a + b * b, 0) / centsDiffs.length);
+  const widthCents = Math.round(std * 2.8);
+  if (widthCents < 12) {
+    return {rateHz: 0, widthCents};
+  }
+  let crossings = 0;
+  for (let i = 1; i < centsDiffs.length; i++) {
+    if (
+      (centsDiffs[i - 1] < 0 && centsDiffs[i] >= 0) ||
+      (centsDiffs[i - 1] > 0 && centsDiffs[i] <= 0)
+    ) {
+      crossings++;
+    }
+  }
+  const spanSec = (history[history.length - 1].t - history[0].t) / 1000;
+  const rateHz = spanSec > 0.2 ? Number((crossings / (2 * spanSec)).toFixed(1)) : 0;
+  return {rateHz: rateHz >= 2.5 && rateHz <= 9.5 ? rateHz : 0, widthCents};
+}
+
 /**
  * Real-time local microphone analyzer for tuner, drone calibration, and phrase practice.
  * Uses AudioWorklet (jitter-free fixed hop) with automatic AnalyserNode fallback,
@@ -423,11 +532,32 @@ export class ViolinAudioMonitor {
      * autre app qui prend le micro (fréquent sur iPhone). Appelé une seule fois.
      */
     onInterrupted?: (reason: AudioInterruption) => void;
+    /**
+     * Taille d'une fenêtre longue (puissance de 2) à lire avec readLongWindow(), pour les
+     * analyses qui demandent une résolution fine en fréquence (doubles cordes).
+     */
+    longWindowSize?: number;
   }) {
     this.referenceA4Hz = options.referenceA4Hz;
     this.calibratedMfDb = options.calibratedMfDb;
     this.onFrame = options.onFrame;
     this.onInterrupted = options.onInterrupted;
+    this.longWindowSize = options.longWindowSize ?? 0;
+  }
+
+  private longWindowSize: number;
+  private longAnalyser: AnalyserNode | null = null;
+  private longBuffer: Float32Array<ArrayBuffer> | null = null;
+
+  /**
+   * Les derniers échantillons du micro, d'un seul tenant (un second AnalyserNode, sans trou
+   * ni recouvrement, quel que soit le moteur). Null si le micro n'est pas ouvert ou si
+   * longWindowSize n'a pas été demandé.
+   */
+  readLongWindow(): {samples: Float32Array; sampleRate: number} | null {
+    if (!this.longAnalyser || !this.longBuffer || !this.ctx) return null;
+    this.longAnalyser.getFloatTimeDomainData(this.longBuffer);
+    return {samples: this.longBuffer, sampleRate: this.ctx.sampleRate};
   }
 
   private reportInterruption(reason: AudioInterruption) {
@@ -495,6 +625,13 @@ export class ViolinAudioMonitor {
     this.buffer = new Float32Array(this.analyser.fftSize);
     this.freqData = new Float32Array(this.analyser.frequencyBinCount);
     source.connect(this.analyser);
+    if (this.longWindowSize > 0) {
+      this.longAnalyser = this.ctx.createAnalyser();
+      this.longAnalyser.fftSize = this.longWindowSize;
+      this.longAnalyser.smoothingTimeConstant = 0;
+      this.longBuffer = new Float32Array(this.longWindowSize);
+      source.connect(this.longAnalyser);
+    }
 
     // Attempt AudioWorklet for jitter-free DSP cadence
     let workletReady = false;
@@ -526,34 +663,7 @@ export class ViolinAudioMonitor {
   private estimateVibrato(nowMs: number): {rateHz: number; widthCents: number} {
     const windowMs = 700;
     this.pitchHistory = this.pitchHistory.filter((p) => nowMs - p.t <= windowMs);
-    if (this.pitchHistory.length < 14) {
-      return {rateHz: 0, widthCents: 0};
-    }
-    const values = this.pitchHistory.map((p) => p.midiFloat);
-    const mean = values.reduce((a, b) => a + b, 0) / values.length;
-    const centsDiffs = values.map((v) => (v - mean) * 100);
-    const maxDev = Math.max(...centsDiffs.map((c) => Math.abs(c)));
-    if (maxDev > 110) {
-      return {rateHz: 0, widthCents: 0};
-    }
-    const std = Math.sqrt(centsDiffs.reduce((a, b) => a + b * b, 0) / centsDiffs.length);
-    const widthCents = Math.round(std * 2.8);
-    if (widthCents < 12) {
-      return {rateHz: 0, widthCents};
-    }
-    let crossings = 0;
-    for (let i = 1; i < centsDiffs.length; i++) {
-      if (
-        (centsDiffs[i - 1] < 0 && centsDiffs[i] >= 0) ||
-        (centsDiffs[i - 1] > 0 && centsDiffs[i] <= 0)
-      ) {
-        crossings++;
-      }
-    }
-    const spanSec =
-      (this.pitchHistory[this.pitchHistory.length - 1].t - this.pitchHistory[0].t) / 1000;
-    const rateHz = spanSec > 0.2 ? Number((crossings / (2 * spanSec)).toFixed(1)) : 0;
-    return {rateHz: rateHz >= 2.5 && rateHz <= 9.5 ? rateHz : 0, widthCents};
+    return estimateVibratoFromHistory(this.pitchHistory);
   }
 
   private smoothOctaveGlitches(rawMidiFloat: number): number {
@@ -678,6 +788,8 @@ export class ViolinAudioMonitor {
       this.ctx = null;
     }
     this.analyser = null;
+    this.longAnalyser = null;
+    this.longBuffer = null;
     this.prevFreqData = null;
     this.pitchHistory = [];
     this.recentRawMidi = [];
@@ -747,6 +859,15 @@ export class PhraseTakeRecorder {
   }
 }
 
+/** Accord de l'app au moment de jouer une note : diapason, intonation, tonalité. */
+export interface NoteTuning {
+  referenceA4Hz: number;
+  intonationMode?: IntonationMode;
+  sharpsOrFlats?: number;
+  /** Tonalité mineure : change la tonique de l'intonation expressive. */
+  minor?: boolean;
+}
+
 /**
  * Local Web Audio synthesizer for warm bowed violin reference tones, drones, and metronome clicks.
  * Uses dual violin-body acoustic formant filters (B1+ wood resonance ~520Hz + bridge hill ~2300Hz).
@@ -789,6 +910,8 @@ class ViolinSynthEngine {
     dynamic?: DynamicMarking;
     articulation?: ArticulationType;
     vibrato?: boolean;
+    /** Part du volume normal (deux cordes ensemble ne doivent pas saturer). */
+    gain?: number;
   }) {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
@@ -826,7 +949,7 @@ class ViolinSynthEngine {
       cresc: 0.16,
       decresc: 0.14,
     };
-    const peakGain = dynGain[params.dynamic ?? 'mf'];
+    const peakGain = dynGain[params.dynamic ?? 'mf'] * (params.gain ?? 1);
 
     let attackSec = 0.065;
     let soundRatio = 0.93;
@@ -931,37 +1054,134 @@ class ViolinSynthEngine {
     this.droneNodes = null;
   }
 
-  playNotesSequence(params: {
-    notes: ScoreNote[];
+  /**
+   * Accord de piano (simple et doux, pour accompagner sans couvrir le violon) : attaque
+   * rapide puis son qui s'éteint, comme une corde frappée.
+   */
+  playPianoChord(midis: number[], durationSec: number, referenceA4Hz: number) {
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const dur = Math.max(0.2, durationSec);
+    midis.forEach((midi, i) => {
+      const freq = midiToFreq(midi, referenceA4Hz);
+      const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const overtoneGain = ctx.createGain();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      overtone.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      overtone.frequency.setValueAtTime(freq * 2, now);
+      overtoneGain.gain.setValueAtTime(0.25, now);
+      // La basse un peu plus présente que l'accord.
+      const peak = i === 0 ? 0.075 : 0.045;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(peak, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(peak * 0.35, now + Math.min(0.6, dur * 0.5));
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(gain);
+      overtone.connect(overtoneGain).connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      overtone.start(now);
+      osc.stop(now + dur + 0.05);
+      overtone.stop(now + dur + 0.05);
+    });
+  }
+
+  /** Programme les accords d'un accompagnement, à partir de `startMs` (temps déjà compté). */
+  private scheduleChords(chords: ChordEvent[], beatSec: number, startMs: number, referenceA4Hz: number) {
+    chords.forEach((c) => {
+      const id = window.setTimeout(
+        () => this.playPianoChord(c.midis, c.durationBeats * beatSec, referenceA4Hz),
+        startMs + c.startBeat * beatSec * 1000,
+      );
+      this.playbackTimers.push(id);
+    });
+  }
+
+  /**
+   * Accompagnement seul, en boucle, pour jouer avec lui (sans analyse) : décompte d'une
+   * mesure au métronome, puis la plage choisie (A-B) recommence jusqu'à l'arrêt.
+   */
+  playAccompanimentLoop(params: {
+    chords: ChordEvent[];
     bpm: number;
     referenceA4Hz: number;
-    intonationMode?: IntonationMode;
-    sharpsOrFlats?: number;
+    /** Décompte : nombre de battements et durée d'un battement (en noires). */
+    countIn: {count: number; length: number};
+  }) {
+    this.stopSequence();
+    const beatSec = 60 / params.bpm;
+    const totalBeats = params.chords.reduce((s, c) => s + c.durationBeats, 0);
+    if (totalBeats <= 0) return;
+    const pulseMs = params.countIn.length * beatSec * 1000;
+    for (let b = 0; b < params.countIn.count; b++) {
+      this.playbackTimers.push(window.setTimeout(() => this.playClick(b === 0), b * pulseMs));
+    }
+    const loopMs = totalBeats * beatSec * 1000;
+    // Chaque tour programme ses accords, puis le tour suivant 200 ms avant sa fin.
+    const runLoop = (delayMs: number) => {
+      this.scheduleChords(params.chords, beatSec, delayMs, params.referenceA4Hz);
+      const id = window.setTimeout(() => {
+        this.playbackTimers = this.playbackTimers.filter((t) => t !== id);
+        runLoop(200);
+      }, delayMs + loopMs - 200);
+      this.playbackTimers.push(id);
+    };
+    runLoop(params.countIn.count * pulseMs);
+  }
+
+  /**
+   * Joue une note écrite, avec toutes celles de sa double corde ou de son accord. La corde à vide
+   * (sinon la note du haut) suit l'intonation choisie ; les autres s'accordent sur elle, sans battement.
+   */
+  playNote(note: ScoreNote, tuning: NoteTuning, seconds: number | ((midi: number) => number)) {
+    const voices = voicesOf(note);
+    if (voices.length === 0) return;
+    const anchor = anchorOf(note);
+    const anchorFreq = midiToFreq(anchor, tuning.referenceA4Hz, tuning.intonationMode ?? 'equal', tuning.sharpsOrFlats ?? 0, tuning.minor);
+    const freqs = pureFrequencies(voices.map((v) => v.midi), anchor, anchorFreq);
+    voices.forEach((voice, i) => {
+      const durationSec = typeof seconds === 'number' ? seconds : seconds(voice.midi);
+      if (durationSec <= 0) return;
+      this.playTone({
+        freq: freqs[i],
+        durationSec,
+        dynamic: note.dynamic,
+        articulation: note.articulation,
+        vibrato: note.vibratoTarget,
+        gain: 1 / Math.sqrt(voices.length),
+      });
+    });
+  }
+
+  playNotesSequence(params: NoteTuning & {
+    notes: ScoreNote[];
+    bpm: number;
+    /** Accompagnement de piano joué avec le modèle. */
+    chords?: ChordEvent[];
     onNoteIndex?: (index: number) => void;
     onComplete?: () => void;
   }) {
     this.stopSequence();
     const beatSec = 60 / params.bpm;
     let offsetMs = 0;
+    if (params.chords) this.scheduleChords(params.chords, beatSec, 0, params.referenceA4Hz);
 
     params.notes.forEach((note, idx) => {
       const durSec = note.durationBeats * beatSec;
+      const holds = (a: ScoreNote | undefined, b: ScoreNote | undefined, midi: number) =>
+        Boolean(a?.slurStart && b?.slurEnd && [a, b].every((n) => voicesOf(n).some((v) => v.midi === midi)));
+      const next = params.notes[idx + 1];
+      // Note tenue par une liaison : un seul son, de la durée des deux notes.
+      const secondsOf = (midi: number) => {
+        if (holds(params.notes[idx - 1], note, midi)) return 0;
+        return holds(note, next, midi) ? durSec + next.durationBeats * beatSec : durSec;
+      };
       const timerId = window.setTimeout(() => {
         params.onNoteIndex?.(idx);
-        if (!note.isRest && note.midi > 0) {
-          this.playTone({
-            freq: midiToFreq(
-              note.midi,
-              params.referenceA4Hz,
-              params.intonationMode ?? 'equal',
-              params.sharpsOrFlats ?? 0,
-            ),
-            durationSec: durSec,
-            dynamic: note.dynamic,
-            articulation: note.articulation,
-            vibrato: note.vibratoTarget,
-          });
-        }
+        this.playNote(note, params, secondsOf);
       }, offsetMs);
       this.playbackTimers.push(timerId);
       offsetMs += durSec * 1000;

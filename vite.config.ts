@@ -59,6 +59,9 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//, /confidentialite\.html$/],
           globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,jpg,webp,wasm}'],
+          // Lecteur de partitions (≈ 20 Mo) : téléchargé à la première conversion seulement,
+          // puis gardé par src/services/omr/engine.ts pour marcher hors ligne.
+          globIgnores: ['**/ort-wasm-*'],
           // Les aperçus de PR sont publiés sous <base>pr-N/ avec leur propre
           // service worker : celui de l'app principale ne doit pas leur
           // servir sa page index.html.
@@ -70,6 +73,8 @@ export default defineConfig(() => {
         },
       }),
     ],
+    // Le lecteur de partitions tourne dans un worker qui importe des modules.
+    worker: {format: 'es' as const},
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

@@ -171,25 +171,65 @@ export function nextPlayableExercise(
 }
 
 /**
- * Exercices à revoir : validés mais pas encore maîtrisés, réussis pour la dernière fois
- * avant aujourd'hui. Les plus anciens d'abord.
+ * Jours à attendre avant de revoir un exercice, selon le nombre de jours où il a été réussi :
+ * le lendemain, puis de plus en plus tard. Un exercice maîtrisé n'est donc jamais abandonné.
  */
-export function reviewCandidates(entries: string[], today: string = localDayKey(), max = 2): ScorePiece[] {
+export const REVIEW_INTERVALS = [1, 3, 7, 14, 30, 60];
+/** Au-delà de cet écart de niveaux, un vieil exercice maîtrisé n'est plus proposé en révision. */
+const REVIEW_LEVEL_SPAN = 3;
+
+function daysBetween(from: string, to: string): number {
+  const t = (day: string) => {
+    const [y, m, d] = day.split('-').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  return Math.round((t(to) - t(from)) / 86_400_000);
+}
+
+/** Retard de la révision, en proportion de l'intervalle prévu (1 = c'est aujourd'hui), ou null. */
+export function reviewUrgency(id: string, days: Map<string, string[]>, today: string): number | null {
+  const list = days.get(id) ?? [];
+  const last = list[list.length - 1];
+  // Validé sans date (ancienne version, niveaux déjà acquis) : à vérifier une fois, sans urgence.
+  if (!last) return 1;
+  const interval = REVIEW_INTERVALS[Math.min(list.length, REVIEW_INTERVALS.length) - 1];
+  const elapsed = daysBetween(last, today);
+  return elapsed >= interval ? elapsed / interval : null;
+}
+
+/**
+ * Exercices à revoir aujourd'hui. Les exercices pas encore maîtrisés passent d'abord, puis les
+ * plus en retard ; deux révisions de suite ne travaillent pas le même domaine si on peut l'éviter.
+ */
+export function reviewCandidates(
+  entries: string[],
+  today: string = localDayKey(),
+  max = 2,
+  level = 0,
+): ScorePiece[] {
   const validated = validatedIds(entries);
   const days = passDaysById(entries);
-  return TECHNICAL_EXERCISES.filter((e) => {
-    if (e.notes.length === 0) return false;
-    if (exerciseState(e.id, validated, days) !== 'valide') return false;
-    const list = days.get(e.id) ?? [];
-    const last = list[list.length - 1];
-    return !last || last < today;
-  })
-    .sort((a, b) => {
-      const la = days.get(a.id)?.slice(-1)[0] ?? '';
-      const lb = days.get(b.id)?.slice(-1)[0] ?? '';
-      return la.localeCompare(lb);
-    })
-    .slice(0, max);
+  const due = TECHNICAL_EXERCISES.flatMap((e) => {
+    // Un exercice à cocher ne revient que si le micro peut aider à le vérifier (doubles cordes).
+    if ((e.notes.length === 0 && !e.doubleStops?.length) || !validated.has(e.id)) return [];
+    const urgency = reviewUrgency(e.id, days, today);
+    if (urgency === null) return [];
+    const mastered = exerciseState(e.id, validated, days) === 'maitrise';
+    if (mastered && (e.pathLevel ?? 0) < level - REVIEW_LEVEL_SPAN) return [];
+    return [{e, urgency, mastered, dated: days.has(e.id)}];
+  }).sort(
+    (a, b) =>
+      Number(a.mastered) - Number(b.mastered) ||
+      Number(b.dated) - Number(a.dated) ||
+      b.urgency - a.urgency,
+  );
+  const out: ScorePiece[] = [];
+  while (out.length < max && due.length > 0) {
+    const previous = out[out.length - 1]?.pillar;
+    const i = Math.max(0, due.findIndex((d) => d.e.pillar !== previous));
+    out.push(due.splice(i, 1)[0].e);
+  }
+  return out;
 }
 
 /** Tempo minimal pour valider l'étape. */

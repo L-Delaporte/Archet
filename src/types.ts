@@ -47,6 +47,13 @@ export type IntonationMode = 'equal' | 'expressive';
 
 export type PracticePlayMode = 'metronome' | 'wait' | 'flexible';
 
+/** Note jouée en même temps que la note principale (double corde, accord). */
+export interface ChordNote {
+  midi: number;
+  accidental?: 'sharp' | 'flat';
+  finger?: string;
+}
+
 export interface ScoreNote {
   id: string;
   midi: number; // e.g., 69 = A4, 55 = G3 (0 when isRest is true)
@@ -55,6 +62,10 @@ export interface ScoreNote {
   beatInMeasure: number; // 1-based beat position
   dynamic: DynamicMarking;
   articulation: ArticulationType;
+  /** Orthographe écrite, quand la partition la donne (La# ou Si♭ : même son, autre note). */
+  accidental?: 'sharp' | 'flat';
+  /** Doubles cordes et accords : les autres notes, plus graves que `midi`, de haut en bas (voir chords.ts). */
+  chord?: ChordNote[];
   isRest?: boolean;
   dotted?: boolean;
   bowing?: 'down' | 'up'; // ⊓ tiré / ∨ poussé
@@ -100,6 +111,20 @@ export interface ScorePiece {
    * lui-même pour le valider. L'exercice n'a alors pas de notes à jouer dans le Studio.
    */
   selfCheck?: string[];
+  /** Doubles cordes que le micro peut écouter (aide à l'oreille ; la validation reste à cocher). */
+  doubleStops?: DoubleStopTarget[];
+}
+
+/** Une double corde attendue : deux notes MIDI et celle qu'on ajuste pour rendre l'intervalle pur. */
+export interface DoubleStopTarget {
+  low: number;
+  high: number;
+  /** La note qu'on déplace (doigt) ou qu'on accorde (corde à vide, si `finger` est absent). */
+  adjust: 'low' | 'high';
+  /** Doigt posé sur la note à ajuster ; absent = corde à vide (on l'accorde). */
+  finger?: string;
+  /** Doigt posé sur l'autre note, celle qui sert de repère ; absent = corde à vide. */
+  otherFinger?: string;
 }
 
 /** Critère propre à un exercice technique, en plus de la justesse. */
@@ -294,6 +319,8 @@ export interface AppSettings {
   mfCalibratedIso?: string;
   pureListeningMode: boolean; // Hide live needle during phrase to train the ear
   metronomeEnabled: boolean;
+  /** Accompagnement de piano (accords déduits de la mélodie) avec le modèle et les prises. */
+  accompanimentEnabled?: boolean;
   droneEnabled: boolean;
   cloudProvider: CloudProviderId;
   cloudSyncEndpoint?: string;
@@ -302,4 +329,6 @@ export interface AppSettings {
   pathStartLevel?: number;
   /** Demander à l'élève, avant le bilan, quelle mesure lui a semblé la moins juste (oui par défaut). */
   askSelfAssessment?: boolean;
+  /** Durée choisie pour la séance du jour (20 min par défaut). */
+  sessionLength?: 'courte' | 'normale' | 'longue';
 }

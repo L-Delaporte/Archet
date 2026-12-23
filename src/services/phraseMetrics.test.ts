@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest';
 import type {ScoreNote} from '../types';
 import {midiToFreq, type LiveAudioFrame} from './audioEngine';
 import {evaluatePhraseLocallyOffline} from './offlineEvaluator';
-import {buildPhraseTelemetry, computeNoteMetric, computeNoteMetrics, hairpinResults, measuredBpm, pitchDriftCents} from './phraseMetrics';
+import {buildPhraseTelemetry, computeNoteMetric, computeNoteMetrics, foldOctaveGlitches, hairpinResults, measuredBpm, pitchDriftCents} from './phraseMetrics';
 
 const CTX = {
   toleranceCents: 15,
@@ -113,6 +113,15 @@ describe('mesures d’une phrase', () => {
   });
 });
 
+describe('doubles cordes', () => {
+  it('ne sont ni notées ni comptées comme manquées', () => {
+    const notes = [note('a', 69), note('b', 78, 1, {chord: [{midi: 69}]}), note('c', 71)];
+    const byId = new Map([['a', frames(69, 30)], ['c', frames(71, 30)]]);
+    const metrics = computeNoteMetrics(notes, byId, CTX);
+    expect(metrics.map((m) => m.noteId)).toEqual(['a', 'c']);
+  });
+});
+
 describe('bilan local à partir des mesures', () => {
   it('donne un conseil de lecture pour une mauvaise note, pas un conseil de doigt', () => {
     const notes = [note('a', 69), note('f', 78, 2)];
@@ -203,3 +212,21 @@ describe('crescendos et decrescendos', () => {
   });
 });
 
+
+describe('correction d’octave guidée par la partition', () => {
+  it('ramène les trames sautées à l’octave quand la note est bien jouée', () => {
+    const mixed = [...frames(69, 30), ...frames(81, 3), ...frames(57, 2), ...frames(69, 30)];
+    const folded = foldOctaveGlitches(mixed, 69);
+    expect(folded.every((f) => f.midi === 69)).toBe(true);
+    expect(Math.abs(folded[31].frequency! - 440)).toBeLessThan(0.5);
+    const m = computeNoteMetric(note('a', 69), mixed, CTX);
+    expect(m.status).toBe('juste');
+    expect(m.pitchStabilityCents).toBeLessThan(3);
+  });
+
+  it('ne touche pas une note jouée à la mauvaise octave', () => {
+    const wrongOctave = frames(81, 40);
+    expect(foldOctaveGlitches(wrongOctave, 69)).toEqual(wrongOctave);
+    expect(computeNoteMetric(note('a', 69), wrongOctave, CTX).issue).toBe('mauvaise_note');
+  });
+});

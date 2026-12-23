@@ -149,7 +149,7 @@ export const QrScanner: React.FC<QrScannerProps> = ({title, hint, onResult, onCa
           type="button"
           onClick={onCancel}
           aria-label="Fermer le lecteur"
-          className="inline-flex min-h-[36px] items-center rounded-lg border border-[#E4DBCD] px-2 text-[#57534E] hover:bg-[#F2ECE1]"
+          className="inline-flex min-h-[44px] items-center rounded-lg border border-[#E4DBCD] px-2 text-[#57534E] hover:bg-[#F2ECE1]"
         >
           <X className="h-4 w-4" />
         </button>

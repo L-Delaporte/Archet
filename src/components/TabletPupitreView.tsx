@@ -1,3 +1,4 @@
+import {describeLiveCents, describeLiveVolume} from '../services/liveDescriptions';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
@@ -15,7 +16,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {setAppBusy} from '../services/appUpdate';
-import {midiToFreq, violinSynth} from '../services/audioEngine';
+import {violinSynth} from '../services/audioEngine';
 import QRCode from 'qrcode';
 import {
   type PupitreLiveState,
@@ -24,7 +25,7 @@ import {
   PupitreSyncClient,
 } from '../services/pupitreSync';
 import {EngravedScore} from './EngravedScore';
-import {quarterBeatsPerMeasure} from '../services/notation';
+import {metronomePulse} from '../services/notation';
 import {QrScanner} from './QrScanner';
 import {rangeLabel, rangeShortLabel, type LoopRange} from '../services/loopRange';
 
@@ -498,7 +499,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                 <div className="rounded-xl border border-[#9A3412]/40 bg-[#9A3412]/10 px-5 py-2.5 text-right">
                   <div className="text-xs font-semibold text-[#9A3412]">Décompte</div>
                   <div className="font-mono text-3xl font-bold text-[#9A3412] tabular-nums">
-                    {liveState.countdownBeat} / {quarterBeatsPerMeasure(liveState.piece.timeSignature)}
+                    {liveState.countdownBeat} / {metronomePulse(liveState.piece.timeSignature).count}
                   </div>
                 </div>
               )}
@@ -515,23 +516,23 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                       <div>
                         <span className="block text-xs font-sans text-[#57534E]">Note</span>
                         <span className="text-lg font-semibold text-[#1C1917]">
-                          {liveState.liveTuner?.noteLabel || '—'}
+                          {(!liveState.liveTuner?.unjudged && liveState.liveTuner?.noteLabel) || '—'}
                         </span>
                       </div>
                       <div>
                         <span className="block text-xs font-sans text-[#57534E]">Justesse</span>
                         <span className="text-lg font-semibold text-[#1C1917]">
-                          {liveState.liveTuner
-                            ? `${liveState.liveTuner.cents > 0 ? '+' : ''}${liveState.liveTuner.cents} c`
+                          {liveState.liveTuner && !liveState.liveTuner.unjudged
+                            ? liveState.liveTuner.otherNote
+                              ? 'Autre note'
+                              : describeLiveCents(liveState.liveTuner.cents, liveState.liveTuner.toleranceCents ?? 15)
                             : '—'}
                         </span>
                       </div>
                       <div>
                         <span className="block text-xs font-sans text-[#57534E]">Nuance</span>
                         <span className="text-lg font-semibold text-[#1C1917]">
-                          {liveState.liveTuner
-                            ? `${liveState.liveTuner.relativeDb > 0 ? '+' : ''}${liveState.liveTuner.relativeDb} dB`
-                            : '—'}
+                          {liveState.liveTuner ? describeLiveVolume(liveState.liveTuner.relativeDb) : '—'}
                         </span>
                       </div>
                     </div>
@@ -557,13 +558,7 @@ export const TabletPupitreView: React.FC<TabletPupitreViewProps> = ({
                 noteMetrics={liveState.noteMetrics}
                 measuresPerSystem={4}
                 onSelectNote={(note) =>
-                  violinSynth.playTone({
-                    freq: midiToFreq(note.midi, liveState.referenceA4Hz),
-                    durationSec: 0.9,
-                    dynamic: note.dynamic,
-                    articulation: note.articulation,
-                    vibrato: note.vibratoTarget,
-                  })
+                  violinSynth.playNote(note, {referenceA4Hz: liveState.referenceA4Hz}, 0.9)
                 }
               />
             </div>

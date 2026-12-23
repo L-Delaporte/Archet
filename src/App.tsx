@@ -1,4 +1,5 @@
 import React, {Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {createPortal} from 'react-dom';
 import {
   ArrowRight,
   X,
@@ -16,6 +17,7 @@ import {PEDAGOGICAL_PROFILES, PILLAR_META, withBuiltInRepertoire} from './data/c
 import {TECHNICAL_EXERCISES} from './data/techniquePath';
 import {
   clampStartLevel,
+  localDayKey,
   nextPathExercise,
   nextPlayableExercise,
   validatedIds,
@@ -83,6 +85,9 @@ import {lazyWithReload} from './services/lazyWithReload';
 import {clearStorageError, useStorageError} from './services/storageHealth';
 import {useOtherTabsOpen} from './services/tabPresence';
 import {loopStartIn} from './services/loopRange';
+import {buildDailySession, entriesBefore, nextSessionStep, type SessionStep} from './services/dailySession';
+import {baseExerciseId} from './services/scaleVariations';
+import {DailySessionCard} from './components/DailySessionCard';
 
 // Écrans rarement ouverts : chargés seulement quand on en a besoin.
 const RepertoireView = lazyWithReload(() =>
@@ -428,7 +433,9 @@ export default function App() {
     }
   };
 
-  const handleRecordSession = (record: PracticeSessionRecord) => {
+  const handleRecordSession = (played: PracticeSessionRecord) => {
+    // Une variante de gamme (autre coup d'archet, autre rythme) compte pour la gamme elle-même.
+    const record = {...played, pieceId: baseExerciseId(played.pieceId)};
     setHistory((prev) => {
       const next = [record, ...prev].slice(0, HISTORY_LIMIT);
       savePracticeHistory(next);
@@ -487,6 +494,7 @@ export default function App() {
 
   const resolveWorkPointTarget = (
     wp: WorkPoint,
+    completed: string[] = completedExercises,
   ): {piece: ScorePiece | undefined; loopMeasure: number | null} => {
     if (wp.targetPieceId) {
       const repPiece = fullRepertoire.find((p) => p.id === wp.targetPieceId);
@@ -498,7 +506,7 @@ export default function App() {
       (e) => e.pillar === wp.pillar && e.notes.length > 0,
     );
     const nextUncompletedInPillar = nextPlayableExercise(
-      completedExercises,
+      completed,
       pathStartLevel,
       (e) => e.pillar === wp.pillar,
     );
@@ -506,7 +514,7 @@ export default function App() {
       ? TECHNICAL_EXERCISES.find((e) => e.id === wp.recommendedExerciseId && e.notes.length > 0)
       : undefined;
     const chosen =
-      (directRecommended && !completedExercises.includes(directRecommended.id)
+      (directRecommended && !completed.includes(directRecommended.id)
         ? directRecommended
         : nextUncompletedInPillar ?? directRecommended ?? pillarExercises[0]) ??
       fullRepertoire[0];
@@ -525,7 +533,33 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openDeskPoints, completedExercises, fullRepertoire, pathStartLevel]);
 
-  const nextRecommendedPiece = nextRecommendedTarget.piece;
+  // --- Séance du jour : calculée sur l'état du matin, cochée au fil des prises ---
+  const today = localDayKey();
+  const sessionLength = settings.sessionLength ?? 'normale';
+  const dailySession = useMemo(() => {
+    const point = openDeskPoints[0];
+    const target = point ? resolveWorkPointTarget(point, entriesBefore(completedExercises, today)) : null;
+    return buildDailySession({
+      completedExercises,
+      startLevel: pathStartLevel,
+      repertoire: fullRepertoire,
+      history,
+      length: sessionLength,
+      lesson:
+        point && target?.piece
+          ? {piece: target.piece, loopMeasure: target.loopMeasure, title: point.title}
+          : null,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openDeskPoints, completedExercises, pathStartLevel, fullRepertoire, history, sessionLength, today]);
+  const openSessionStep = (step: SessionStep) => openStudio(step.piece, step.loopMeasure);
+  const activeInSession =
+    activePiece !== null && dailySession.some((s) => baseExerciseId(s.piece.id) === baseExerciseId(activePiece.id));
+
+  // Le grand bouton suit la séance ; une fois qu'elle est finie, il continue le parcours.
+  const sessionNext = nextSessionStep(dailySession);
+  const nextTarget = sessionNext ?? nextRecommendedTarget;
+  const nextRecommendedPiece = nextTarget.piece;
 
   // --- Bouton Retour du téléphone : chaque écran (onglet, studio) est une étape de l'historique ---
   const lastStudioPieceRef = useRef<{piece: ScorePiece; loop: number | null} | null>(null);
@@ -610,6 +644,16 @@ export default function App() {
     scrollToTop();
   };
 
+  const isNewcomer = history.length === 0 && completedExercises.length === 0;
+  const sessionCard = (
+    <DailySessionCard
+      steps={dailySession}
+      length={sessionLength}
+      onChangeLength={(length) => handleUpdateSettings({sessionLength: length})}
+      onOpenStep={openSessionStep}
+    />
+  );
+
   const navItems: Array<{id: AppTab; label: string; icon: React.ComponentType<{className?: string}>}> = [
     {id: 'pupitre', label: 'Accueil', icon: House},
     {id: 'technique', label: 'Technique', icon: Music},
@@ -675,7 +719,7 @@ export default function App() {
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={() => openStudio(nextRecommendedPiece)}
+              onClick={() => openStudio(nextRecommendedPiece, nextTarget.loopMeasure)}
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#9A3412] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#7C2D12] whitespace-nowrap shrink-0"
             >
               <Play className="h-3.5 w-3.5" />
@@ -695,7 +739,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateTab('cours')}
-              className="min-h-[36px] shrink-0 rounded-lg px-3 text-xs font-semibold text-[#B91C1C] underline"
+              className="min-h-[44px] shrink-0 rounded-lg px-3 text-xs font-semibold text-[#B91C1C] underline"
             >
               Revenir au cours
             </button>
@@ -747,6 +791,9 @@ export default function App() {
             onUpdateSettings={handleUpdateSettings}
             onRecordSession={handleRecordSession}
             onSelectPiece={(p) => openStudio(p, null)}
+            sessionNext={activeInSession ? nextSessionStep(dailySession, activePiece.id) : null}
+            sessionFinished={activeInSession && sessionNext === null}
+            onOpenSessionStep={openSessionStep}
             onBack={leaveStudio}
             backLabel={
               activeTab === 'technique'
@@ -760,6 +807,7 @@ export default function App() {
           />
         ) : activeTab === 'technique' ? (
           <TechniqueView
+            repertoire={fullRepertoire}
             completedExercises={completedExercises}
             activeWorkPoints={allWorkPoints}
             onStartPiece={(p) => openStudio(p, null)}
@@ -826,7 +874,7 @@ export default function App() {
           /* PUPITRE DU JOUR (Home Dashboard) */
           <div className="space-y-8">
             {/* Bienvenue : premier lancement, tant que rien n'a été joué */}
-            {!welcomeDismissed && history.length === 0 && completedExercises.length === 0 && (
+            {!welcomeDismissed && isNewcomer && (
               <section className="rounded-2xl border border-[#9A3412]/30 bg-[#9A3412]/5 p-5 sm:p-6">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -844,7 +892,7 @@ export default function App() {
                       setWelcomeDismissed(true);
                     }}
                     aria-label="Fermer le message de bienvenue"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[#57534E] hover:bg-[#F2ECE1]"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -854,7 +902,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setHomeDialog('level')}
-                    className="min-h-[32px] font-semibold text-[#9A3412] underline"
+                    className="min-h-[44px] font-semibold text-[#9A3412] underline"
                   >
                     Changer
                   </button>
@@ -883,6 +931,8 @@ export default function App() {
               </section>
             )}
 
+            {!isNewcomer && sessionCard}
+
             {/* Editorial 2-Column Hero */}
             <section className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch">
               <div className="flex flex-col justify-between rounded-2xl border border-[#E4DBCD] bg-white p-6 sm:p-8 lg:col-span-7">
@@ -909,13 +959,13 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      openStudio(nextRecommendedPiece, nextRecommendedTarget.loopMeasure)
+                      openStudio(nextRecommendedPiece, nextTarget.loopMeasure)
                     }
                     className="flex min-h-[48px] w-full min-w-0 items-center justify-center gap-2 rounded-xl bg-[#9A3412] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#7C2D12]"
                   >
                     <Play className="h-4 w-4 shrink-0" />
                     <span className="truncate">
-                      {history.length === 0 && completedExercises.length === 0 ? 'Commencer' : 'Reprendre'}
+                      {isNewcomer ? 'Commencer' : 'Reprendre'}
                       {' : '}
                       {nextRecommendedPiece.title}
                     </span>
@@ -968,6 +1018,8 @@ export default function App() {
                 )}
               </div>
             </section>
+
+            {isNewcomer && sessionCard}
 
             {/* Full-Width 4-Metric Practice Strip */}
             <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -1041,14 +1093,14 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setHomeDialog('points')}
-                        className="min-h-[36px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
+                        className="min-h-[44px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
                       >
                         Historique
                       </button>
                       <button
                         type="button"
                         onClick={() => navigateTab('cours')}
-                        className="min-h-[36px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
+                        className="min-h-[44px] px-1 text-xs font-semibold text-[#9A3412] hover:underline whitespace-nowrap"
                       >
                         Voir mes cours
                       </button>
@@ -1078,7 +1130,7 @@ export default function App() {
                                   handleUpdateWorkPointStatus(wp.lessonId, wp.id, 'maitrise')
                                 }
                                 aria-label={`Marquer ${wp.title} comme maîtrisé`}
-                                className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-[#F2ECE1]"
+                                className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg hover:bg-[#F2ECE1]"
                               >
                                 {wp.status === 'en_cours' ? (
                                   <CheckCircle2 className="h-5 w-5 text-[#B45309]" />
@@ -1232,26 +1284,37 @@ export default function App() {
         </Modal>
       )}
 
-      {undoToast && (
-        <div
-          role="status"
-          className="fixed inset-x-3 bottom-20 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl bg-[#1C1917] px-4 py-3 text-sm text-white shadow-lg md:bottom-6"
-        >
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#86EFAC]" />
-          <span className="min-w-0 flex-1 truncate">{undoToast.message}</span>
-          <button
-            type="button"
-            onClick={() => {
-              if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
-              undoToast.onUndo();
-              setUndoToast(null);
-            }}
-            className="min-h-[36px] shrink-0 rounded-lg px-3 font-semibold text-[#FDBA74] hover:bg-white/10"
-          >
-            Annuler
-          </button>
-        </div>
+      {/* Rendu dans <body>, comme les fenêtres : il reste utilisable quand une fenêtre est
+          ouverte (le reste de l'app est alors inerte). */}
+      {/* Annonce du bandeau : la zone existe toujours, seul son texte change (une zone qui
+          apparaît avec son texte n'est pas lue par tous les lecteurs d'écran). */}
+      {createPortal(
+        <p className="sr-only" role="status">
+          {undoToast ? `${undoToast.message}. Bouton Annuler disponible.` : ''}
+        </p>,
+        document.body,
       )}
+      {undoToast &&
+        createPortal(
+          <div
+            className="fixed inset-x-3 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl bg-[#1C1917] px-4 py-3 text-sm text-white shadow-lg md:bottom-6"
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#86EFAC]" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{undoToast.message}</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+                undoToast.onUndo();
+                setUndoToast(null);
+              }}
+              className="min-h-[44px] shrink-0 rounded-lg px-3 font-semibold text-[#FDBA74] hover:bg-white/10"
+            >
+              Annuler
+            </button>
+          </div>,
+          document.body,
+        )}
 
       {homeDialog === 'diapason' && (
         <Modal title="Diapason" onClose={() => setHomeDialog(null)}>

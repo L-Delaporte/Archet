@@ -95,6 +95,11 @@ describe('progression', () => {
     expect(reviewCandidates(entries, '2026-12-01')).toEqual([]);
     expect(reviewCandidates(entries, '2026-12-02').map((e) => e.id)).toEqual(['tech-justesse-1']);
   });
+
+  it('propose aussi de revoir les doubles cordes, qui se valident en cochant', () => {
+    const entries = withPass(withPass([], 'path-3-doubles-vide', '2026-12-01'), 'path-6-octaves', '2026-12-01');
+    expect(reviewCandidates(entries, '2026-12-02').map((e) => e.id)).toEqual(['path-3-doubles-vide']);
+  });
 });
 
 describe('conditions de validation d’un exercice', () => {
@@ -184,7 +189,9 @@ describe('exercices ajoutés après coup', () => {
       (e) => e.id,
     );
     expect(currentLevel(fin5, 0)).toBe(5);
-    expect(nextPathExercise(fin5, 0).id).toBe('path-5-sol-mineur-2oct');
+    const suivant = nextPathExercise(fin5, 0);
+    expect(suivant.pathLevel).toBe(5);
+    expect(LATER_ADDITIONS.has(suivant.id)).toBe(true);
   });
 
   it('restent dans le parcours d’un élève qui n’a pas encore atteint leur niveau', () => {

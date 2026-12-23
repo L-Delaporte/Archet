@@ -101,7 +101,7 @@ export const WorkPointsHistory: React.FC<{
                 <button
                   type="button"
                   onClick={() => onSetStatus(wp.lessonId, wp.id, 'a_travailler')}
-                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-[#E4DBCD] px-2.5 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
+                  className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-[#E4DBCD] px-2.5 text-xs font-medium text-[#1C1917] hover:bg-[#F2ECE1]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   Remettre à faire
@@ -110,7 +110,7 @@ export const WorkPointsHistory: React.FC<{
                 <button
                   type="button"
                   onClick={() => onSetStatus(wp.lessonId, wp.id, 'maitrise')}
-                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-[#E4DBCD] px-2.5 text-xs font-medium text-[#15803D] hover:bg-[#F2ECE1]"
+                  className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-[#E4DBCD] px-2.5 text-xs font-medium text-[#15803D] hover:bg-[#F2ECE1]"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   Valider
